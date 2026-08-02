@@ -12,9 +12,9 @@
     "typecheck": "vue-tsc -b --noEmit"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2",
     "@tanstack/vue-query": "^5.101.4",
     "@tanstack/vue-virtual": "^3.13.35",
-    "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.7.2",
     "dompurify": "^3.4.13",
     "highlight.js": "^11.11.1",
