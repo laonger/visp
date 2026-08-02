@@ -1,0 +1,24 @@
+pub mod health;
+pub mod sessions;
+
+use axum::Router;
+use tower_http::cors::{Any, CorsLayer};
+
+use super::AppState;
+use super::ws::handler::ws_handler;
+
+/// 构建 axum Router
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .route("/api/health", axum::routing::get(health::health))
+        .route("/api/sessions", axum::routing::get(sessions::list).post(sessions::create))
+        .route("/api/sessions/{id}", axum::routing::get(sessions::get).delete(sessions::delete))
+        .route("/api/chat", axum::routing::get(ws_handler))
+        .layer(cors)
+        .with_state(state)
+}

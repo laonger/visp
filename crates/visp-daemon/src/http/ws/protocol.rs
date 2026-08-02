@@ -1,0 +1,97 @@
+use serde::Deserialize;
+
+use crate::http::event::SerializableAgentEvent;
+
+/// 客户端 -> 服务端消息（WebSocket）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type")]
+pub enum WsClientMessage {
+    #[serde(rename = "user_input")]
+    UserInput {
+        text: String,
+        session_id: String,
+        request_id: String,
+    },
+    #[serde(rename = "config_update")]
+    ConfigUpdate {
+        session_id: String,
+        config: ConfigUpdateBody,
+    },
+    #[serde(rename = "user_response")]
+    UserResponse {
+        query_id: String,
+        selected_index: i32,
+        text: Option<String>,
+    },
+    #[serde(rename = "cancel")]
+    Cancel,
+    #[serde(rename = "join_session")]
+    JoinSession { session_id: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfigUpdateBody {
+    pub model_key: Option<String>,
+}
+
+/// 服务端 -> 客户端消息（WebSocket）
+/// 直接序列化 SerializableAgentEvent 为 JSON
+pub type WsServerMessage = SerializableAgentEvent;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_user_input_deserialize() {
+        let json = r#"{"type":"user_input","text":"hello","session_id":"s1","request_id":"1"}"#;
+        let msg: WsClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            WsClientMessage::UserInput {
+                text,
+                session_id,
+                request_id,
+            } => {
+                assert_eq!(text, "hello");
+                assert_eq!(session_id, "s1");
+                assert_eq!(request_id, "1");
+            }
+            _ => panic!("expected UserInput"),
+        }
+    }
+
+    #[test]
+    fn test_cancel_deserialize() {
+        let json = r#"{"type":"cancel"}"#;
+        let msg: WsClientMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(msg, WsClientMessage::Cancel));
+    }
+
+    #[test]
+    fn test_join_session_deserialize() {
+        let json = r#"{"type":"join_session","session_id":"s1"}"#;
+        let msg: WsClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            WsClientMessage::JoinSession { session_id } => assert_eq!(session_id, "s1"),
+            _ => panic!("expected JoinSession"),
+        }
+    }
+
+    #[test]
+    fn test_user_response_deserialize() {
+        let json = r#"{"type":"user_response","query_id":"q1","selected_index":0,"text":null}"#;
+        let msg: WsClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            WsClientMessage::UserResponse {
+                query_id,
+                selected_index,
+                text,
+            } => {
+                assert_eq!(query_id, "q1");
+                assert_eq!(selected_index, 0);
+                assert!(text.is_none());
+            }
+            _ => panic!("expected UserResponse"),
+        }
+    }
+}
