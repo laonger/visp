@@ -8,14 +8,20 @@ use std::time::{Duration, Instant};
 /// - Release mode: use Tauri's resource_dir() to locate bundled binary
 pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
-        // Dev mode: CARGO_MANIFEST_DIR is crates/visp-desktop
-        // Workspace root is two levels up, binary is at target/debug/visp-daemon
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let workspace_root = manifest_dir
-            .parent() // crates/
-            .and_then(|p| p.parent()) // workspace root
-            .ok_or("Cannot find workspace root")?;
-        let binary = workspace_root.join("target/debug/visp-daemon");
+        // Dev mode: find the visp-daemon binary in the cargo target directory.
+        // CARGO_TARGET_DIR may be set as an env var, or we fall back to
+        // the workspace's default `target/` directory.
+        let target_dir = std::env::var("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+                manifest_dir
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|root| root.join("target"))
+                    .unwrap_or_else(|| PathBuf::from("target"))
+            });
+        let binary = target_dir.join("debug/visp-daemon");
         if binary.exists() {
             Ok(binary)
         } else {
