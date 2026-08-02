@@ -1,0 +1,108 @@
+<script setup lang="ts">
+import { computed, onMounted, type Component, type ComponentPublicInstance } from 'vue'
+import { useVirtualizer } from '@tanstack/vue-virtual'
+import { useChatStore, type Message } from '../../stores/chat'
+import { useAutoScroll } from '../../composables/useAutoScroll'
+import UserMessage from './UserMessage.vue'
+import AssistantMessage from './AssistantMessage.vue'
+import ThinkingBlock from './ThinkingBlock.vue'
+import ToolCallBlock from './ToolCallBlock.vue'
+import StatusLine from './StatusLine.vue'
+import ErrorBlock from './ErrorBlock.vue'
+import UsageBadge from './UsageBadge.vue'
+import StreamingText from './StreamingText.vue'
+
+const store = useChatStore()
+
+// tool_result is folded into its matching tool_call block (which shows the
+// result inline), so it does not occupy its own row in the timeline.
+const messages = computed<Message[]>(() =>
+  store.messages.filter((m) => m.type !== 'tool_result'),
+)
+
+const { scrollContainer, scrollToBottom, onScroll } = useAutoScroll([
+  () => messages.value.length,
+  () => store.streamingText,
+  () => store.generating,
+])
+
+const virtualizer = useVirtualizer(
+  computed(() => ({
+    count: messages.value.length,
+    getScrollElement: () => scrollContainer.value,
+    estimateSize: () => 90,
+    overscan: 5,
+  })),
+)
+
+function messageAt(index: number): Message {
+  return messages.value[index]!
+}
+
+function componentFor(msg: Message): Component {
+  switch (msg.type) {
+    case 'user':
+      return UserMessage
+    case 'assistant':
+      return AssistantMessage
+    case 'thinking':
+      return ThinkingBlock
+    case 'tool_call':
+    case 'tool_result':
+      return ToolCallBlock
+    case 'status':
+      return StatusLine
+    case 'error':
+      return ErrorBlock
+    case 'usage':
+      return UsageBadge
+  }
+}
+
+function measureRow(el: Element | ComponentPublicInstance | null): void {
+  if (el instanceof Element) {
+    virtualizer.value.measureElement(el)
+  }
+}
+
+function rowStyle(row: { start: number }): Record<string, string> {
+  return {
+    position: 'absolute',
+    top: '0',
+    left: '0',
+    width: '100%',
+    transform: `translateY(${row.start}px)`,
+  }
+}
+
+onMounted(scrollToBottom)
+</script>
+
+<template>
+  <div
+    ref="scrollContainer"
+    class="min-h-0 flex-1 overflow-y-auto"
+    @scroll.passive="onScroll"
+  >
+    <div
+      :style="{ height: `${virtualizer.getTotalSize()}px`, width: '100%', position: 'relative' }"
+    >
+      <div
+        v-for="row in virtualizer.getVirtualItems()"
+        :key="messageAt(row.index).id"
+        :data-index="row.index"
+        :ref="measureRow"
+        :style="rowStyle(row)"
+      >
+        <component :is="componentFor(messageAt(row.index))" :msg="messageAt(row.index)" />
+      </div>
+    </div>
+
+    <!-- Streaming text renders as a special element below the virtual list -->
+    <StreamingText
+      v-if="store.generating || store.streamingText"
+      :text="store.streamingText"
+      :agent-name="store.streamingAgentName"
+    />
+  </div>
+</template>

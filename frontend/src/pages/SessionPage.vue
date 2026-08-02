@@ -1,23 +1,63 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppLayout from '../components/layout/AppLayout.vue'
+import ChatTimeline from '../components/chat/ChatTimeline.vue'
+import UsageBadge from '../components/chat/UsageBadge.vue'
+import MessageComposer from '../components/composer/MessageComposer.vue'
+import ModelSelector from '../components/composer/ModelSelector.vue'
+import UserQueryModal from '../components/UserQueryModal.vue'
+import { useChat } from '../composables/useChat'
 
 const route = useRoute()
+const { ensureSession, disconnectWs } = useChat()
+
+const sessionId = computed<string | undefined>(() =>
+  typeof route.params.id === 'string' ? route.params.id : undefined,
+)
+
+watch(
+  sessionId,
+  (id) => {
+    if (id) {
+      ensureSession(id)
+    } else {
+      disconnectWs()
+    }
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  disconnectWs()
+})
 </script>
 
 <template>
   <AppLayout>
-    <div class="flex h-full flex-col items-center justify-center p-8">
-      <template v-if="route.params.id">
-        <h2 class="text-xl font-semibold text-gray-100">Chat view coming soon</h2>
-        <p class="mt-2 text-sm text-gray-400">Session {{ route.params.id }}</p>
-      </template>
-      <template v-else>
+    <template v-if="sessionId">
+      <div class="flex h-full min-h-0 flex-col">
+        <ChatTimeline class="min-h-0 flex-1" />
+
+        <div class="shrink-0 border-t border-gray-700 bg-gray-800">
+          <div class="flex items-center justify-between px-4 pt-2">
+            <ModelSelector :session-id="sessionId" />
+            <UsageBadge />
+          </div>
+          <MessageComposer />
+        </div>
+      </div>
+    </template>
+
+    <template v-else>
+      <div class="flex h-full flex-col items-center justify-center p-8">
         <h2 class="text-xl font-semibold text-gray-100">Welcome to visp</h2>
         <p class="mt-2 text-sm text-gray-400">
           Select a session from the sidebar or create a new one to get started.
         </p>
-      </template>
-    </div>
+      </div>
+    </template>
+
+    <UserQueryModal />
   </AppLayout>
 </template>

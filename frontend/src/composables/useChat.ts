@@ -1,15 +1,45 @@
 import { useChatStore } from '../stores/chat'
 import { WebSocketClient } from '../api/websocket'
 
+// Module-level singleton: every caller of useChat() shares the same WS
+// connection, so any component can send messages without owning the client.
+let wsClient: WebSocketClient | null = null
+let pendingJoinSession: string | null = null
+
 export function useChat() {
   const store = useChatStore()
-  let wsClient: WebSocketClient | null = null
 
   function connectWs(): void {
     wsClient?.disconnect()
-    wsClient = new WebSocketClient()
-    wsClient.onMessage((event) => store.handleEvent(event))
-    wsClient.connect()
+    const client = new WebSocketClient()
+    wsClient = client
+    client.onMessage((event) => store.handleEvent(event))
+    // The WebSocket opens asynchronously; join the session once connected
+    // (and again after any auto-reconnect while still pinned to a session).
+    client.onOpen(() => {
+      if (pendingJoinSession) {
+        client.send({ type: 'join_session', session_id: pendingJoinSession })
+      }
+    })
+    client.connect()
+  }
+
+  /** Connect if needed, then (re)join the given session. */
+  function ensureSession(sessionId: string): void {
+    if (!wsClient) connectWs()
+    store.reset()
+    pendingJoinSession = sessionId
+    if (wsClient?.isConnected) {
+      wsClient.send({ type: 'join_session', session_id: sessionId })
+    }
+  }
+
+  function switchSession(sessionId: string): void {
+    store.reset()
+    pendingJoinSession = sessionId
+    if (wsClient?.isConnected) {
+      wsClient.send({ type: 'join_session', session_id: sessionId })
+    }
   }
 
   function sendMessage(text: string, sessionId: string): void {
@@ -27,6 +57,14 @@ export function useChat() {
     wsClient?.send({ type: 'cancel' })
   }
 
+  function sendConfigUpdate(sessionId: string, modelKey: string): void {
+    wsClient?.send({
+      type: 'config_update',
+      session_id: sessionId,
+      config: { model_key: modelKey },
+    })
+  }
+
   function respondToQuery(queryId: string, selectedIndex: number, text?: string): void {
     wsClient?.send({
       type: 'user_response',
@@ -37,15 +75,21 @@ export function useChat() {
     store.clearPendingQuery()
   }
 
-  function switchSession(sessionId: string): void {
-    store.reset()
-    wsClient?.send({ type: 'join_session', session_id: sessionId })
-  }
-
   function disconnectWs(): void {
     wsClient?.disconnect()
     wsClient = null
+    pendingJoinSession = null
   }
 
-  return { store, connectWs, sendMessage, sendCancel, respondToQuery, switchSession, disconnectWs }
+  return {
+    store,
+    connectWs,
+    ensureSession,
+    sendMessage,
+    sendCancel,
+    sendConfigUpdate,
+    respondToQuery,
+    switchSession,
+    disconnectWs,
+  }
 }

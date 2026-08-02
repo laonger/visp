@@ -10,6 +10,7 @@ export interface Message {
   toolResult?: string
   toolError?: boolean
   agentName?: string
+  code?: string
   timestamp: number
 }
 
@@ -126,6 +127,13 @@ export const useChatStore = defineStore('chat', {
         case 'error':
           this.error = ev.message
           this.generating = false
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'error',
+            content: ev.message,
+            code: ev.code,
+            timestamp: Date.now(),
+          })
           break
         case 'usage_info':
           this.usage.inputTokens += ev.input_tokens
