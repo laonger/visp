@@ -167,6 +167,9 @@ impl Default for DaemonConfig {
 pub struct DaemonSection {
     #[serde(default = "default_listen_addr")]
     pub listen_addr: String,
+    /// HTTP/WS 监听地址（默认 127.0.0.1:8080），可用 `--http-addr` CLI 参数覆盖
+    #[serde(default = "default_http_listen_addr")]
+    pub http_listen_addr: String,
     #[serde(default = "default_log_level")]
     pub log_level: String,
     /// 自动文件监听热重载开关（设计 §7 决策 12）。默认开启；关闭后退回纯显式
@@ -879,6 +882,9 @@ where
 fn default_listen_addr() -> String {
     "[::1]:50051".into()
 }
+fn default_http_listen_addr() -> String {
+    "127.0.0.1:8080".into()
+}
 fn default_log_level() -> String {
     "info".into()
 }
@@ -1163,6 +1169,7 @@ pub fn save_config(config: &DaemonConfig, project: &Path) -> Result<(), String> 
 fn default_daemon_section() -> DaemonSection {
     DaemonSection {
         listen_addr: default_listen_addr(),
+        http_listen_addr: default_http_listen_addr(),
         log_level: default_log_level(),
         filewatcher: default_filewatcher(),
         http_listen_addr: default_http_listen_addr(),

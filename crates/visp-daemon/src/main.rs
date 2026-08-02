@@ -72,9 +72,28 @@ fn parse_config_dir_from(args: &[String]) -> Option<String> {
     None
 }
 
+/// Scan command-line arguments for `--http-addr <value>`.
+///
+/// Returns the value following `--http-addr`, `None` if the flag is absent or
+/// has no value following it. The positional config-path argument is untouched.
+fn parse_http_addr_from(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--http-addr" {
+            return iter.next().cloned();
+        }
+    }
+    None
+}
+
 /// Read the `--config-dir` override from the real process arguments.
 fn parse_config_dir() -> Option<String> {
     parse_config_dir_from(&std::env::args().collect::<Vec<_>>())
+}
+
+/// Read the `--http-addr` override from the real process arguments.
+fn parse_http_addr() -> Option<String> {
+    parse_http_addr_from(&std::env::args().collect::<Vec<_>>())
 }
 
 #[tokio::main]
@@ -112,8 +131,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         config_path
     };
-    let config: DaemonConfig =
+    let mut config: DaemonConfig =
         visp_config::load_config(config_path.as_deref()).map_err(|e| format!("config: {e}"))?;
+
+    // Allow the launcher to override the HTTP listen address via CLI flag.
+    if let Some(addr) = parse_http_addr() {
+        config.daemon.http_listen_addr = addr;
+    }
 
     // 2. Init observability (tracing subscriber stack)
     //    Guard lives for the lifetime of main; on drop it unwinds the subscriber.
@@ -809,5 +833,52 @@ mod tests {
             parse_config_dir_from(&args),
             Some("/custom/dir".to_string())
         );
+    }
+
+    #[test]
+    fn test_parse_http_addr_arg() {
+        let args = vec![
+            "visp-daemon".to_string(),
+            "--http-addr".to_string(),
+            "127.0.0.1:8080".to_string(),
+        ];
+        assert_eq!(parse_http_addr_from(&args), Some("127.0.0.1:8080".to_string()));
+    }
+
+    #[test]
+    fn test_parse_http_addr_missing_value() {
+        let args = vec!["visp-daemon".to_string(), "--http-addr".to_string()];
+        assert_eq!(parse_http_addr_from(&args), None);
+    }
+
+    #[test]
+    fn test_parse_http_addr_absent() {
+        let args = vec!["visp-daemon".to_string()];
+        assert_eq!(parse_http_addr_from(&args), None);
+    }
+
+    #[test]
+    fn test_parse_http_addr_with_config_path() {
+        // Config path before the flag
+        let args = vec![
+            "visp-daemon".to_string(),
+            "config.toml".to_string(),
+            "--http-addr".to_string(),
+            "0.0.0.0:9090".to_string(),
+        ];
+        assert_eq!(parse_http_addr_from(&args), Some("0.0.0.0:9090".to_string()));
+
+        // Config path after the flag
+        let args = vec![
+            "visp-daemon".to_string(),
+            "--http-addr".to_string(),
+            "0.0.0.0:9090".to_string(),
+            "config.toml".to_string(),
+        ];
+        assert_eq!(parse_http_addr_from(&args), Some("0.0.0.0:9090".to_string()));
+
+        // Config path only, no flag
+        let args = vec!["visp-daemon".to_string(), "config.toml".to_string()];
+        assert_eq!(parse_http_addr_from(&args), None);
     }
 }

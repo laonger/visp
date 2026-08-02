@@ -1,9 +1,8 @@
 import type { SessionDto, HealthDto, CreateSessionBody, MessageDto } from './types'
-
-const API_BASE = '/api'
+import { getApiBase } from './config'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',

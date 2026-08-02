@@ -1,4 +1,5 @@
 import type { WsClientMessage, SerializableAgentEvent } from './types'
+import { getWsBase } from './config'
 
 type MessageHandler = (event: SerializableAgentEvent) => void
 type OpenHandler = () => void
@@ -17,9 +18,7 @@ export class WebSocketClient {
   private errorHandlers = new Set<ErrorHandler>()
 
   constructor(url?: string) {
-    // Default: same host as page, ws:// or wss:// based on protocol
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    this.url = url ?? `${proto}//${window.location.host}/api/chat`
+    this.url = url ?? getWsBase()
   }
 
   connect(): void {
