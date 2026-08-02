@@ -82,8 +82,15 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
                 .await;
         }
 
-        WsClientMessage::Cancel => {
-            warn!("cancel received but no session_id in WS protocol");
+        WsClientMessage::Cancel { session_id } => {
+            info!(%session_id, "cancel received via WS");
+            // Cancel the agent's token directly
+            state.session_mgr.cancel_agent(&session_id);
+            // Also notify the orchestrator
+            let _ = state
+                .client_tx
+                .send(ClientMessage::Cancel { session_id })
+                .await;
         }
 
         WsClientMessage::UserResponse {
@@ -114,12 +121,15 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
             session_id,
             config,
         } => {
-            if let Some(model_key) = config.model_key {
-                if let Ok(session) = state.session_mgr.get(&session_id) {
-                    let mut new_config = session.config.clone();
+            if let Ok(session) = state.session_mgr.get(&session_id) {
+                let mut new_config = session.config.clone();
+                if let Some(model_key) = config.model_key {
                     new_config.model_key = Some(model_key);
-                    let _ = state.session_mgr.update_config(&session_id, new_config);
                 }
+                if let Some(temperature) = config.temperature {
+                    new_config.temperature = temperature;
+                }
+                let _ = state.session_mgr.update_config(&session_id, new_config);
             }
         }
 

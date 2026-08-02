@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { SerializableAgentEvent } from '../api/types'
+import type { SerializableAgentEvent, MessageDto } from '../api/types'
 
 export interface Message {
   id: number
@@ -46,6 +46,29 @@ function stringifyContent(content: unknown): string {
   }
 }
 
+function extractThinkingText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (content && typeof content === 'object') {
+    const obj = content as Record<string, unknown>
+    if (typeof obj.thinking === 'string') return obj.thinking
+  }
+  // Fallback
+  return stringifyContent(content)
+}
+
+function mapMessageType(role: string, kind: string): Message['type'] | null {
+  // Skip system and status messages in history
+  if (kind === 'system' || kind === 'status') return null
+  if (kind === 'user') return 'user'
+  if (kind === 'thinking') return 'thinking'
+  if (kind === 'tool_call') return 'tool_call'
+  if (kind === 'tool_result') return 'tool_result'
+  if (kind === 'error') return 'error'
+  if (role === 'user') return 'user'
+  if (role === 'assistant') return 'assistant'
+  return null
+}
+
 export const useChatStore = defineStore('chat', {
   state: () => ({
     messages: [] as Message[],
@@ -68,6 +91,22 @@ export const useChatStore = defineStore('chat', {
       })
     },
 
+    loadHistory(msgs: MessageDto[]) {
+      this.messages = []
+      for (const m of msgs) {
+        const type = mapMessageType(m.role, m.kind)
+        if (!type) continue
+        this.messages.push({
+          id: nextMessageId++,
+          type,
+          content: m.content,
+          callId: m.tool_call_id,
+          toolError: m.tool_result_is_error ?? undefined,
+          timestamp: Date.now(),
+        })
+      }
+    },
+
     handleEvent(event: SerializableAgentEvent) {
       const ev = event.event
       switch (ev.type) {
@@ -75,14 +114,21 @@ export const useChatStore = defineStore('chat', {
           this.streamingText += ev.delta
           this.streamingAgentName = event.agent_name
           break
-        case 'thinking_block':
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'thinking',
-            content: stringifyContent(ev.content),
-            timestamp: Date.now(),
-          })
+        case 'thinking_block': {
+          const content = extractThinkingText(ev.content)
+          const last = this.messages[this.messages.length - 1]
+          if (last && last.type === 'thinking') {
+            last.content = content
+          } else {
+            this.messages.push({
+              id: nextMessageId++,
+              type: 'thinking',
+              content,
+              timestamp: Date.now(),
+            })
+          }
           break
+        }
         case 'tool_call':
           this.toolCalls.set(ev.call_id, {
             callId: ev.call_id,

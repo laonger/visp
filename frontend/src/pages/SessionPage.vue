@@ -20,7 +20,7 @@ watch(
   sessionId,
   (id) => {
     if (id) {
-      ensureSession(id)
+      void ensureSession(id)
     } else {
       disconnectWs()
     }

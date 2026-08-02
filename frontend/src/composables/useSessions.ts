@@ -1,3 +1,4 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { fetchSessions, createSession, deleteSession } from '../api/client'
 
@@ -23,8 +24,12 @@ export function useSessions() {
     },
   })
 
+  const sessions = computed(() =>
+    (query.data.value ?? []).filter((s) => !s.parent_id),
+  )
+
   return {
-    sessions: query.data,
+    sessions,
     isLoading: query.isLoading,
     error: query.error,
     createSession: createSessionMutation,

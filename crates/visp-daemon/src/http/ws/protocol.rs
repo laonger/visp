@@ -24,7 +24,7 @@ pub enum WsClientMessage {
         text: Option<String>,
     },
     #[serde(rename = "cancel")]
-    Cancel,
+    Cancel { session_id: String },
     #[serde(rename = "join_session")]
     JoinSession { session_id: String },
 }
@@ -32,6 +32,7 @@ pub enum WsClientMessage {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConfigUpdateBody {
     pub model_key: Option<String>,
+    pub temperature: Option<f64>,
 }
 
 /// 服务端 -> 客户端消息（WebSocket）
@@ -62,9 +63,9 @@ mod tests {
 
     #[test]
     fn test_cancel_deserialize() {
-        let json = r#"{"type":"cancel"}"#;
+        let json = r#"{"type":"cancel","session_id":"s1"}"#;
         let msg: WsClientMessage = serde_json::from_str(json).unwrap();
-        assert!(matches!(msg, WsClientMessage::Cancel));
+        assert!(matches!(msg, WsClientMessage::Cancel { .. }));
     }
 
     #[test]

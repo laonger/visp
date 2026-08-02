@@ -20,10 +20,18 @@ const messages = computed<Message[]>(() =>
   store.messages.filter((m) => m.type !== 'tool_result'),
 )
 
+// Track thinking content changes for auto-scroll (thinking content is mutated in place)
+const thinkingContentLen = computed(() =>
+  store.messages
+    .filter((m) => m.type === 'thinking')
+    .reduce((sum, m) => sum + m.content.length, 0),
+)
+
 const { scrollContainer, scrollToBottom, onScroll } = useAutoScroll([
   () => messages.value.length,
   () => store.streamingText,
   () => store.generating,
+  () => thinkingContentLen.value,
 ])
 
 const virtualizer = useVirtualizer(

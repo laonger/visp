@@ -1,27 +1,52 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useChat } from '../../composables/useChat'
 import { useSessions } from '../../composables/useSessions'
 import { useModels } from '../../composables/useModels'
-import { useQueryClient } from '@tanstack/vue-query'
 import CommandPalette from './CommandPalette.vue'
-import { type SlashCommand } from '../../utils/commands'
+import SelectionModal, { type SelectionOption } from '../SelectionModal.vue'
+import { SLASH_COMMANDS, filterCommands, type SlashCommand } from '../../utils/commands'
+import type { SessionDto } from '../../api/types'
+
+const HELP_TEXT = [
+  '/clear              - Clear all messages',
+  '/help               - Show this help',
+  '/new                - Create a new session',
+  '/list               - List all sessions',
+  '/init [focus...]    - Generate/update AGENTS.md',
+  '/init-agent <name>  - Create agent template',
+  '/init-skill <name>  - Create skill template',
+  '/model [name]       - Switch model (no arg: picker)',
+  '/temp <n>           - Set temperature',
+  '/sessions [id]      - Switch session (no arg: picker)',
+].join('\n')
 
 const route = useRoute()
 const router = useRouter()
 const { store, sendMessage, sendCancel } = useChat()
-const { createSession } = useSessions()
+const { sessions, createSession } = useSessions()
 const { models } = useModels()
-const queryClient = useQueryClient()
 
 const text = ref('')
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const paletteEl = ref<InstanceType<typeof CommandPalette> | null>(null)
 
-const showPalette = computed(() => text.value.startsWith('/'))
+// ── Selection modal state ──
+const selModal = ref<InstanceType<typeof SelectionModal> | null>(null)
+const selShow = ref(false)
+const selTitle = ref('')
+const selOptions = ref<SelectionOption[]>([])
+// What to do after the user picks from the selection modal
+type SelCallback = (value: string) => void
+let selCallback: SelCallback | null = null
 
+// ── Help modal state ──
+const helpShow = ref(false)
+
+const showPalette = computed(() => text.value.startsWith('/'))
 const canSend = computed(() => text.value.trim().length > 0 && !store.generating)
+const sessionId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
 function autoResize(): void {
   const el = textareaEl.value
@@ -30,40 +55,72 @@ function autoResize(): void {
   el.style.height = `${el.scrollHeight}px`
 }
 
-function executeCommand(cmd: SlashCommand): void {
+// ── Open a selection modal ──
+function openSelection(title: string, options: SelectionOption[], cb: SelCallback) {
+  selTitle.value = title
+  selOptions.value = options
+  selCallback = cb
+  selShow.value = true
+}
+
+// Delegate global keydown to the selection modal while it is open.
+// This avoids relying on DOM focus to capture keyboard events.
+function onSelModalKeydown(event: KeyboardEvent) {
+  if (selShow.value) {
+    selModal.value?.onKeydown(event)
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onSelModalKeydown)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onSelModalKeydown)
+})
+
+function onSelection(value: string) {
+  selShow.value = false
+  selCallback?.(value)
+  selCallback = null
+}
+
+function onSelectionClose() {
+  selShow.value = false
+  selCallback = null
+}
+
+// ── Build model selection options ──
+function modelOptions(): SelectionOption[] {
+  return (models.value ?? []).map(m => ({
+    label: m,
+    value: m,
+  }))
+}
+
+// ── Build session selection options ──
+function sessionOptions(): SelectionOption[] {
+  return (sessions.value ?? []).map((s: SessionDto) => ({
+    label: s.last_user_message || s.session_id.slice(0, 8),
+    description: `${s.model_key} · ${s.status}`,
+    value: s.session_id,
+  }))
+}
+
+// ── Execute a slash command ──
+function executeCommand(cmd: SlashCommand) {
   const sessionId = route.params.id as string | undefined
+  const inputText = text.value.trim()
 
   switch (cmd.name) {
     case '/clear':
       store.reset()
       break
+
     case '/help':
-      store.appendUserMessage('/help')
-      // Show help as a status message
-      store.$patch({
-        messages: [
-          ...store.messages,
-          {
-            id: Date.now(),
-            type: 'status' as const,
-            content: [
-              'Available commands:',
-              '  /clear            - Clear all messages',
-              '  /help             - Show this help',
-              '  /new              - Create a new session',
-              '  /list             - List all sessions',
-              '  /init [focus...]  - Generate/update AGENTS.md',
-              '  /init-agent <name> - Create agent template',
-              '  /init-skill <name> - Create skill template',
-              '  /model [name]     - Switch model',
-              '  /temp <n>         - Set temperature',
-              '  /sessions <id>    - Switch session',
-            ].join('\n'),
-            timestamp: Date.now(),
-          },
-        ],
-      })
+      helpShow.value = true
       break
+
     case '/new':
       createSession.mutate(
         { project_path: '' },
@@ -74,72 +131,95 @@ function executeCommand(cmd: SlashCommand): void {
         },
       )
       break
+
     case '/list':
-      queryClient.invalidateQueries({ queryKey: ['sessions'] })
+      openSelection(
+        'Sessions',
+        sessionOptions(),
+        (id) => router.push(`/sessions/${id}`),
+      )
       break
+
     case '/model': {
-      const parts = text.value.trim().split(/\s+/)
-      const modelName = parts[1]
-      if (modelName && models.value.includes(modelName)) {
-        // Send config update - TODO: wire through WS config_update
-        console.log('Switch model to', modelName)
+      const parts = inputText.split(/\s+/)
+      const modelArg = parts[1]
+      if (modelArg && (models.value ?? []).includes(modelArg)) {
+        // Direct switch via WS config_update
+        sendConfigUpdate({ model_key: modelArg })
+      } else if (!modelArg) {
+        // No arg: open model picker
+        openSelection('Select Model', modelOptions(), (modelKey) => {
+          sendConfigUpdate({ model_key: modelKey })
+        })
       } else {
-        // List available models
-        store.appendUserMessage('/model')
+        store.appendUserMessage(inputText)
         store.$patch({
-          messages: [
-            ...store.messages,
-            {
-              id: Date.now(),
-              type: 'status' as const,
-              content: 'Available models:\n' + models.value.map(m => `  ${m}`).join('\n'),
-              timestamp: Date.now(),
-            },
-          ],
+          messages: [...store.messages, {
+            id: Date.now(),
+            type: 'error' as const,
+            content: `Unknown model: ${modelArg}`,
+            timestamp: Date.now(),
+          }],
         })
       }
       break
     }
+
     case '/temp': {
-      const parts = text.value.trim().split(/\s+/)
+      const parts = inputText.split(/\s+/)
       const tempStr = parts[1]
       const temp = parseFloat(tempStr)
       if (!isNaN(temp) && temp >= 0 && temp <= 1) {
-        console.log('Set temperature to', temp)
-        // TODO: send config_update via WS
+        sendConfigUpdate({ temperature: temp })
       } else {
-        store.appendUserMessage(text.value)
+        store.appendUserMessage(inputText)
         store.$patch({
-          messages: [
-            ...store.messages,
-            {
-              id: Date.now(),
-              type: 'error' as const,
-              content: 'Invalid temperature. Usage: /temp <0.0-1.0>',
-              timestamp: Date.now(),
-            },
-          ],
+          messages: [...store.messages, {
+            id: Date.now(),
+            type: 'error' as const,
+            content: 'Invalid temperature. Usage: /temp <0.0-1.0>',
+            timestamp: Date.now(),
+          }],
         })
       }
       break
     }
+
     case '/sessions': {
-      const parts = text.value.trim().split(/\s+/)
+      const parts = inputText.split(/\s+/)
       const target = parts[1]
       if (target) {
-        // Find session by short ID prefix
-        queryClient.invalidateQueries({ queryKey: ['sessions'] })
-        // The user will see the list and can click - or we try to match
-        console.log('Switch to session', target)
+        // Try to match by short ID prefix
+        const matched = (sessions.value ?? []).filter(s => s.session_id.startsWith(target))
+        if (matched.length === 1) {
+          router.push(`/sessions/${matched[0].session_id}`)
+        } else if (matched.length > 1) {
+          openSelection(`Sessions matching "${target}"`,
+            matched.map(s => ({ label: s.last_user_message || s.session_id.slice(0, 8), description: s.session_id, value: s.session_id })),
+            (id) => router.push(`/sessions/${id}`),
+          )
+        } else {
+          store.appendUserMessage(inputText)
+          store.$patch({
+            messages: [...store.messages, {
+              id: Date.now(),
+              type: 'error' as const,
+              content: `No session matching "${target}"`,
+              timestamp: Date.now(),
+            }],
+          })
+        }
       } else {
-        queryClient.invalidateQueries({ queryKey: ['sessions'] })
+        // No arg: open session picker
+        openSelection('Switch Session', sessionOptions(), (id) => router.push(`/sessions/${id}`))
       }
       break
     }
+
     default:
-      // Daemon commands: send as-is via WS (daemon intercepts)
+      // Daemon commands (/init, /init-agent, /init-skill): forward as UserInput
       if (cmd.handler === 'daemon' && sessionId) {
-        sendMessage(text.value.trim(), sessionId)
+        sendMessage(inputText, sessionId)
       }
       break
   }
@@ -148,22 +228,28 @@ function executeCommand(cmd: SlashCommand): void {
   void nextTick(autoResize)
 }
 
+// ── Send config_update via WS ──
+function sendConfigUpdate(config: { model_key?: string; temperature?: number }) {
+  const sessionId = route.params.id as string | undefined
+  if (!sessionId) return
+  const { sendConfigUpdate: wsConfigUpdate } = useChat()
+  wsConfigUpdate(sessionId, config)
+}
+
 function submit(): void {
   const content = text.value.trim()
   const sessionId = route.params.id
   if (!content || store.generating || typeof sessionId !== 'string') return
 
-  // If it's a slash command, execute locally or forward to daemon
+  // Slash command?
   if (content.startsWith('/')) {
-    const parts = content.split(/\s+/)
-    const cmdName = parts[0]
-    // Find matching command
-    const cmd = SLASH_COMMANDS.find(c => c.name === cmdName || c.name.startsWith(cmdName))
+    const cmdName = content.split(/\s+/)[0]
+    const cmd = SLASH_COMMANDS.find(c => c.name === cmdName)
     if (cmd) {
       executeCommand(cmd)
       return
     }
-    // Unknown command - send as regular text (LLM might interpret it)
+    // Unknown command starting with / - send as regular text
   }
 
   sendMessage(content, sessionId)
@@ -172,6 +258,9 @@ function submit(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  // If selection modal is open, let it handle keys
+  if (selShow.value) return
+
   // Command palette navigation
   if (showPalette.value) {
     if (event.key === 'ArrowUp') {
@@ -186,26 +275,28 @@ function onKeydown(event: KeyboardEvent): void {
     }
     if (event.key === 'Tab') {
       event.preventDefault()
-      // Autocomplete: fill in the selected command name
       const cmds = filterCommands(text.value)
       if (cmds.length > 0) {
-        const selected = paletteEl.value?.['selectedIndex'] ?? 0
-        text.value = cmds[selected]?.usage ?? cmds[0]?.usage ?? text.value
-        void nextTick(autoResize)
+        const idx = (paletteEl.value as any)?.selectedIndex ?? 0
+        const selected = cmds[idx] ?? cmds[0]
+        // Only auto-complete the command name if user hasn't typed args yet
+        const parts = text.value.split(/\s+/)
+        if (parts.length === 1) {
+          text.value = selected.name + ' '
+          void nextTick(autoResize)
+        }
       }
       return
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
-      // If palette is open, confirm selection
       const cmds = filterCommands(text.value)
       if (cmds.length > 0) {
-        // Use the exact command name, preserve args after space
-        const inputParts = text.value.split(/\s+/)
-        const selectedCmd = cmds[paletteEl.value?.['selectedIndex'] ?? 0]
-        if (selectedCmd && inputParts.length === 1) {
-          // No args yet - just fill the command name
-          text.value = selectedCmd.name + ' '
+        const parts = text.value.split(/\s+/)
+        if (parts.length === 1) {
+          // No args yet - auto-complete command name and let user type args
+          const idx = (paletteEl.value as any)?.selectedIndex ?? 0
+          text.value = cmds[idx].name + ' '
           void nextTick(autoResize)
           return
         }
@@ -226,8 +317,6 @@ function onKeydown(event: KeyboardEvent): void {
     submit()
   }
 }
-
-import { SLASH_COMMANDS, filterCommands } from '../../utils/commands'
 </script>
 
 <template>
@@ -253,7 +342,7 @@ import { SLASH_COMMANDS, filterCommands } from '../../utils/commands'
         v-if="store.generating"
         type="button"
         class="shrink-0 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-500"
-        @click="sendCancel()"
+        @click="sendCancel(sessionId)"
       >
         Stop
       </button>
@@ -271,6 +360,40 @@ import { SLASH_COMMANDS, filterCommands } from '../../utils/commands'
       >
         Send
       </button>
+    </div>
+
+    <!-- Selection modal for /model, /sessions, /list -->
+    <SelectionModal
+      ref="selModal"
+      :show="selShow"
+      :title="selTitle"
+      :options="selOptions"
+      @select="onSelection"
+      @close="onSelectionClose"
+    />
+
+    <!-- Help modal -->
+    <div
+      v-if="helpShow"
+      class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-20"
+      @click.self="helpShow = false"
+      @keydown.escape="helpShow = false"
+    >
+      <div
+        class="w-[28rem] overflow-hidden rounded-lg border border-gray-700 bg-gray-800 shadow-xl"
+        tabindex="0"
+        @keydown.escape="helpShow = false"
+      >
+        <div class="border-b border-gray-700 px-4 py-3">
+          <h2 class="text-sm font-semibold text-gray-100">Available Commands</h2>
+        </div>
+        <div class="px-4 py-3">
+          <pre class="whitespace-pre-wrap text-sm text-gray-300">{{ HELP_TEXT }}</pre>
+        </div>
+        <div class="border-t border-gray-700 px-4 py-2 text-xs text-gray-500">
+          Esc to close
+        </div>
+      </div>
     </div>
   </div>
 </template>

@@ -9,6 +9,16 @@ export interface SessionDto {
   last_user_message: string
   available_models: string[]
   model_keys: string[]
+  parent_id?: string
+}
+
+export interface MessageDto {
+  role: string
+  kind: string
+  content: string
+  tool_call_id?: string
+  tool_calls?: string
+  tool_result_is_error?: boolean
 }
 
 export interface HealthDto {
@@ -26,9 +36,9 @@ export interface CreateSessionBody {
 
 export type WsClientMessage =
   | { type: 'user_input'; text: string; session_id: string; request_id: string }
-  | { type: 'config_update'; session_id: string; config: { model_key?: string } }
+  | { type: 'config_update'; session_id: string; config: { model_key?: string; temperature?: number } }
   | { type: 'user_response'; query_id: string; selected_index: number; text?: string | null }
-  | { type: 'cancel' }
+  | { type: 'cancel'; session_id: string }
   | { type: 'join_session'; session_id: string }
 
 // ── WebSocket server -> client messages (SerializableAgentEvent) ──

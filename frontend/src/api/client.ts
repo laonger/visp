@@ -1,4 +1,4 @@
-import type { SessionDto, HealthDto, CreateSessionBody } from './types'
+import type { SessionDto, HealthDto, CreateSessionBody, MessageDto } from './types'
 
 const API_BASE = '/api'
 
@@ -34,6 +34,10 @@ export async function createSession(body: CreateSessionBody): Promise<SessionDto
 
 export async function fetchSession(id: string): Promise<SessionDto> {
   return request<SessionDto>(`/sessions/${id}`)
+}
+
+export async function fetchSessionMessages(id: string): Promise<MessageDto[]> {
+  return request<MessageDto[]>(`/sessions/${id}/messages`)
 }
 
 export async function deleteSession(id: string): Promise<void> {

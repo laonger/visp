@@ -14,7 +14,7 @@ function onModelChange(event: Event): void {
   const key = (event.target as HTMLSelectElement).value
   if (!key) return
   selected.value = key
-  sendConfigUpdate(props.sessionId, key)
+  sendConfigUpdate(props.sessionId, { model_key: key })
 }
 </script>
 

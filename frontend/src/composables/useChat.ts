@@ -25,12 +25,20 @@ export function useChat() {
   }
 
   /** Connect if needed, then (re)join the given session. */
-  function ensureSession(sessionId: string): void {
+  async function ensureSession(sessionId: string): Promise<void> {
     if (!wsClient) connectWs()
     store.reset()
     pendingJoinSession = sessionId
     if (wsClient?.isConnected) {
       wsClient.send({ type: 'join_session', session_id: sessionId })
+    }
+    // Fetch and load history
+    try {
+      const { fetchSessionMessages } = await import('../api/client')
+      const msgs = await fetchSessionMessages(sessionId)
+      store.loadHistory(msgs)
+    } catch (e) {
+      console.error('Failed to load session history:', e)
     }
   }
 
@@ -53,15 +61,18 @@ export function useChat() {
     })
   }
 
-  function sendCancel(): void {
-    wsClient?.send({ type: 'cancel' })
+  function sendCancel(sessionId: string): void {
+    wsClient?.send({ type: 'cancel', session_id: sessionId })
   }
 
-  function sendConfigUpdate(sessionId: string, modelKey: string): void {
+  function sendConfigUpdate(sessionId: string, config: { model_key?: string; temperature?: number }): void {
+    const wsConfig: Record<string, unknown> = {}
+    if (config.model_key !== undefined) wsConfig.model_key = config.model_key
+    if (config.temperature !== undefined) wsConfig.temperature = config.temperature
     wsClient?.send({
       type: 'config_update',
       session_id: sessionId,
-      config: { model_key: modelKey },
+      config: wsConfig,
     })
   }
 

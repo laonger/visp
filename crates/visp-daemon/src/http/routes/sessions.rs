@@ -5,12 +5,12 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
 
-use crate::http::dto::SessionDto;
+use crate::http::dto::{MessageDto, SessionDto};
 use crate::http::AppState;
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SessionDto>>, (StatusCode, String)> {
     let sessions = state.session_mgr.list().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let dtos = sessions.iter().map(session_to_dto).collect();
+    let dtos = sessions.iter().map(|s| session_to_dto(s, &state)).collect();
     Ok(Json(dtos))
 }
 
@@ -34,7 +34,7 @@ pub async fn create(
         .create(&project_path, config)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok((StatusCode::CREATED, Json(session_to_dto(&session))))
+    Ok((StatusCode::CREATED, Json(session_to_dto(&session, &state))))
 }
 
 pub async fn get(
@@ -45,7 +45,7 @@ pub async fn get(
         .session_mgr
         .get(&id)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    Ok(Json(session_to_dto(&session)))
+    Ok(Json(session_to_dto(&session, &state)))
 }
 
 pub async fn delete(
@@ -59,7 +59,49 @@ pub async fn delete(
     Ok(StatusCode::OK)
 }
 
-fn session_to_dto(session: &visp_core::session::Session) -> SessionDto {
+pub async fn messages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<MessageDto>>, (StatusCode, String)> {
+    let msgs = state
+        .session_mgr
+        .get_messages(&id)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let dtos = msgs.iter().map(message_to_dto).collect();
+    Ok(Json(dtos))
+}
+
+fn message_to_dto(msg: &visp_core::message::Message) -> MessageDto {
+    use visp_core::message::MessageType;
+    let kind = match msg.kind {
+        MessageType::Text => "text",
+        MessageType::Thinking => "thinking",
+        MessageType::ToolCall => "tool_call",
+        MessageType::ToolResult => "tool_result",
+        MessageType::Error => "error",
+        MessageType::Status => "status",
+        MessageType::System => "system",
+        MessageType::User => "user",
+    };
+    let role = match msg.role {
+        visp_core::message::Role::System => "system",
+        visp_core::message::Role::User => "user",
+        visp_core::message::Role::Assistant => "assistant",
+        visp_core::message::Role::Tool => "tool",
+    };
+    MessageDto {
+        role: role.to_string(),
+        kind: kind.to_string(),
+        content: msg.content.clone(),
+        tool_call_id: msg.tool_call_id.clone(),
+        tool_calls: msg.tool_calls.as_ref().map(|calls| {
+            serde_json::to_string(calls).unwrap_or_default()
+        }),
+        tool_result_is_error: msg.tool_result_is_error,
+    }
+}
+
+fn session_to_dto(session: &visp_core::session::Session, state: &AppState) -> SessionDto {
     SessionDto {
         session_id: session.id.clone(),
         status: format!("{:?}", session.status).to_lowercase(),
@@ -67,8 +109,9 @@ fn session_to_dto(session: &visp_core::session::Session) -> SessionDto {
         model_key: session.config.model_key.clone().unwrap_or_default(),
         model: session.config.model.clone(),
         last_user_message: session.last_user_message.clone().unwrap_or_default(),
-        available_models: Vec::new(),
-        model_keys: Vec::new(),
+        available_models: state.available_models.to_vec(),
+        model_keys: state.model_config_keys.to_vec(),
+        parent_id: session.parent_id.clone(),
     }
 }
 

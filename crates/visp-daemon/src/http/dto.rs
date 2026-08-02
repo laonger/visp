@@ -11,6 +11,22 @@ pub struct SessionDto {
     pub last_user_message: String,
     pub available_models: Vec<String>,
     pub model_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
+/// HTTP 响应 DTO：会话消息
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageDto {
+    pub role: String,
+    pub kind: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_result_is_error: Option<bool>,
 }
 
 /// HTTP 响应 DTO：健康状态
