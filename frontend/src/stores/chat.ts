@@ -1,0 +1,182 @@
+import { defineStore } from 'pinia'
+import type { SerializableAgentEvent } from '../api/types'
+
+export interface Message {
+  id: number
+  type: 'user' | 'assistant' | 'thinking' | 'tool_call' | 'tool_result' | 'status' | 'error' | 'usage'
+  content: string
+  callId?: string
+  toolName?: string
+  toolResult?: string
+  toolError?: boolean
+  agentName?: string
+  timestamp: number
+}
+
+export interface ToolCallState {
+  callId: string
+  toolName: string
+  arguments: string
+  result?: string
+  isError?: boolean
+}
+
+export interface UserQuery {
+  queryId: string
+  message: string
+  options: string[]
+  allowOther: boolean
+}
+
+export interface UsageAccumulator {
+  inputTokens: number
+  outputTokens: number
+  toolCalls: number
+}
+
+let nextMessageId = 1
+
+function stringifyContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  try {
+    return JSON.stringify(content, null, 2)
+  } catch {
+    return String(content)
+  }
+}
+
+export const useChatStore = defineStore('chat', {
+  state: () => ({
+    messages: [] as Message[],
+    streamingText: '',
+    streamingAgentName: '',
+    generating: false,
+    toolCalls: new Map<string, ToolCallState>(),
+    pendingQuery: null as UserQuery | null,
+    usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 } as UsageAccumulator,
+    error: null as string | null,
+  }),
+
+  actions: {
+    appendUserMessage(text: string) {
+      this.messages.push({
+        id: nextMessageId++,
+        type: 'user',
+        content: text,
+        timestamp: Date.now(),
+      })
+    },
+
+    handleEvent(event: SerializableAgentEvent) {
+      const ev = event.event
+      switch (ev.type) {
+        case 'text_delta':
+          this.streamingText += ev.delta
+          this.streamingAgentName = event.agent_name
+          break
+        case 'thinking_block':
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'thinking',
+            content: stringifyContent(ev.content),
+            timestamp: Date.now(),
+          })
+          break
+        case 'tool_call':
+          this.toolCalls.set(ev.call_id, {
+            callId: ev.call_id,
+            toolName: ev.tool_name,
+            arguments: ev.arguments,
+          })
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'tool_call',
+            content: ev.arguments,
+            callId: ev.call_id,
+            toolName: ev.tool_name,
+            timestamp: Date.now(),
+          })
+          break
+        case 'tool_result': {
+          const existing = this.toolCalls.get(ev.call_id)
+          if (existing) {
+            existing.result = ev.content
+            existing.isError = ev.is_error
+          }
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'tool_result',
+            content: ev.content,
+            callId: ev.call_id,
+            toolName: ev.tool_name,
+            toolResult: ev.content,
+            toolError: ev.is_error,
+            timestamp: Date.now(),
+          })
+          break
+        }
+        case 'status_update':
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'status',
+            content: ev.message,
+            timestamp: Date.now(),
+          })
+          break
+        case 'error':
+          this.error = ev.message
+          this.generating = false
+          break
+        case 'usage_info':
+          this.usage.inputTokens += ev.input_tokens
+          this.usage.outputTokens += ev.output_tokens
+          this.usage.toolCalls += ev.tool_calls
+          break
+        case 'user_query':
+          this.pendingQuery = {
+            queryId: ev.query_id,
+            message: ev.message,
+            options: ev.options,
+            allowOther: ev.allow_other,
+          }
+          break
+        case 'done':
+          this.generating = false
+          if (this.streamingText) {
+            this.messages.push({
+              id: nextMessageId++,
+              type: 'assistant',
+              content: this.streamingText,
+              agentName: this.streamingAgentName || undefined,
+              timestamp: Date.now(),
+            })
+            this.streamingText = ''
+            this.streamingAgentName = ''
+          }
+          break
+        case 'spawn_request':
+          // Ignored in Phase 1
+          break
+      }
+    },
+
+    clearPendingQuery() {
+      this.pendingQuery = null
+    },
+
+    reset() {
+      this.messages = []
+      this.streamingText = ''
+      this.streamingAgentName = ''
+      this.generating = false
+      this.toolCalls = new Map()
+      this.pendingQuery = null
+      this.usage = { inputTokens: 0, outputTokens: 0, toolCalls: 0 }
+      this.error = null
+    },
+
+    setGenerating(value: boolean) {
+      this.generating = value
+    },
+  },
+})
