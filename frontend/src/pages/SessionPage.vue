@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppLayout from '../components/layout/AppLayout.vue'
 import ChatTimeline from '../components/chat/ChatTimeline.vue'
+import SubagentDrawer from '../components/chat/SubagentDrawer.vue'
 import UsageBadge from '../components/chat/UsageBadge.vue'
 import MessageComposer from '../components/composer/MessageComposer.vue'
 import ModelSelector from '../components/composer/ModelSelector.vue'
@@ -59,5 +60,6 @@ onBeforeUnmount(() => {
     </template>
 
     <UserQueryModal />
+    <SubagentDrawer />
   </AppLayout>
 </template>
