@@ -7,6 +7,7 @@ import UserMessage from './UserMessage.vue'
 import AssistantMessage from './AssistantMessage.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ToolCallBlock from './ToolCallBlock.vue'
+import AgentCallCard from './AgentCallCard.vue'
 import StatusLine from './StatusLine.vue'
 import ErrorBlock from './ErrorBlock.vue'
 import UsageBadge from './UsageBadge.vue'
@@ -67,6 +68,13 @@ function componentFor(msg: Message): Component {
   }
 }
 
+// A tool_call whose callId is bound to a subagent session renders as an
+// AgentCallCard (upgraded in place once the subagent's first event arrives).
+function boundSubSessionId(msg: Message): string | undefined {
+  if (msg.type !== 'tool_call' || msg.callId === undefined) return undefined
+  return store.agentCallBindings.get(msg.callId)
+}
+
 function measureRow(el: Element | ComponentPublicInstance | null): void {
   if (el instanceof Element) {
     virtualizer.value.measureElement(el)
@@ -102,7 +110,14 @@ onMounted(scrollToBottom)
         :ref="measureRow"
         :style="rowStyle(row)"
       >
-        <component :is="componentFor(messageAt(row.index))" :msg="messageAt(row.index)" />
+        <template v-if="boundSubSessionId(messageAt(row.index))">
+          <AgentCallCard :sub-session-id="boundSubSessionId(messageAt(row.index))!" />
+        </template>
+        <component
+          v-else
+          :is="componentFor(messageAt(row.index))"
+          :msg="messageAt(row.index)"
+        />
       </div>
     </div>
 
