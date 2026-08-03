@@ -6,8 +6,8 @@ set -euo pipefail
 # ──────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-CRATE_DIR="$SCRIPT_DIR"
+WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+CRATE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Resolve cargo target directory (may be overridden by CARGO_TARGET_DIR)
 TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE_ROOT/target}"
