@@ -1,5 +1,7 @@
 // TypeScript types matching the daemon's HTTP/WS protocol
 
+import type { Message } from '../stores/chat'
+
 export interface SessionDto {
   session_id: string
   status: string
@@ -62,3 +64,23 @@ export type SerializableEvent =
   | { type: 'user_query'; query_id: string; message: string; options: string[]; allow_other: boolean }
   | { type: 'spawn_request'; call_id: string; subagent_type: string; description: string; prompt: string }
   | { type: 'done' }
+
+// ── Subagent UI state (frontend-side, derived from wire events) ──
+
+export type SubagentStatus = 'pending' | 'running' | 'done' | 'error'
+
+export interface SubagentState {
+  agentName: string
+  status: SubagentStatus
+  messages: Message[]
+  streamingText: string
+  usage: {
+    inputTokens: number
+    outputTokens: number
+    toolCalls: number
+  }
+  associatedCallId: string | null
+  taskPrompt: string
+  result: string | null
+  isError: boolean
+}

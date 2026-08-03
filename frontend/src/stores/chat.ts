@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { SerializableAgentEvent, MessageDto } from '../api/types'
+import type { SerializableAgentEvent, MessageDto, SubagentState } from '../api/types'
 
 export interface Message {
   id: number
@@ -79,6 +79,9 @@ export const useChatStore = defineStore('chat', {
     pendingQuery: null as UserQuery | null,
     usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 } as UsageAccumulator,
     error: null as string | null,
+    subagents: new Map<string, SubagentState>(),
+    agentCallBindings: new Map<string, string>(),
+    activeSubagentId: null as string | null,
   }),
 
   actions: {
