@@ -56,6 +56,16 @@ function extractThinkingText(content: unknown): string {
   return stringifyContent(content)
 }
 
+function parseTaskPrompt(argumentsJson: string): string {
+  try {
+    const parsed = JSON.parse(argumentsJson) as Record<string, unknown>
+    if (typeof parsed.prompt === 'string') return parsed.prompt
+    return ''
+  } catch {
+    return ''
+  }
+}
+
 function mapMessageType(role: string, kind: string): Message['type'] | null {
   // Skip system and status messages in history
   if (kind === 'system' || kind === 'status') return null
@@ -247,6 +257,7 @@ export const useChatStore = defineStore('chat', {
           isError: false,
         }
         this.subagents.set(subSessionId, sub)
+        this.associateSubagent(sub, subSessionId)
       }
       const ev = event.event
       switch (ev.type) {
@@ -311,6 +322,25 @@ export const useChatStore = defineStore('chat', {
         case 'user_query':
         case 'spawn_request':
           break
+      }
+    },
+
+    // Match the nearest unbound tool_call with the same agent name in the
+    // main flow and bind it to this subagent session (CLI-style name+order).
+    associateSubagent(sub: SubagentState, subSessionId: string) {
+      for (let i = this.messages.length - 1; i >= 0; i--) {
+        const m = this.messages[i]
+        if (
+          m.type === 'tool_call' &&
+          m.toolName === sub.agentName &&
+          m.callId !== undefined &&
+          !this.agentCallBindings.has(m.callId)
+        ) {
+          this.agentCallBindings.set(m.callId, subSessionId)
+          sub.associatedCallId = m.callId
+          sub.taskPrompt = parseTaskPrompt(m.content)
+          return
+        }
       }
     },
 

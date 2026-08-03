@@ -86,3 +86,93 @@ describe('chat store event routing (3a)', () => {
     expect(store.subagents.size).toBe(0)
   })
 })
+
+describe('chat store association (3b)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('binds a matching unbound tool_call on sub-agent first event', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        arguments: '{"prompt": "fix the bug"}',
+      }),
+    )
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+    expect(store.agentCallBindings.get('call_1')).toBe(SUB_SESSION)
+    expect(store.subagents.get(SUB_SESSION)!.associatedCallId).toBe('call_1')
+  })
+
+  it('does not re-associate on subsequent sub-agent events (idempotent)', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        arguments: '{"prompt": "a"}',
+      }),
+    )
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'y' }))
+    expect(store.agentCallBindings.get('call_1')).toBe(SUB_SESSION)
+    expect(store.subagents.get(SUB_SESSION)!.associatedCallId).toBe('call_1')
+    expect(store.subagents.get(SUB_SESSION)!.taskPrompt).toBe('a')
+  })
+
+  it('binds the nearest unbound matching tool_call', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        arguments: '{"prompt": "first"}',
+      }),
+    )
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_2',
+        tool_name: 'coder',
+        arguments: '{"prompt": "second"}',
+      }),
+    )
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+    expect(store.agentCallBindings.get('call_2')).toBe(SUB_SESSION)
+    expect(store.agentCallBindings.get('call_1')).toBeUndefined()
+    expect(store.subagents.get(SUB_SESSION)!.taskPrompt).toBe('second')
+  })
+
+  it('safely skips association when no matching tool_call exists', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+    const sub = store.subagents.get(SUB_SESSION)
+    expect(sub).toBeDefined()
+    expect(sub!.associatedCallId).toBeNull()
+    expect(store.agentCallBindings.size).toBe(0)
+  })
+
+  it('extracts taskPrompt from tool_call arguments.prompt', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        arguments: '{"prompt": "implement the thing", "other": 1}',
+      }),
+    )
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+    expect(store.subagents.get(SUB_SESSION)!.taskPrompt).toBe('implement the thing')
+  })
+})
