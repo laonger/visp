@@ -9,8 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CRATE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Resolve cargo target directory (may be overridden by CARGO_TARGET_DIR)
-TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE_ROOT/target}"
+# Resolve cargo target directory (may be set via CARGO_TARGET_DIR env or cargo config)
+TARGET_DIR="$(cd "$WORKSPACE_ROOT" && cargo metadata --format-version 1 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('target_directory','target'))" 2>/dev/null || echo "target")"
 
 usage() {
   echo "Usage: $0 <command>"

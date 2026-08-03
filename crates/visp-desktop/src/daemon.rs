@@ -9,11 +9,22 @@ use std::time::{Duration, Instant};
 pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
         // Dev mode: find the visp-daemon binary in the cargo target directory.
-        // CARGO_TARGET_DIR may be set as an env var, or we fall back to
-        // the workspace's default `target/` directory.
+        // Try CARGO_TARGET_DIR env var first, then cargo metadata, then
+        // fallback to workspace's default `target/` directory.
         let target_dir = std::env::var("CARGO_TARGET_DIR")
+            .ok()
             .map(PathBuf::from)
-            .unwrap_or_else(|_| {
+            .or_else(|| {
+                // Query cargo metadata for the actual target directory
+                std::process::Command::new("cargo")
+                    .args(["metadata", "--format-version", "1"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                    .and_then(|m| m.get("target_directory").and_then(|v| v.as_str()).map(PathBuf::from))
+            })
+            .unwrap_or_else(|| {
                 let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
                 manifest_dir
                     .parent()
