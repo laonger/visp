@@ -6,3 +6,4 @@ target
 last-prompt.json
 crates/*/.visp/
 doc/
+crates/visp-desktop/binaries/
