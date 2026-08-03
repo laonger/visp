@@ -32,7 +32,7 @@ const statusConfig = computed(() => {
 <template>
   <div
     v-if="subagent"
-    class="w-full max-w-[85%] cursor-pointer overflow-hidden rounded-lg border border-purple-800 bg-purple-950/40"
+    class="ml-4 w-full max-w-[85%] cursor-pointer overflow-hidden rounded-lg border border-purple-800 bg-purple-950/40"
     @click="expanded = !expanded"
   >
     <div class="flex items-center justify-between px-3 py-2">
