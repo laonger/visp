@@ -111,7 +111,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Initialize global config if not exists
     visp_config::init_config().map_err(|e| format!("init config: {e}"))?;
 
-    // 2. Load config
+    // 1. Load config
+    //    The first positional arg (not starting with -- and not a flag value)
+    //    is the config file path. Flags like --config-dir/--http-addr and their
+    //    values are skipped.
     let config_path = {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut config_path = None;
