@@ -27,6 +27,13 @@ run_dev() {
   echo "==> Building visp-daemon (debug)..."
   (cd "$WORKSPACE_ROOT" && cargo build -p visp-daemon)
 
+  # tauri.conf.json 把 binaries/visp-daemon 声明为 resource，
+  # tauri-build 编译期会校验该文件存在，必须先复制过去再启动 tauri dev
+  echo "==> Copying daemon binary to resources..."
+  mkdir -p "$CRATE_DIR/binaries"
+  cp "$TARGET_DIR/debug/visp-daemon" "$CRATE_DIR/binaries/visp-daemon"
+  chmod +x "$CRATE_DIR/binaries/visp-daemon"
+
   echo "==> Starting Vite dev server..."
   (cd "$WORKSPACE_ROOT/frontend" && npm run dev) &
   VITE_PID=$!
