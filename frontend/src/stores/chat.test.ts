@@ -307,3 +307,41 @@ describe('chat store usage bucketing and tool_result sync (3d)', () => {
     expect(store.subagents.get(SUB_SESSION)!.result).toBe('final output')
   })
 })
+
+describe('chat store activeSubagentId management (3e)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('setActiveSubagent(id) sets activeSubagentId', () => {
+    const store = useChatStore()
+    store.setActiveSubagent(SUB_SESSION)
+    expect(store.activeSubagentId).toBe(SUB_SESSION)
+  })
+
+  it('setActiveSubagent(null) clears activeSubagentId', () => {
+    const store = useChatStore()
+    store.setActiveSubagent(SUB_SESSION)
+    store.setActiveSubagent(null)
+    expect(store.activeSubagentId).toBeNull()
+  })
+
+  it('reset() clears subagents, agentCallBindings and activeSubagentId', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        arguments: '{"prompt": "x"}',
+      }),
+    )
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+    store.setActiveSubagent(SUB_SESSION)
+    store.reset()
+    expect(store.subagents.size).toBe(0)
+    expect(store.agentCallBindings.size).toBe(0)
+    expect(store.activeSubagentId).toBeNull()
+  })
+})

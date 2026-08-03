@@ -384,10 +384,17 @@ export const useChatStore = defineStore('chat', {
       this.pendingQuery = null
       this.usage = { inputTokens: 0, outputTokens: 0, toolCalls: 0 }
       this.error = null
+      this.subagents = new Map()
+      this.agentCallBindings = new Map()
+      this.activeSubagentId = null
     },
 
     setGenerating(value: boolean) {
       this.generating = value
+    },
+
+    setActiveSubagent(id: string | null) {
+      this.activeSubagentId = id
     },
   },
 })
