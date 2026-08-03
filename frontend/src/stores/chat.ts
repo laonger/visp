@@ -177,6 +177,16 @@ export const useChatStore = defineStore('chat', {
             existing.result = ev.content
             existing.isError = ev.is_error
           }
+          // Sync the associated subagent's status and result
+          const subSessionId = this.agentCallBindings.get(ev.call_id)
+          if (subSessionId) {
+            const sub = this.subagents.get(subSessionId)
+            if (sub) {
+              sub.status = ev.is_error ? 'error' : 'done'
+              sub.result = ev.content
+              sub.isError = ev.is_error
+            }
+          }
           this.messages.push({
             id: nextMessageId++,
             type: 'tool_result',
@@ -332,6 +342,10 @@ export const useChatStore = defineStore('chat', {
           }
           break
         case 'usage_info':
+          sub.usage.inputTokens += ev.input_tokens
+          sub.usage.outputTokens += ev.output_tokens
+          sub.usage.toolCalls += ev.tool_calls
+          break
         case 'user_query':
         case 'spawn_request':
           break

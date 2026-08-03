@@ -211,3 +211,99 @@ describe('chat store streamingText bucketing (3c)', () => {
     expect(store.streamingText).toBe('')
   })
 })
+
+function usageInfo(input: number, output: number, toolCalls: number) {
+  return {
+    type: 'usage_info' as const,
+    input_tokens: input,
+    output_tokens: output,
+    tool_calls: toolCalls,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  }
+}
+
+describe('chat store usage bucketing and tool_result sync (3d)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  function setupBoundSubagent(store: ReturnType<typeof useChatStore>): void {
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_call',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        arguments: '{"prompt": "x"}',
+      }),
+    )
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'status_update', message: 'x' }))
+  }
+
+  it('accumulates main-agent usage_info into the main usage', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', usageInfo(10, 20, 1)))
+    expect(store.usage).toEqual({ inputTokens: 10, outputTokens: 20, toolCalls: 1 })
+  })
+
+  it('accumulates sub-agent usage_info into the subagent usage only', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', usageInfo(5, 7, 2)))
+    expect(store.usage).toEqual({ inputTokens: 0, outputTokens: 0, toolCalls: 0 })
+    expect(store.subagents.get(SUB_SESSION)!.usage).toEqual({ inputTokens: 5, outputTokens: 7, toolCalls: 2 })
+  })
+
+  it('marks subagent done on non-error tool_result', () => {
+    const store = useChatStore()
+    setupBoundSubagent(store)
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_result',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        content: 'all good',
+        is_error: false,
+      }),
+    )
+    const sub = store.subagents.get(SUB_SESSION)!
+    expect(sub.status).toBe('done')
+    expect(sub.result).toBe('all good')
+    expect(sub.isError).toBe(false)
+  })
+
+  it('marks subagent error on error tool_result', () => {
+    const store = useChatStore()
+    setupBoundSubagent(store)
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_result',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        content: 'failed',
+        is_error: true,
+      }),
+    )
+    const sub = store.subagents.get(SUB_SESSION)!
+    expect(sub.status).toBe('error')
+    expect(sub.result).toBe('failed')
+    expect(sub.isError).toBe(true)
+  })
+
+  it('stores tool_result content into subagent result', () => {
+    const store = useChatStore()
+    setupBoundSubagent(store)
+    store.handleEvent(
+      makeEvent(MAIN_SESSION, null, 'main', {
+        type: 'tool_result',
+        call_id: 'call_1',
+        tool_name: 'coder',
+        content: 'final output',
+        is_error: false,
+      }),
+    )
+    expect(store.subagents.get(SUB_SESSION)!.result).toBe('final output')
+  })
+})
