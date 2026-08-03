@@ -317,8 +317,21 @@ export const useChatStore = defineStore('chat', {
           })
           break
         case 'text_delta':
-        case 'usage_info':
+          sub.streamingText += ev.delta
+          break
         case 'done':
+          if (sub.streamingText) {
+            sub.messages.push({
+              id: nextMessageId++,
+              type: 'assistant',
+              content: sub.streamingText,
+              agentName: sub.agentName,
+              timestamp: Date.now(),
+            })
+            sub.streamingText = ''
+          }
+          break
+        case 'usage_info':
         case 'user_query':
         case 'spawn_request':
           break

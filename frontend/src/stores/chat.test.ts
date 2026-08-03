@@ -176,3 +176,38 @@ describe('chat store association (3b)', () => {
     expect(store.subagents.get(SUB_SESSION)!.taskPrompt).toBe('implement the thing')
   })
 })
+
+describe('chat store streamingText bucketing (3c)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('appends main-agent text_delta to the main streamingText', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', { type: 'text_delta', delta: 'Hello ' }))
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', { type: 'text_delta', delta: 'world' }))
+    expect(store.streamingText).toBe('Hello world')
+    expect(store.streamingAgentName).toBe('main')
+  })
+
+  it('appends sub-agent text_delta to the subagent streamingText only', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'text_delta', delta: 'thinking...' }))
+    expect(store.streamingText).toBe('')
+    expect(store.subagents.get(SUB_SESSION)!.streamingText).toBe('thinking...')
+  })
+
+  it('settles sub-agent streamingText into a message on done', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'text_delta', delta: 'result text' }))
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'done' }))
+    const sub = store.subagents.get(SUB_SESSION)!
+    expect(sub.streamingText).toBe('')
+    const last = sub.messages[sub.messages.length - 1]
+    expect(last).toMatchObject({ type: 'assistant', content: 'result text', agentName: 'coder' })
+    expect(store.streamingText).toBe('')
+  })
+})
