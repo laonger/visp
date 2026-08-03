@@ -79,6 +79,7 @@ export const useChatStore = defineStore('chat', {
     pendingQuery: null as UserQuery | null,
     usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 } as UsageAccumulator,
     error: null as string | null,
+    currentSessionId: null as string | null,
     subagents: new Map<string, SubagentState>(),
     agentCallBindings: new Map<string, string>(),
     activeSubagentId: null as string | null,
@@ -112,6 +113,19 @@ export const useChatStore = defineStore('chat', {
 
     handleEvent(event: SerializableAgentEvent) {
       const ev = event.event
+      const mainId = this.currentSessionId
+
+      // Sub-agent events: parent is the main session
+      if (mainId && event.parent_session_id === mainId) {
+        this.handleSubagentEvent(event)
+        return
+      }
+
+      // Events from unrelated sessions (e.g. deeper nesting) are ignored
+      if (mainId && event.session_id !== mainId) {
+        return
+      }
+
       switch (ev.type) {
         case 'text_delta':
           this.streamingText += ev.delta
@@ -213,6 +227,89 @@ export const useChatStore = defineStore('chat', {
           break
         case 'spawn_request':
           // Ignored in Phase 1
+          break
+      }
+    },
+
+    handleSubagentEvent(event: SerializableAgentEvent) {
+      const subSessionId = event.session_id
+      let sub = this.subagents.get(subSessionId)
+      if (!sub) {
+        sub = {
+          agentName: event.agent_name,
+          status: 'running',
+          messages: [],
+          streamingText: '',
+          usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 },
+          associatedCallId: null,
+          taskPrompt: '',
+          result: null,
+          isError: false,
+        }
+        this.subagents.set(subSessionId, sub)
+      }
+      const ev = event.event
+      switch (ev.type) {
+        case 'thinking_block': {
+          const content = extractThinkingText(ev.content)
+          const last = sub.messages[sub.messages.length - 1]
+          if (last && last.type === 'thinking') {
+            last.content = content
+          } else {
+            sub.messages.push({
+              id: nextMessageId++,
+              type: 'thinking',
+              content,
+              timestamp: Date.now(),
+            })
+          }
+          break
+        }
+        case 'tool_call':
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'tool_call',
+            content: ev.arguments,
+            callId: ev.call_id,
+            toolName: ev.tool_name,
+            timestamp: Date.now(),
+          })
+          break
+        case 'tool_result':
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'tool_result',
+            content: ev.content,
+            callId: ev.call_id,
+            toolName: ev.tool_name,
+            toolResult: ev.content,
+            toolError: ev.is_error,
+            timestamp: Date.now(),
+          })
+          break
+        case 'status_update':
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'status',
+            content: ev.message,
+            timestamp: Date.now(),
+          })
+          break
+        case 'error':
+          sub.status = 'error'
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'error',
+            content: ev.message,
+            code: ev.code,
+            timestamp: Date.now(),
+          })
+          break
+        case 'text_delta':
+        case 'usage_info':
+        case 'done':
+        case 'user_query':
+        case 'spawn_request':
           break
       }
     },

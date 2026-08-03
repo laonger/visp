@@ -28,6 +28,7 @@ export function useChat() {
   async function ensureSession(sessionId: string): Promise<void> {
     if (!wsClient) connectWs()
     store.reset()
+    store.currentSessionId = sessionId
     pendingJoinSession = sessionId
     if (wsClient?.isConnected) {
       wsClient.send({ type: 'join_session', session_id: sessionId })
@@ -44,6 +45,7 @@ export function useChat() {
 
   function switchSession(sessionId: string): void {
     store.reset()
+    store.currentSessionId = sessionId
     pendingJoinSession = sessionId
     if (wsClient?.isConnected) {
       wsClient.send({ type: 'join_session', session_id: sessionId })
