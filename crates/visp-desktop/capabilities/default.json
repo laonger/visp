@@ -1,0 +1,8 @@
+{
+  "identifier": "default",
+  "description": "Default capability for visp-desktop",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
