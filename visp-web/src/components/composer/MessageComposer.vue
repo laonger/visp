@@ -44,8 +44,31 @@ let selCallback: SelCallback | null = null
 // ── Help modal state ──
 const helpShow = ref(false)
 
+// ── Image attachment state ──
+const fileInputEl = ref<HTMLInputElement | null>(null)
+const attachedImages = ref<{ path: string; name: string }[]>([])
+const uploading = ref(false)
+
+// ── IME composition state ──
+// isComposing from the keyboard event is unreliable: when the user presses
+// Enter to confirm a candidate, the keydown fires with isComposing=false.
+// Track composition manually to suppress that final Enter.
+//
+// compositionend fires synchronously BEFORE the subsequent keydown(Enter),
+// so we must delay the reset to the next tick to keep isComposing=true
+// during that keydown.
+const isComposing = ref(false)
+function onCompositionStart(): void {
+  isComposing.value = true
+}
+function onCompositionEnd(): void {
+  setTimeout(() => {
+    isComposing.value = false
+  }, 0)
+}
+
 const showPalette = computed(() => text.value.startsWith('/'))
-const canSend = computed(() => text.value.trim().length > 0 && !store.generating)
+const canSend = computed(() => (text.value.trim().length > 0 || attachedImages.value.length > 0) && !store.generating)
 const sessionId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
 function autoResize(): void {
@@ -96,6 +119,37 @@ function modelOptions(): SelectionOption[] {
     label: m,
     value: m,
   }))
+}
+
+// ── Image attachment ──
+function triggerFileInput(): void {
+  fileInputEl.value?.click()
+}
+
+async function onFileSelected(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  if (!input.files || input.files.length === 0) return
+
+  const sid = sessionId.value
+  if (!sid) return
+
+  uploading.value = true
+  try {
+    const { uploadImage } = await import('../../api/client')
+    for (const file of Array.from(input.files)) {
+      const result = await uploadImage(sid, file)
+      attachedImages.value.push({ path: result.path, name: file.name })
+    }
+  } catch (e) {
+    console.error('Image upload failed:', e)
+  } finally {
+    uploading.value = false
+    input.value = '' // reset for re-selection
+  }
+}
+
+function removeAttachedImage(index: number): void {
+  attachedImages.value.splice(index, 1)
 }
 
 // ── Build session selection options ──
@@ -239,10 +293,11 @@ function sendConfigUpdate(config: { model_key?: string; temperature?: number }) 
 function submit(): void {
   const content = text.value.trim()
   const sessionId = route.params.id
-  if (!content || store.generating || typeof sessionId !== 'string') return
+  if (!content && attachedImages.value.length === 0) return
+  if (store.generating || typeof sessionId !== 'string') return
 
-  // Slash command?
-  if (content.startsWith('/')) {
+  // Slash command? (only when there are no attached images)
+  if (attachedImages.value.length === 0 && content.startsWith('/')) {
     const cmdName = content.split(/\s+/)[0]
     const cmd = SLASH_COMMANDS.find(c => c.name === cmdName)
     if (cmd) {
@@ -252,8 +307,16 @@ function submit(): void {
     // Unknown command starting with / - send as regular text
   }
 
-  sendMessage(content, sessionId)
+  // Build message text: append <image: path> markers for attached images
+  let fullText = content
+  for (const img of attachedImages.value) {
+    fullText += ` <image: ${img.path}>`
+  }
+  fullText = fullText.trim()
+
+  sendMessage(fullText, sessionId)
   text.value = ''
+  attachedImages.value = []
   void nextTick(autoResize)
 }
 
@@ -288,7 +351,7 @@ function onKeydown(event: KeyboardEvent): void {
       }
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !isComposing.value) {
       event.preventDefault()
       const cmds = filterCommands(text.value)
       if (cmds.length > 0) {
@@ -306,13 +369,14 @@ function onKeydown(event: KeyboardEvent): void {
     }
     if (event.key === 'Escape') {
       text.value = ''
+      attachedImages.value = []
       void nextTick(autoResize)
       return
     }
   }
 
   // Normal Enter sends
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !isComposing.value) {
     event.preventDefault()
     submit()
   }
@@ -328,7 +392,51 @@ function onKeydown(event: KeyboardEvent): void {
       @select="executeCommand"
       @close="text = ''"
     />
+    <!-- Attached image previews -->
+    <div
+      v-if="attachedImages.length > 0"
+      class="mb-2 flex flex-wrap gap-2"
+    >
+      <div
+        v-for="(img, idx) in attachedImages"
+        :key="img.path"
+        class="group relative"
+      >
+        <div
+          class="flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-800 px-2 py-1 text-xs text-gray-300"
+        >
+          <span>🖼 {{ img.name }}</span>
+          <button
+            type="button"
+            class="text-gray-500 hover:text-red-400"
+            @click="removeAttachedImage(idx)"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    </div>
     <div class="flex items-end gap-2">
+      <!-- Image attach button -->
+      <button
+        type="button"
+        :disabled="store.generating || uploading"
+        :title="uploading ? 'Uploading…' : 'Attach image'"
+        class="shrink-0 rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+        @click="triggerFileInput"
+      >
+        <span v-if="uploading">⏳</span>
+        <span v-else>+</span>
+      </button>
+      <!-- Hidden file input -->
+      <input
+        ref="fileInputEl"
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        multiple
+        class="hidden"
+        @change="onFileSelected"
+      />
       <textarea
         ref="textareaEl"
         v-model="text"
@@ -337,6 +445,8 @@ function onKeydown(event: KeyboardEvent): void {
         class="max-h-40 min-h-10 flex-1 resize-none rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm leading-relaxed text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
         @input="autoResize"
         @keydown="onKeydown"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
       />
       <button
         v-if="store.generating"

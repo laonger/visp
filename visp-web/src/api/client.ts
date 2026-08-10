@@ -43,6 +43,20 @@ export async function fetchChildSessions(id: string): Promise<ChildSessionDto[]>
   return request<ChildSessionDto[]>(`/sessions/${id}/children`)
 }
 
+export async function uploadImage(sessionId: string, file: File): Promise<{ path: string }> {
+  const formData = new FormData()
+  formData.append('file', file)
+  const res = await fetch(`${getApiBase()}/sessions/${sessionId}/images`, {
+    method: 'POST',
+    body: formData,
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText)
+    throw new Error(`Upload failed: ${text}`)
+  }
+  return res.json()
+}
+
 export async function deleteSession(id: string): Promise<void> {
   await request<void>(`/sessions/${id}`, { method: 'DELETE' })
 }
