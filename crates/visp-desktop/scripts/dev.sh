@@ -35,7 +35,7 @@ run_dev() {
   chmod +x "$CRATE_DIR/binaries/visp-daemon"
 
   echo "==> Starting Vite dev server..."
-  (cd "$WORKSPACE_ROOT/frontend" && npm run dev) &
+  (cd "$WORKSPACE_ROOT/visp-web" && npm run dev) &
   VITE_PID=$!
 
   # Wait for Vite to be ready
@@ -64,7 +64,7 @@ run_build() {
   (cd "$WORKSPACE_ROOT" && cargo build -p visp-daemon --release)
 
   echo "==> Building frontend..."
-  (cd "$WORKSPACE_ROOT/frontend" && npm run build)
+  (cd "$WORKSPACE_ROOT/visp-web" && npm run build)
 
   echo "==> Copying daemon binary to resources..."
   mkdir -p "$CRATE_DIR/binaries"
@@ -90,7 +90,7 @@ run_build() {
 run_clean() {
   echo "==> Cleaning visp-desktop build artifacts..."
   rm -rf "$CRATE_DIR/binaries/visp-daemon"
-  rm -rf "$WORKSPACE_ROOT/frontend/dist"
+  rm -rf "$WORKSPACE_ROOT/visp-web/dist"
   echo "    Done. (Run '$0 build' to rebuild.)"
 }
 

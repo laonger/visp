@@ -4,7 +4,7 @@
   "version": "0.4.5",
   "identifier": "com.visp.desktop",
   "build": {
-    "frontendDist": "../../frontend/dist",
+    "frontendDist": "../../visp-web/dist",
     "devUrl": "http://localhost:5173"
   },
   "app": {
