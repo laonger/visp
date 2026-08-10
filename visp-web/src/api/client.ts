@@ -1,4 +1,4 @@
-import type { SessionDto, HealthDto, CreateSessionBody, MessageDto } from './types'
+import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto } from './types'
 import { getApiBase } from './config'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -37,6 +37,10 @@ export async function fetchSession(id: string): Promise<SessionDto> {
 
 export async function fetchSessionMessages(id: string): Promise<MessageDto[]> {
   return request<MessageDto[]>(`/sessions/${id}/messages`)
+}
+
+export async function fetchChildSessions(id: string): Promise<ChildSessionDto[]> {
+  return request<ChildSessionDto[]>(`/sessions/${id}/children`)
 }
 
 export async function deleteSession(id: string): Promise<void> {

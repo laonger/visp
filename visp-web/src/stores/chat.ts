@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import type { SerializableAgentEvent, MessageDto, SubagentState } from '../api/types'
+import type { SerializableAgentEvent, MessageDto, SubagentState, ChildSessionDto, SubagentStatus } from '../api/types'
+import { fetchChildSessions } from '../api/client'
 
 export interface Message {
   id: number
@@ -56,6 +57,20 @@ function extractThinkingText(content: unknown): string {
   return stringifyContent(content)
 }
 
+// Built-in sub-agent names (matching visp-agent/src/builtin_agents.rs).
+// Used to detect agent calls in restored history (where no WS events
+// provide sub-session IDs).
+const BUILTIN_AGENT_NAMES = new Set([
+  'default',
+  'explorer',
+  'fixer',
+  'painter',
+  'vision',
+  'oracle',
+  'designer',
+  'librarian',
+])
+
 function parseTaskPrompt(argumentsJson: string): string {
   try {
     const parsed = JSON.parse(argumentsJson) as Record<string, unknown>
@@ -107,17 +122,279 @@ export const useChatStore = defineStore('chat', {
 
     loadHistory(msgs: MessageDto[]) {
       this.messages = []
+      this.toolCalls = new Map()
+      this.agentCallBindings = new Map()
+      this.subagents = new Map()
+
+      // First pass: create messages and populate toolCalls map
       for (const m of msgs) {
         const type = mapMessageType(m.role, m.kind)
         if (!type) continue
+
+        let callId = m.tool_call_id
+        let toolName: string | undefined
+        let content = m.content
+
+        // For tool_call messages, parse tool_calls JSON to extract
+        // callId / toolName / arguments (the content field is empty for
+        // tool_call kind in the backend).
+        if (type === 'tool_call' && m.tool_calls) {
+          try {
+            const calls = JSON.parse(m.tool_calls) as Array<{
+              id: string
+              name: string
+              arguments: string
+            }>
+            if (calls.length > 0) {
+              const first = calls[0]!
+              callId = first.id
+              toolName = first.name
+              content = first.arguments
+              this.toolCalls.set(first.id, {
+                callId: first.id,
+                toolName: first.name,
+                arguments: first.arguments,
+              })
+            }
+          } catch {
+            // fall back to raw content
+          }
+        }
+
         this.messages.push({
           id: nextMessageId++,
           type,
-          content: m.content,
-          callId: m.tool_call_id,
+          content,
+          callId,
+          toolName,
           toolError: m.tool_result_is_error ?? undefined,
           timestamp: Date.now(),
         })
+      }
+
+      // Second pass: pair tool_result with its tool_call to set result/isError
+      for (const m of msgs) {
+        if (m.kind !== 'tool_result' || !m.tool_call_id) continue
+        const existing = this.toolCalls.get(m.tool_call_id)
+        if (existing) {
+          existing.result = m.content
+          existing.isError = m.tool_result_is_error ?? false
+        }
+      }
+
+      // Third pass: detect agent calls without a real sub-session (fallback).
+      // Real sub-sessions are loaded by loadChildSessions() and will replace
+      // these synthetic entries. This fallback ensures the card at least
+      // shows agent name + prompt + result when sub-session data is unavailable.
+      for (const m of msgs) {
+        if (m.kind !== 'tool_call' || !m.tool_calls) continue
+        let calls: Array<{ id: string; name: string; arguments: string }> | null = null
+        try {
+          calls = JSON.parse(m.tool_calls) as Array<{ id: string; name: string; arguments: string }>
+        } catch {
+          continue
+        }
+        if (!calls || calls.length === 0) continue
+        const call = calls[0]!
+        if (!BUILTIN_AGENT_NAMES.has(call.name)) continue
+        const prompt = parseTaskPrompt(call.arguments)
+        if (!prompt) continue
+
+        const tc = this.toolCalls.get(call.id)
+        if (!tc) continue
+
+        const subSessionId = `history-${call.id}`
+        this.agentCallBindings.set(call.id, subSessionId)
+        this.subagents.set(subSessionId, {
+          agentName: call.name,
+          status: tc.isError ? 'error' : 'done',
+          messages: [],
+          streamingText: '',
+          usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 },
+          associatedCallId: call.id,
+          taskPrompt: prompt,
+          result: tc.result ?? null,
+          isError: tc.isError ?? false,
+        })
+      }
+    },
+
+    /// Load real child sessions (sub-agent messages) from the backend and
+    /// replace synthetic fallback entries with actual sub-session data.
+    async loadChildSessions(sessionId: string) {
+      let children: ChildSessionDto[]
+      try {
+        children = await fetchChildSessions(sessionId)
+      } catch {
+        return // keep fallback synthetic entries
+      }
+
+      for (const child of children) {
+        const subMessages: Message[] = []
+        const subToolCalls = new Map<string, ToolCallState>()
+
+        // Parse child messages (same logic as loadHistory first/second pass)
+        for (const m of child.messages) {
+          const type = mapMessageType(m.role, m.kind)
+          if (!type) continue
+
+          let callId = m.tool_call_id
+          let toolName: string | undefined
+          let content = m.content
+
+          if (type === 'tool_call' && m.tool_calls) {
+            try {
+              const calls = JSON.parse(m.tool_calls) as Array<{
+                id: string
+                name: string
+                arguments: string
+              }>
+              if (calls.length > 0) {
+                const first = calls[0]!
+                callId = first.id
+                toolName = first.name
+                content = first.arguments
+                subToolCalls.set(first.id, {
+                  callId: first.id,
+                  toolName: first.name,
+                  arguments: first.arguments,
+                })
+              }
+            } catch {
+              // fall back to raw content
+            }
+          }
+
+          subMessages.push({
+            id: nextMessageId++,
+            type,
+            content,
+            callId,
+            toolName,
+            toolError: m.tool_result_is_error ?? undefined,
+            toolResult: type === 'tool_result' ? m.content : undefined,
+            timestamp: Date.now(),
+          })
+        }
+
+        // Pair tool_result with tool_call in sub-session messages
+        for (const m of child.messages) {
+          if (m.kind !== 'tool_result' || !m.tool_call_id) continue
+          const existing = subToolCalls.get(m.tool_call_id)
+          if (existing) {
+            existing.result = m.content
+            existing.isError = m.tool_result_is_error ?? false
+          }
+        }
+
+        // Determine sub-agent status from last tool_result error or presence
+        const hasError = subMessages.some((m) => m.toolError === true)
+        const status: SubagentStatus = hasError ? 'error' : 'done'
+
+        // Find the task prompt: look for a tool_call in the main session
+        // whose toolName matches this child's agent_name, and extract prompt.
+        const taskPrompt = this.findTaskPromptForAgent(child.agent_name)
+
+        // Find the result from the main session's tool_result for this agent
+        const result = this.findResultForAgent(child.agent_name)
+
+        // Remove synthetic fallback entry if it exists
+        const syntheticId = this.findSyntheticSubId(child.agent_name)
+        if (syntheticId) {
+          this.subagents.delete(syntheticId)
+          // Remove its binding too
+          for (const [callId, subId] of this.agentCallBindings) {
+            if (subId === syntheticId) {
+              this.agentCallBindings.delete(callId)
+              break
+            }
+          }
+        }
+
+        // Bind the main session's tool_call to this real sub-session
+        this.bindAgentCall(child.agent_name, child.session_id, taskPrompt)
+
+        this.subagents.set(child.session_id, {
+          agentName: child.agent_name,
+          status,
+          messages: subMessages,
+          streamingText: '',
+          usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 },
+          associatedCallId: this.findCallIdForAgent(child.agent_name) ?? null,
+          taskPrompt: taskPrompt ?? '',
+          result: result ?? null,
+          isError: hasError,
+        })
+      }
+    },
+
+    // ── Helper methods for agent call binding in history ──
+
+    /// Find the task prompt for an agent by scanning main-session tool_calls
+    /// whose toolName matches the agent name.
+    findTaskPromptForAgent(agentName: string): string | undefined {
+      for (const m of this.messages) {
+        if (m.type === 'tool_call' && m.toolName === agentName && m.callId) {
+          const tc = this.toolCalls.get(m.callId)
+          if (tc) return parseTaskPrompt(tc.arguments)
+        }
+      }
+      return undefined
+    },
+
+    /// Find the result content for an agent's tool_call from the main session.
+    findResultForAgent(agentName: string): string | undefined {
+      for (const m of this.messages) {
+        if (m.type === 'tool_call' && m.toolName === agentName && m.callId) {
+          const tc = this.toolCalls.get(m.callId)
+          if (tc?.result) return tc.result
+        }
+      }
+      return undefined
+    },
+
+    /// Find the call_id of the first unbound tool_call matching agentName.
+    findCallIdForAgent(agentName: string): string | undefined {
+      for (const m of this.messages) {
+        if (
+          m.type === 'tool_call' &&
+          m.toolName === agentName &&
+          m.callId &&
+          !this.agentCallBindings.has(m.callId)
+        ) {
+          return m.callId
+        }
+      }
+      // Fallback: return any matching call_id (may already be bound to synthetic)
+      for (const m of this.messages) {
+        if (m.type === 'tool_call' && m.toolName === agentName && m.callId) {
+          return m.callId
+        }
+      }
+      return undefined
+    },
+
+    /// Find a synthetic sub-session ID (history-*) for a given agent name.
+    findSyntheticSubId(agentName: string): string | undefined {
+      for (const [subId, sub] of this.subagents) {
+        if (subId.startsWith('history-') && sub.agentName === agentName) {
+          return subId
+        }
+      }
+      return undefined
+    },
+
+    /// Bind a main-session tool_call to a real sub-session ID.
+    /// Removes any prior synthetic binding for the same agent.
+    bindAgentCall(agentName: string, subSessionId: string, _taskPrompt: string | undefined) {
+      // Find the matching unbound tool_call (or one bound to a synthetic ID)
+      for (const m of this.messages) {
+        if (m.type !== 'tool_call' || m.toolName !== agentName || !m.callId) continue
+        const existingBinding = this.agentCallBindings.get(m.callId)
+        if (!existingBinding || existingBinding.startsWith('history-')) {
+          this.agentCallBindings.set(m.callId, subSessionId)
+          return
+        }
       }
     },
 

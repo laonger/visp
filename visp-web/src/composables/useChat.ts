@@ -38,6 +38,8 @@ export function useChat() {
       const { fetchSessionMessages } = await import('../api/client')
       const msgs = await fetchSessionMessages(sessionId)
       store.loadHistory(msgs)
+      // Fetch child sessions (sub-agent messages) to populate agent block drawers
+      await store.loadChildSessions(sessionId)
     } catch (e) {
       console.error('Failed to load session history:', e)
     }

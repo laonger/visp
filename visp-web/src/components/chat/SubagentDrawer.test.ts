@@ -23,7 +23,7 @@ describe('SubagentDrawer', () => {
     expect(wrapper.find('.subagent-drawer').exists()).toBe(false)
   })
 
-  it('有值时渲染抽屉并显示 agent 名与状态符号', () => {
+  it('有值时渲染抽屉并显示 agent 名（fuchsia）与状态符号', () => {
     const store = useChatStore()
     store.setActiveSubagent('sub-1')
     store.subagents.set('sub-1', makeSubagent({ agentName: 'coder', status: 'running' }))
@@ -32,7 +32,57 @@ describe('SubagentDrawer', () => {
 
     expect(wrapper.find('.subagent-drawer').exists()).toBe(true)
     expect(wrapper.text()).toContain('coder')
-    expect(wrapper.find('.subagent-status').text()).toContain('▶')
+    const status = wrapper.find('.subagent-status')
+    expect(status.text()).toContain('▶')
+    expect(status.classes().join(' ')).toMatch(/yellow/)
+  })
+
+  it('done 状态显示 ✓ 符号与绿色样式', () => {
+    const store = useChatStore()
+    store.setActiveSubagent('sub-1')
+    store.subagents.set('sub-1', makeSubagent({ status: 'done' }))
+
+    const wrapper = shallowMount(SubagentDrawer)
+
+    const status = wrapper.find('.subagent-status')
+    expect(status.text()).toContain('✓')
+    expect(status.classes().join(' ')).toMatch(/green/)
+  })
+
+  it('error 状态显示 ✗ 符号与红色样式', () => {
+    const store = useChatStore()
+    store.setActiveSubagent('sub-1')
+    store.subagents.set('sub-1', makeSubagent({ status: 'error' }))
+
+    const wrapper = shallowMount(SubagentDrawer)
+
+    const status = wrapper.find('.subagent-status')
+    expect(status.text()).toContain('✗')
+    expect(status.classes().join(' ')).toMatch(/red/)
+  })
+
+  it('渲染 task prompt（📋 前缀，cyan 色）', () => {
+    const store = useChatStore()
+    store.setActiveSubagent('sub-1')
+    store.subagents.set('sub-1', makeSubagent({ taskPrompt: 'Fix the bug in module X' }))
+
+    const wrapper = shallowMount(SubagentDrawer)
+
+    const prompt = wrapper.find('.subagent-task-prompt')
+    expect(prompt.exists()).toBe(true)
+    expect(prompt.text()).toContain('📋')
+    expect(prompt.text()).toContain('Fix the bug in module X')
+    expect(prompt.find('pre').classes().join(' ')).toMatch(/cyan/)
+  })
+
+  it('task prompt 为空时不渲染', () => {
+    const store = useChatStore()
+    store.setActiveSubagent('sub-1')
+    store.subagents.set('sub-1', makeSubagent({ taskPrompt: '' }))
+
+    const wrapper = shallowMount(SubagentDrawer)
+
+    expect(wrapper.find('.subagent-task-prompt').exists()).toBe(false)
   })
 
   it('渲染子 agent 的 messages 流（复用现有组件）', () => {
@@ -104,8 +154,14 @@ describe('SubagentDrawer', () => {
 
 let nextMessageId = 1
 
-function makeMessage(type: Message['type'], content: string, extra: Partial<Message> = {}): Message {
-  return { id: nextMessageId++, type, content, timestamp: Date.now(), ...extra }
+function makeMessage(type: Message['type'], content: string, overrides: Partial<Message> = {}): Message {
+  return {
+    id: nextMessageId++,
+    type,
+    content,
+    timestamp: Date.now(),
+    ...overrides,
+  }
 }
 
 function makeSubagent(overrides: Partial<SubagentState> = {}): SubagentState {

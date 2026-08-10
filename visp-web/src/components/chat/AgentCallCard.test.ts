@@ -35,9 +35,16 @@ describe('AgentCallCard', () => {
     setActivePinia(createPinia())
   })
 
-  it('渲染 agent 名', () => {
+  it('渲染 agent 名（fuchsia 色）', () => {
     const { wrapper } = mountCard('sub-1', 'running', 'do the thing')
     expect(wrapper.text()).toContain('explorer')
+    const name = wrapper.find('.text-fuchsia-400')
+    expect(name.exists()).toBe(true)
+  })
+
+  it('渲染 short session ID（前 8 字符）', () => {
+    const { wrapper } = mountCard('abc123def456', 'running', 'do the thing')
+    expect(wrapper.text()).toContain('abc123de')
   })
 
   it('running 状态显示 ▶ 符号与黄色样式', () => {
@@ -45,7 +52,7 @@ describe('AgentCallCard', () => {
     expect(wrapper.text()).toContain('▶')
     const icon = wrapper.find('[data-status-icon]')
     expect(icon.exists()).toBe(true)
-    expect(icon.classes().join(' ')).toMatch(/yellow|amber/)
+    expect(icon.classes().join(' ')).toMatch(/yellow/)
   })
 
   it('done 状态显示 ✓ 符号与绿色样式', () => {
@@ -64,17 +71,25 @@ describe('AgentCallCard', () => {
     expect(icon.classes().join(' ')).toMatch(/red/)
   })
 
-  it('折叠态显示 taskPrompt 首行摘要', () => {
+  it('折叠态显示 taskPrompt 首行摘要（gray-500）', () => {
     const { wrapper } = mountCard('sub-1', 'running', 'first line\nsecond line\nthird line')
     expect(wrapper.text()).toContain('first line')
     expect(wrapper.text()).not.toContain('second line')
     expect(wrapper.text()).not.toContain('third line')
   })
 
-  it('done/error 折叠态显示 result 首行摘要', () => {
+  it('折叠态 done 显示 ✓ result 首行摘要', () => {
     const { wrapper } = mountCard('sub-1', 'done', 'prompt text', 'result first\nresult second')
+    expect(wrapper.text()).toContain('✓')
     expect(wrapper.text()).toContain('result first')
     expect(wrapper.text()).not.toContain('result second')
+  })
+
+  it('折叠态 error 显示 ✗ result 首行摘要', () => {
+    const { wrapper } = mountCard('sub-1', 'error', 'prompt text', 'error first\nerror second')
+    expect(wrapper.text()).toContain('✗')
+    expect(wrapper.text()).toContain('error first')
+    expect(wrapper.text()).not.toContain('error second')
   })
 
   it('点击卡片在折叠与展开之间切换', async () => {
@@ -87,16 +102,16 @@ describe('AgentCallCard', () => {
     expect(wrapper.text()).not.toContain('second line')
   })
 
-  it('点击"查看详情"调用 setActiveSubagent', async () => {
+  it('点击 [show] 按钮调用 setActiveSubagent', async () => {
     const { store, wrapper } = mountCard('sub-1', 'done', 'prompt', 'result')
-    const btn = wrapper.findAll('button').find((b) => b.text().includes('查看详情'))
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('[show]'))
     expect(btn).toBeDefined()
     await btn!.trigger('click')
     expect(store.activeSubagentId).toBe('sub-1')
   })
 
-  it('根元素含紫色主题样式类', () => {
+  it('根元素含 fuchsia 主题样式类', () => {
     const { wrapper } = mountCard('sub-1', 'running', 'prompt')
-    expect(wrapper.classes().join(' ')).toContain('purple')
+    expect(wrapper.classes().join(' ')).toContain('fuchsia')
   })
 })

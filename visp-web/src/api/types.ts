@@ -23,6 +23,12 @@ export interface MessageDto {
   tool_result_is_error?: boolean
 }
 
+export interface ChildSessionDto {
+  session_id: string
+  agent_name: string
+  messages: MessageDto[]
+}
+
 export interface HealthDto {
   alive: boolean
   version: string

@@ -345,3 +345,228 @@ describe('chat store activeSubagentId management (3e)', () => {
     expect(store.activeSubagentId).toBeNull()
   })
 })
+
+describe('chat store loadHistory (session restore)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('populates toolCalls map from tool_call messages', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'read_file', arguments: '{"path":"foo.rs"}' },
+        ]),
+      },
+    ])
+    expect(store.toolCalls.size).toBe(1)
+    const tc = store.toolCalls.get('call_1')
+    expect(tc).toBeDefined()
+    expect(tc!.toolName).toBe('read_file')
+    expect(tc!.arguments).toBe('{"path":"foo.rs"}')
+  })
+
+  it('pairs tool_result with its tool_call to set result and isError', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'read_file', arguments: '{"path":"foo.rs"}' },
+        ]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'file contents here',
+        tool_call_id: 'call_1',
+        tool_result_is_error: false,
+      },
+    ])
+    const tc = store.toolCalls.get('call_1')
+    expect(tc!.result).toBe('file contents here')
+    expect(tc!.isError).toBe(false)
+
+    // tool_call message should have toolName and arguments set
+    const callMsg = store.messages.find((m) => m.type === 'tool_call')
+    expect(callMsg!.toolName).toBe('read_file')
+    expect(callMsg!.callId).toBe('call_1')
+    expect(callMsg!.content).toBe('{"path":"foo.rs"}')
+  })
+
+  it('marks tool_result as error when tool_result_is_error is true', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'write_file', arguments: '{}' },
+        ]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'permission denied',
+        tool_call_id: 'call_1',
+        tool_result_is_error: true,
+      },
+    ])
+    const tc = store.toolCalls.get('call_1')
+    expect(tc!.result).toBe('permission denied')
+    expect(tc!.isError).toBe(true)
+  })
+
+  it('handles missing tool_calls field gracefully', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: 'raw content',
+      },
+    ])
+    // No crash, message still created
+    expect(store.messages).toHaveLength(1)
+    expect(store.toolCalls.size).toBe(0)
+  })
+
+  it('handles malformed tool_calls JSON gracefully', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: 'fallback content',
+        tool_calls: 'not valid json',
+      },
+    ])
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]!.content).toBe('fallback content')
+    expect(store.toolCalls.size).toBe(0)
+  })
+
+  it('filters out tool_result from visible messages', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'read_file', arguments: '{}' },
+        ]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'result',
+        tool_call_id: 'call_1',
+      },
+    ])
+    // tool_result is folded into tool_call block, not shown as standalone
+    const visible = store.messages.filter((m) => m.type !== 'tool_result')
+    expect(visible).toHaveLength(1)
+    expect(visible[0]!.type).toBe('tool_call')
+  })
+
+  it('detects agent calls and creates agentCallBindings + subagents', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'explorer', arguments: '{"prompt":"find all TODOs"}' },
+        ]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'found 3 TODOs',
+        tool_call_id: 'call_1',
+      },
+    ])
+    // agentCallBindings maps call_id -> synthetic sub-session ID
+    expect(store.agentCallBindings.get('call_1')).toBe('history-call_1')
+
+    const sub = store.subagents.get('history-call_1')
+    expect(sub).toBeDefined()
+    expect(sub!.agentName).toBe('explorer')
+    expect(sub!.status).toBe('done')
+    expect(sub!.taskPrompt).toBe('find all TODOs')
+    expect(sub!.result).toBe('found 3 TODOs')
+    expect(sub!.isError).toBe(false)
+  })
+
+  it('agent call with error result sets status to error', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'fixer', arguments: '{"prompt":"fix the bug"}' },
+        ]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'compilation failed',
+        tool_call_id: 'call_1',
+        tool_result_is_error: true,
+      },
+    ])
+    const sub = store.subagents.get('history-call_1')
+    expect(sub!.status).toBe('error')
+    expect(sub!.isError).toBe(true)
+    expect(sub!.result).toBe('compilation failed')
+  })
+
+  it('does not treat non-agent tool calls as agent calls', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'read_file', arguments: '{"path":"foo.rs"}' },
+        ]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'file contents',
+        tool_call_id: 'call_1',
+      },
+    ])
+    expect(store.agentCallBindings.size).toBe(0)
+    expect(store.subagents.size).toBe(0)
+  })
+
+  it('does not treat agent-named calls without prompt as agent calls', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([
+          { id: 'call_1', name: 'explorer', arguments: '{"not_prompt":"something"}' },
+        ]),
+      },
+    ])
+    expect(store.agentCallBindings.size).toBe(0)
+    expect(store.subagents.size).toBe(0)
+  })
+})
