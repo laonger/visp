@@ -4,7 +4,7 @@ import { fetchChildSessions } from '../api/client'
 
 export interface Message {
   id: number
-  type: 'user' | 'assistant' | 'thinking' | 'tool_call' | 'tool_result' | 'status' | 'error' | 'usage'
+  type: 'user' | 'assistant' | 'thinking' | 'tool_call' | 'tool_result' | 'status' | 'error' | 'usage' | 'image'
   content: string
   callId?: string
   toolName?: string
@@ -12,6 +12,11 @@ export interface Message {
   toolError?: boolean
   agentName?: string
   code?: string
+  // Image-specific fields
+  imagePath?: string
+  imageMimeType?: string
+  imageRemoteUrl?: string | null
+  fromUser?: boolean
   timestamp: number
 }
 
@@ -81,6 +86,93 @@ function parseTaskPrompt(argumentsJson: string): string {
   }
 }
 
+const IMAGE_MARKER = '<image: '
+
+/// Parse `<image: path>` / `<image: | url>` / `<image: path | url>` markers
+/// from text content and split into multiple Message objects (text + image).
+/// Matches CLI's split_image_markers logic (crates/visp-cli/src/image.rs).
+function splitImageMarkers(
+  content: string,
+  baseType: Message['type'],
+  agentName?: string,
+): Message[] {
+  const messages: Message[] = []
+  let searchFrom = 0
+
+  while (true) {
+    const relStart = content.indexOf(IMAGE_MARKER, searchFrom)
+    if (relStart === -1) break
+
+    const pathStart = relStart + IMAGE_MARKER.length
+    const relEnd = content.indexOf('>', pathStart)
+    if (relEnd === -1) break
+
+    // Text segment before the marker (skip if empty)
+    const textBefore = content.slice(searchFrom, relStart)
+    if (textBefore) {
+      messages.push({
+        id: nextMessageId++,
+        type: baseType,
+        content: textBefore,
+        agentName,
+        timestamp: Date.now(),
+      })
+    }
+
+    // Parse marker content: `path`, `| url`, or `path | url`
+    const raw = content.slice(pathStart, relEnd).trim()
+    let path = ''
+    let remoteUrl: string | null = null
+    if (raw.includes('|')) {
+      const idx = raw.indexOf('|')
+      path = raw.slice(0, idx).trim()
+      const u = raw.slice(idx + 1).trim()
+      remoteUrl = u || null
+    } else {
+      path = raw
+    }
+
+    messages.push({
+      id: nextMessageId++,
+      type: 'image',
+      content: '',
+      imagePath: path || undefined,
+      imageRemoteUrl: remoteUrl,
+      fromUser: baseType === 'user',
+      timestamp: Date.now(),
+    })
+
+    searchFrom = relEnd + 1
+  }
+
+  // Remaining text after last marker
+  if (searchFrom < content.length) {
+    const remaining = content.slice(searchFrom)
+    if (remaining) {
+      messages.push({
+        id: nextMessageId++,
+        type: baseType,
+        content: remaining,
+        agentName,
+        timestamp: Date.now(),
+      })
+    }
+  }
+
+  // If no markers found, return original content as single message
+  if (messages.length === 0) {
+    messages.push({
+      id: nextMessageId++,
+      type: baseType,
+      content,
+      agentName,
+      timestamp: Date.now(),
+    })
+  }
+
+  return messages
+}
+
 function mapMessageType(role: string, kind: string): Message['type'] | null {
   // Skip system and status messages in history
   if (kind === 'system' || kind === 'status') return null
@@ -112,12 +204,19 @@ export const useChatStore = defineStore('chat', {
 
   actions: {
     appendUserMessage(text: string) {
-      this.messages.push({
-        id: nextMessageId++,
-        type: 'user',
-        content: text,
-        timestamp: Date.now(),
-      })
+      if (text.includes(IMAGE_MARKER)) {
+        const split = splitImageMarkers(text, 'user')
+        for (const m of split) {
+          this.messages.push(m)
+        }
+      } else {
+        this.messages.push({
+          id: nextMessageId++,
+          type: 'user',
+          content: text,
+          timestamp: Date.now(),
+        })
+      }
     },
 
     loadHistory(msgs: MessageDto[]) {
@@ -159,6 +258,16 @@ export const useChatStore = defineStore('chat', {
           } catch {
             // fall back to raw content
           }
+        }
+
+        // For assistant/user messages, split <image: ...> markers into
+        // separate image messages (matching CLI's split_image_markers).
+        if ((type === 'assistant' || type === 'user') && content.includes(IMAGE_MARKER)) {
+          const split = splitImageMarkers(content, type)
+          for (const sm of split) {
+            this.messages.push(sm)
+          }
+          continue
         }
 
         this.messages.push({
@@ -508,6 +617,36 @@ export const useChatStore = defineStore('chat', {
             allowOther: ev.allow_other,
           }
           break
+        case 'image_block':
+          // Flush any pending streaming text first
+          if (this.streamingText) {
+            this.messages.push({
+              id: nextMessageId++,
+              type: 'assistant',
+              content: this.streamingText,
+              agentName: this.streamingAgentName || undefined,
+              timestamp: Date.now(),
+            })
+            this.streamingText = ''
+          }
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'image',
+            content: '',
+            imagePath: ev.path,
+            imageMimeType: ev.mime_type,
+            imageRemoteUrl: ev.remote_url,
+            timestamp: Date.now(),
+          })
+          break
+        case 'image_error':
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'error',
+            content: `[图片加载失败: ${ev.reason}]`,
+            timestamp: Date.now(),
+          })
+          break
         case 'done':
           this.generating = false
           if (this.streamingText) {
@@ -622,6 +761,35 @@ export const useChatStore = defineStore('chat', {
           sub.usage.inputTokens += ev.input_tokens
           sub.usage.outputTokens += ev.output_tokens
           sub.usage.toolCalls += ev.tool_calls
+          break
+        case 'image_block':
+          if (sub.streamingText) {
+            sub.messages.push({
+              id: nextMessageId++,
+              type: 'assistant',
+              content: sub.streamingText,
+              agentName: sub.agentName,
+              timestamp: Date.now(),
+            })
+            sub.streamingText = ''
+          }
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'image',
+            content: '',
+            imagePath: ev.path,
+            imageMimeType: ev.mime_type,
+            imageRemoteUrl: ev.remote_url,
+            timestamp: Date.now(),
+          })
+          break
+        case 'image_error':
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'error',
+            content: `[图片加载失败: ${ev.reason}]`,
+            timestamp: Date.now(),
+          })
           break
         case 'user_query':
         case 'spawn_request':

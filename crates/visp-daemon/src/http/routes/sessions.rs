@@ -103,6 +103,155 @@ pub async fn children(
     Ok(Json(dtos))
 }
 
+/// GET /sessions/:id/images/:filename - serve image files from the session's
+/// project `.visp/images/` directory. Used by the web frontend to display
+/// LLM-generated images (base64-decoded and saved by the provider).
+pub async fn image(
+    State(state): State<AppState>,
+    Path((id, filename)): Path<(String, String)>,
+) -> Result<axum::response::Response, (StatusCode, String)> {
+    use axum::response::IntoResponse;
+
+    let session = state
+        .session_mgr
+        .get(&id)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+
+    let image_path = session
+        .project_path
+        .join(".visp")
+        .join("images")
+        .join(&filename);
+
+    if !image_path.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("image not found: {filename}")));
+    }
+
+    // Prevent path traversal
+    let canonical = image_path
+        .canonicalize()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let images_dir = session
+        .project_path
+        .join(".visp")
+        .join("images")
+        .canonicalize()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !canonical.starts_with(&images_dir) {
+        return Err((StatusCode::FORBIDDEN, "path traversal denied".into()));
+    }
+
+    let bytes = std::fs::read(&canonical)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Determine content type from extension
+    let content_type = match canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    };
+
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, content_type)],
+        bytes,
+    )
+        .into_response())
+}
+
+/// POST /sessions/:id/images - upload an image file to the session's
+/// project `.visp/images/` directory. Used by the web frontend's "+"
+/// button to attach images to user messages.
+pub async fn upload_image(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    mut multipart: axum::extract::Multipart,
+) -> Result<Json<UploadImageResponse>, (StatusCode, String)> {
+    let session = state
+        .session_mgr
+        .get(&id)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+
+    // Read the first field from multipart (the file)
+    let field = multipart
+        .next_field()
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("multipart error: {e}")))?
+        .ok_or((StatusCode::BAD_REQUEST, "no file field".into()))?;
+
+    let filename = field
+        .file_name()
+        .ok_or((StatusCode::BAD_REQUEST, "missing filename".into()))?
+        .to_string();
+
+    let content_type = field
+        .content_type()
+        .unwrap_or("application/octet-stream")
+        .to_string();
+
+    let data = field
+        .bytes()
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("read body: {e}")))?;
+
+    // 20MB limit
+    if data.len() > 20 * 1024 * 1024 {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "image too large (max 20MB)".into()));
+    }
+
+    // Determine extension from content type or original filename
+    let ext = content_type
+        .split('/')
+        .nth(1)
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| {
+            std::path::Path::new(&filename)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_string()
+        });
+
+    let images_dir = session.project_path.join(".visp").join("images");
+    std::fs::create_dir_all(&images_dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("create dir: {e}")))?;
+
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    static IMAGE_INDEX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let index = IMAGE_INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let saved_filename = format!("{timestamp}_{index}_upload.{ext}");
+    let saved_path = images_dir.join(&saved_filename);
+
+    std::fs::write(&saved_path, &data)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("write file: {e}")))?;
+
+    let abs_path = saved_path.to_string_lossy().into_owned();
+
+    tracing::info!(
+        session_id = %id,
+        filename = %saved_filename,
+        size = data.len(),
+        "image uploaded"
+    );
+
+    Ok(Json(UploadImageResponse { path: abs_path }))
+}
+
+#[derive(serde::Serialize)]
+pub struct UploadImageResponse {
+    pub path: String,
+}
+
 fn message_to_dto(msg: &visp_core::message::Message) -> MessageDto {
     use visp_core::message::MessageType;
     let kind = match msg.kind {

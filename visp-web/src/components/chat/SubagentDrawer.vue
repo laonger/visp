@@ -6,6 +6,7 @@ import ToolCallBlock from './ToolCallBlock.vue'
 import AssistantMessage from './AssistantMessage.vue'
 import StatusLine from './StatusLine.vue'
 import ErrorBlock from './ErrorBlock.vue'
+import ImageBlock from './ImageBlock.vue'
 import StreamingText from './StreamingText.vue'
 
 const store = useChatStore()
@@ -28,6 +29,8 @@ function componentFor(msg: Message): Component {
       return StatusLine
     case 'error':
       return ErrorBlock
+    case 'image':
+      return ImageBlock
     default:
       return 'div' as unknown as Component
   }

@@ -569,4 +569,89 @@ describe('chat store loadHistory (session restore)', () => {
     expect(store.agentCallBindings.size).toBe(0)
     expect(store.subagents.size).toBe(0)
   })
+
+  it('splits <image: path> markers in assistant history into image messages', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: 'Here is the image: <image: /project/.visp/images/test.png>',
+      },
+    ])
+    expect(store.messages).toHaveLength(2)
+    expect(store.messages[0]!.type).toBe('assistant')
+    expect(store.messages[0]!.content).toBe('Here is the image: ')
+    expect(store.messages[1]!.type).toBe('image')
+    expect(store.messages[1]!.imagePath).toBe('/project/.visp/images/test.png')
+  })
+
+  it('splits <image: | url> markers with remote URL only', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: '<image: | https://example.com/img.png>',
+      },
+    ])
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]!.type).toBe('image')
+    expect(store.messages[0]!.imageRemoteUrl).toBe('https://example.com/img.png')
+    expect(store.messages[0]!.imagePath).toBeUndefined()
+  })
+
+  it('splits <image: path | url> markers with both path and url', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: 'Before <image: /local/path.png | https://cdn.example.com/img.png> After',
+      },
+    ])
+    expect(store.messages).toHaveLength(3)
+    expect(store.messages[0]!.type).toBe('assistant')
+    expect(store.messages[0]!.content).toBe('Before ')
+    expect(store.messages[1]!.type).toBe('image')
+    expect(store.messages[1]!.imagePath).toBe('/local/path.png')
+    expect(store.messages[1]!.imageRemoteUrl).toBe('https://cdn.example.com/img.png')
+    expect(store.messages[2]!.type).toBe('assistant')
+    expect(store.messages[2]!.content).toBe(' After')
+  })
+
+  it('handles image_error events in real-time', () => {
+    const store = useChatStore()
+    store.handleEvent({
+      session_id: 's1',
+      agent_name: 'default',
+      parent_session_id: null,
+      parent_session_name: null,
+      event: { type: 'image_error', reason: 'base64 decode failed' },
+    })
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]!.type).toBe('error')
+    expect(store.messages[0]!.content).toBe('[图片加载失败: base64 decode failed]')
+  })
+
+  it('handles image_block events in real-time', () => {
+    const store = useChatStore()
+    store.currentSessionId = 's1'
+    store.handleEvent({
+      session_id: 's1',
+      agent_name: 'default',
+      parent_session_id: null,
+      parent_session_name: null,
+      event: {
+        type: 'image_block',
+        path: '/project/.visp/images/test.png',
+        mime_type: 'image/png',
+        remote_url: null,
+      },
+    })
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]!.type).toBe('image')
+    expect(store.messages[0]!.imagePath).toBe('/project/.visp/images/test.png')
+    expect(store.messages[0]!.imageMimeType).toBe('image/png')
+  })
 })

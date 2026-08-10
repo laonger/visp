@@ -33,6 +33,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/children",
             axum::routing::get(sessions::children),
         )
+        .route(
+            "/api/sessions/{id}/images/{filename}",
+            axum::routing::get(sessions::image),
+        )
+        .route(
+            "/api/sessions/{id}/images",
+            axum::routing::post(sessions::upload_image),
+        )
         .route("/api/browse", axum::routing::get(browse::browse))
         .route("/api/chat", axum::routing::get(ws_handler))
         .layer(cors)

@@ -69,6 +69,8 @@ export type SerializableEvent =
   | { type: 'error'; code: string; message: string }
   | { type: 'user_query'; query_id: string; message: string; options: string[]; allow_other: boolean }
   | { type: 'spawn_request'; call_id: string; subagent_type: string; description: string; prompt: string }
+  | { type: 'image_block'; path: string; mime_type: string; remote_url: string | null }
+  | { type: 'image_error'; reason: string }
   | { type: 'done' }
 
 // ── Subagent UI state (frontend-side, derived from wire events) ──

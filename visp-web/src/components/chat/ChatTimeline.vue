@@ -10,6 +10,7 @@ import ToolCallBlock from './ToolCallBlock.vue'
 import AgentCallCard from './AgentCallCard.vue'
 import StatusLine from './StatusLine.vue'
 import ErrorBlock from './ErrorBlock.vue'
+import ImageBlock from './ImageBlock.vue'
 import UsageBadge from './UsageBadge.vue'
 import StreamingText from './StreamingText.vue'
 
@@ -63,6 +64,8 @@ function componentFor(msg: Message): Component {
       return StatusLine
     case 'error':
       return ErrorBlock
+    case 'image':
+      return ImageBlock
     case 'usage':
       return UsageBadge
   }
@@ -79,6 +82,12 @@ function measureRow(el: Element | ComponentPublicInstance | null): void {
   if (el instanceof Element) {
     virtualizer.value.measureElement(el)
   }
+}
+
+/// Find the DOM element for a virtual row by data-index, used to re-measure
+/// after async content (e.g. images) loads.
+function virtualRowEl(index: number): Element | null {
+  return scrollContainer.value?.querySelector(`[data-index="${index}"]`) ?? null
 }
 
 function rowStyle(row: { start: number }): Record<string, string> {
@@ -117,6 +126,7 @@ onMounted(scrollToBottom)
           v-else
           :is="componentFor(messageAt(row.index))"
           :msg="messageAt(row.index)"
+          @loaded="measureRow(virtualRowEl(row.index))"
         />
       </div>
     </div>
