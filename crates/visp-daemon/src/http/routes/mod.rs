@@ -29,6 +29,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/messages",
             axum::routing::get(sessions::messages),
         )
+        .route(
+            "/api/sessions/{id}/children",
+            axum::routing::get(sessions::children),
+        )
         .route("/api/browse", axum::routing::get(browse::browse))
         .route("/api/chat", axum::routing::get(ws_handler))
         .layer(cors)

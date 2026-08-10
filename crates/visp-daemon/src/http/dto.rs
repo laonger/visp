@@ -29,6 +29,14 @@ pub struct MessageDto {
     pub tool_result_is_error: Option<bool>,
 }
 
+/// HTTP 响应 DTO：子会话（含消息，用于恢复 agent block 历史）
+#[derive(Debug, Clone, Serialize)]
+pub struct ChildSessionDto {
+    pub session_id: String,
+    pub agent_name: String,
+    pub messages: Vec<MessageDto>,
+}
+
 /// HTTP 响应 DTO：健康状态
 #[derive(Debug, Serialize)]
 pub struct HealthDto {

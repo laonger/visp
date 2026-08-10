@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 
 use crate::http::AppState;
-use crate::http::dto::{MessageDto, SessionDto};
+use crate::http::dto::{ChildSessionDto, MessageDto, SessionDto};
 
 pub async fn list(
     State(state): State<AppState>,
@@ -73,6 +73,33 @@ pub async fn messages(
         .get_messages(&id)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
     let dtos = msgs.iter().map(message_to_dto).collect();
+    Ok(Json(dtos))
+}
+
+/// GET /sessions/:id/children - 返回子会话列表（含消息），用于恢复 agent block 历史。
+pub async fn children(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ChildSessionDto>>, (StatusCode, String)> {
+    let children = state
+        .session_mgr
+        .list_child_sessions(&id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let dtos = children
+        .iter()
+        .map(|child| {
+            let msgs = state
+                .session_mgr
+                .get_messages(&child.id)
+                .unwrap_or_default();
+            ChildSessionDto {
+                session_id: child.id.clone(),
+                agent_name: child.agent_name.clone(),
+                messages: msgs.iter().map(message_to_dto).collect(),
+            }
+        })
+        .collect();
     Ok(Json(dtos))
 }
 
