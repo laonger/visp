@@ -113,10 +113,10 @@ pub async fn wait_for_ready(server_url: &str, timeout_secs: u64) -> bool {
         .unwrap();
 
     while Instant::now() < deadline {
-        if let Ok(resp) = client.get(&health_url).send().await {
-            if resp.status().is_success() {
-                return true;
-            }
+        if let Ok(resp) = client.get(&health_url).send().await
+            && resp.status().is_success()
+        {
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
