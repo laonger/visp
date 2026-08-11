@@ -124,7 +124,10 @@ pub async fn image(
         .join(&filename);
 
     if !image_path.exists() {
-        return Err((StatusCode::NOT_FOUND, format!("image not found: {filename}")));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("image not found: {filename}"),
+        ));
     }
 
     // Prevent path traversal
@@ -145,11 +148,7 @@ pub async fn image(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     // Determine content type from extension
-    let content_type = match canonical
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-    {
+    let content_type = match canonical.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -158,11 +157,7 @@ pub async fn image(
         _ => "application/octet-stream",
     };
 
-    Ok((
-        [(axum::http::header::CONTENT_TYPE, content_type)],
-        bytes,
-    )
-        .into_response())
+    Ok(([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response())
 }
 
 /// POST /sessions/:id/images - upload an image file to the session's
@@ -202,7 +197,10 @@ pub async fn upload_image(
 
     // 20MB limit
     if data.len() > 20 * 1024 * 1024 {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "image too large (max 20MB)".into()));
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "image too large (max 20MB)".into(),
+        ));
     }
 
     // Determine extension from content type or original filename
@@ -220,8 +218,12 @@ pub async fn upload_image(
         });
 
     let images_dir = session.project_path.join(".visp").join("images");
-    std::fs::create_dir_all(&images_dir)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("create dir: {e}")))?;
+    std::fs::create_dir_all(&images_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("create dir: {e}"),
+        )
+    })?;
 
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -232,8 +234,12 @@ pub async fn upload_image(
     let saved_filename = format!("{timestamp}_{index}_upload.{ext}");
     let saved_path = images_dir.join(&saved_filename);
 
-    std::fs::write(&saved_path, &data)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("write file: {e}")))?;
+    std::fs::write(&saved_path, &data).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("write file: {e}"),
+        )
+    })?;
 
     let abs_path = saved_path.to_string_lossy().into_owned();
 
