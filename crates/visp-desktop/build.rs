@@ -34,9 +34,7 @@ fn ensure_daemon_binary() {
         // Binary not built yet. Create a placeholder so tauri_build doesn't
         // hard-fail; the real binary will be copied after `cargo build -p
         // visp-daemon` triggers a rebuild of this script.
-        if !dest.exists()
-            && std::fs::create_dir_all(dest.parent().unwrap()).is_ok()
-        {
+        if !dest.exists() && std::fs::create_dir_all(dest.parent().unwrap()).is_ok() {
             std::fs::write(&dest, b"#!/bin/sh\necho 'visp-daemon not built yet'\n").ok();
             println!(
                 "cargo:warning=visp-daemon binary not found at {}, created placeholder",
