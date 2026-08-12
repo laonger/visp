@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { handleCodeCopyClick, renderMarkdown } from '../../utils/markdown'
 
 const props = defineProps<{
@@ -7,7 +7,44 @@ const props = defineProps<{
   agentName?: string
 }>()
 
-const html = computed(() => renderMarkdown(props.text))
+// ── Streaming render throttling ──────────────────────────────────────
+// While streaming, every text_delta re-renders this component and triggers
+// a FULL markdown parse + syntax highlight of the accumulated text. For long
+// output (e.g. generated game code) this can saturate the JS main thread,
+// freezing the UI so the Stop button becomes unresponsive.
+//
+// Solution: leading-edge throttle — render the first delta immediately,
+// then at most once per RENDER_INTERVAL. A trailing flush guarantees the
+// final text is always rendered after the stream pauses.
+const RENDER_INTERVAL = 100 // ms
+const renderedText = ref(props.text)
+let timer: ReturnType<typeof setTimeout> | null = null
+let pendingText: string | null = null
+
+watch(
+  () => props.text,
+  (t) => {
+    if (timer !== null) {
+      pendingText = t // remember latest for trailing flush
+      return
+    }
+    renderedText.value = t
+    timer = setTimeout(() => {
+      timer = null
+      if (pendingText !== null) {
+        renderedText.value = pendingText
+        pendingText = null
+      }
+    }, RENDER_INTERVAL)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  if (timer !== null) clearTimeout(timer)
+})
+
+const html = computed(() => renderMarkdown(renderedText.value))
 </script>
 
 <template>

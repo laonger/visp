@@ -4,9 +4,9 @@ import { useRoute } from 'vue-router'
 import AppLayout from '../components/layout/AppLayout.vue'
 import ChatTimeline from '../components/chat/ChatTimeline.vue'
 import SubagentDrawer from '../components/chat/SubagentDrawer.vue'
+import GamePreviewDrawer from '../components/chat/GamePreviewDrawer.vue'
 import UsageBadge from '../components/chat/UsageBadge.vue'
 import MessageComposer from '../components/composer/MessageComposer.vue'
-import ModelSelector from '../components/composer/ModelSelector.vue'
 import UserQueryModal from '../components/UserQueryModal.vue'
 import { useChat } from '../composables/useChat'
 
@@ -36,28 +36,35 @@ onBeforeUnmount(() => {
 
 <template>
   <AppLayout>
-    <template v-if="sessionId">
-      <div class="flex h-full min-h-0 flex-col">
-        <ChatTimeline class="min-h-0 flex-1" />
+    <div class="flex h-full min-h-0">
+      <!-- Chat area: shrinks when game preview drawer opens -->
+      <div class="flex min-w-0 flex-1 flex-col">
+        <template v-if="sessionId">
+          <div class="flex h-full min-h-0 flex-col">
+            <ChatTimeline class="min-h-0 flex-1" />
 
-        <div class="shrink-0 border-t border-gray-700 bg-gray-800">
-          <div class="flex items-center justify-between px-4 pt-2">
-            <ModelSelector :session-id="sessionId" />
-            <UsageBadge />
+            <div class="shrink-0 border-t border-gray-700 bg-gray-800">
+              <div class="flex items-center justify-end px-4 pt-2">
+                <UsageBadge />
+              </div>
+              <MessageComposer />
+            </div>
           </div>
-          <MessageComposer />
-        </div>
-      </div>
-    </template>
+        </template>
 
-    <template v-else>
-      <div class="flex h-full flex-col items-center justify-center p-8">
-        <h2 class="text-xl font-semibold text-gray-100">Welcome to visp</h2>
-        <p class="mt-2 text-sm text-gray-400">
-          Select a session from the sidebar or create a new one to get started.
-        </p>
+        <template v-else>
+          <div class="flex h-full flex-col items-center justify-center p-8">
+            <h2 class="text-xl font-semibold text-gray-100">Welcome to visp</h2>
+            <p class="mt-2 text-sm text-gray-400">
+              Select a session from the sidebar or create a new one to get started.
+            </p>
+          </div>
+        </template>
       </div>
-    </template>
+
+      <!-- Drawers -->
+      <GamePreviewDrawer />
+    </div>
 
     <UserQueryModal />
     <SubagentDrawer />
