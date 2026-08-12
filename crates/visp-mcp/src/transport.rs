@@ -24,6 +24,8 @@ pub fn create_stdio_transport(config: &McpTransport) -> Result<TokioChildProcess
             if !env.is_empty() {
                 cmd.envs(env);
             }
+            // 确保当 Child handle 被 drop 时杀掉子进程，防止孤儿进程
+            cmd.kill_on_drop(true);
 
             TokioChildProcess::new(cmd).map_err(|e| {
                 McpError::Transport(format!(

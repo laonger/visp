@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -59,15 +59,58 @@ pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
     }
 }
 
+/// Resolve the path to the bundled `run_home` configuration directory.
+///
+/// - Dev mode: `CARGO_MANIFEST_DIR/../../visp-web/run_home` (source directory)
+/// - Release mode: bundled as a resource alongside the binary
+pub fn resolve_run_home_dir() -> Result<PathBuf, String> {
+    if cfg!(debug_assertions) {
+        // Dev mode: use the source run_home directory in visp-web.
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let run_home = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|root| root.join("visp-web").join("run_home"))
+            .ok_or("Cannot resolve run_home directory")?;
+        if !run_home.exists() {
+            return Err(format!(
+                "run_home directory not found at {}. Expected visp-web/run_home in workspace root.",
+                run_home.display()
+            ));
+        }
+        Ok(run_home)
+    } else {
+        // Release mode: bundled resource, same base dir as the daemon binary.
+        let exe_dir = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .parent()
+            .ok_or("Cannot find exe parent dir")?
+            .to_path_buf();
+        Ok(exe_dir.join("run_home"))
+    }
+}
+
 /// Build the command-line arguments for visp-daemon.
-fn build_daemon_args(port: u16) -> Vec<String> {
-    vec!["--http-addr".to_string(), format!("127.0.0.1:{port}")]
+fn build_daemon_args(port: u16, config_dir: Option<&Path>) -> Vec<String> {
+    let mut args = vec!["--http-addr".to_string(), format!("127.0.0.1:{port}")];
+    if let Some(dir) = config_dir {
+        args.push("--config-dir".to_string());
+        args.push(dir.to_string_lossy().to_string());
+    }
+    args
 }
 
 /// Spawn the visp-daemon subprocess with the given HTTP port.
 pub fn spawn_daemon(port: u16) -> Result<Child, String> {
     let binary = resolve_daemon_binary()?;
-    let args = build_daemon_args(port);
+
+    // Resolve the bundled run_home directory and pass it as --config-dir
+    // so the daemon uses it as the highest-priority config directory.
+    let config_dir = resolve_run_home_dir().map_err(|e| {
+        tracing::warn!("Failed to resolve run_home config dir, falling back to default: {e}");
+        e
+    }).ok();
+    let args = build_daemon_args(port, config_dir.as_deref());
 
     tracing::info!(?binary, ?args, "spawning visp-daemon");
 
@@ -99,6 +142,20 @@ pub fn spawn_daemon(port: u16) -> Result<Child, String> {
             .stderr(Stdio::from(err_file));
     }
 
+    // Create a new process group so we can kill the daemon and all its
+    // children (MCP stdio servers, etc.) as a unit on exit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+
     cmd.spawn()
         .map_err(|e| format!("Failed to spawn visp-daemon: {e}"))
 }
@@ -123,9 +180,9 @@ pub async fn wait_for_ready(server_url: &str, timeout_secs: u64) -> bool {
     false
 }
 
-/// Kill the daemon subprocess.
+/// Kill the daemon subprocess and its entire process group.
 ///
-/// - Unix: SIGTERM -> wait 5s -> SIGKILL
+/// - Unix: SIGTERM to daemon -> wait 5s -> SIGKILL to entire process group
 /// - Windows: taskkill /PID {pid} /T /F (tree kill)
 #[cfg(unix)]
 pub fn kill_daemon(child: &mut Child) {
@@ -135,20 +192,22 @@ pub fn kill_daemon(child: &mut Child) {
 
     let pid = child.id() as i32;
 
-    // 1. Send SIGTERM
+    // 1. Send SIGTERM to the daemon only (allows graceful shutdown of MCP children)
     let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
 
     // 2. Wait up to 5 seconds for graceful exit
     for _ in 0..50 {
         match child.try_wait() {
-            Ok(Some(_)) => return, // Exited
+            Ok(Some(_)) => break,  // Daemon exited
             Ok(None) => thread::sleep(Duration::from_millis(100)),
-            Err(_) => return, // Error, already dead
+            Err(_) => break,       // Already dead
         }
     }
 
-    // 3. Still alive, send SIGKILL
-    let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    // 3. Send SIGKILL to the entire process group to clean up the daemon
+    //    and any orphaned children (MCP stdio servers, etc.).
+    //    Using -pid targets the process group whose leader has PGID == pid.
+    let _ = kill(Pid::from_raw(-pid), Signal::SIGKILL);
     let _ = child.wait();
 }
 
@@ -172,9 +231,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_build_daemon_args() {
-        let args = build_daemon_args(9090);
+    fn test_build_daemon_args_no_config_dir() {
+        let args = build_daemon_args(9090, None);
         assert_eq!(args, vec!["--http-addr", "127.0.0.1:9090"]);
+    }
+
+    #[test]
+    fn test_build_daemon_args_with_config_dir() {
+        let config_dir = std::path::Path::new("/custom/config");
+        let args = build_daemon_args(9090, Some(config_dir));
+        assert_eq!(
+            args,
+            vec![
+                "--http-addr",
+                "127.0.0.1:9090",
+                "--config-dir",
+                "/custom/config"
+            ]
+        );
     }
 
     #[test]
