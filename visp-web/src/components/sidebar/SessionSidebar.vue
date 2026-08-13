@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessions } from '../../composables/useSessions'
 import { useDaemonHealth } from '../../composables/useDaemon'
+import { useChatStore } from '../../stores/chat'
 import SessionItem from './SessionItem.vue'
 import DirectoryPicker from '../DirectoryPicker.vue'
 import type { SessionDto } from '../../api/types'
@@ -10,10 +11,27 @@ import type { SessionDto } from '../../api/types'
 const route = useRoute()
 const router = useRouter()
 
-const { sessions, isLoading, createSession } = useSessions()
+const { sessions, isLoading, createSession, refetch } = useSessions()
 const { isAlive, version } = useDaemonHealth()
+const chatStore = useChatStore()
 
 const showDirPicker = ref(false)
+
+// Keep the session-list titles in sync: when a user message is sent, the
+// session's last_user_message (shown as the title) changes, but the query
+// result stays stale until refetched. Refresh when the user-message count
+// grows so the sidebar shows e.g. "打砖块游戏" instead of "New session".
+let lastUserMsgCount = -1
+watch(
+  () => chatStore.messages.filter((m) => m.type === 'user').length,
+  (count) => {
+    if (lastUserMsgCount !== -1 && count > lastUserMsgCount) {
+      void refetch()
+    }
+    lastUserMsgCount = count
+  },
+  { immediate: true },
+)
 
 function isActive(session: SessionDto): boolean {
   return route.params.id === session.session_id

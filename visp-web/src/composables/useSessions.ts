@@ -34,5 +34,6 @@ export function useSessions() {
     error: query.error,
     createSession: createSessionMutation,
     deleteSession: deleteSessionMutation,
+    refetch: query.refetch,
   }
 }
