@@ -2,7 +2,7 @@ use std::path::Path as StdPath;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::SinkExt;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -47,7 +47,10 @@ pub async fn preview_file(
         .map_err(|_| (StatusCode::NOT_FOUND, "file not found".into()))?;
 
     if !canon_requested.starts_with(&canon_project) {
-        return Err((StatusCode::FORBIDDEN, "path outside project directory".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "path outside project directory".into(),
+        ));
     }
 
     if !canon_requested.is_file() {
@@ -55,9 +58,12 @@ pub async fn preview_file(
     }
 
     // Read file content
-    let content = tokio::fs::read(&canon_requested)
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "failed to read file".into()))?;
+    let content = tokio::fs::read(&canon_requested).await.map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to read file".into(),
+        )
+    })?;
 
     // Determine content type
     let content_type = mime_type(&canon_requested);

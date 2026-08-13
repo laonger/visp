@@ -312,16 +312,73 @@ fn build_llm_config(state: &AppState, model_key: Option<&str>) -> visp_core::pro
         configs.first()
     };
 
+    build_llm_config_from_model(model_config, &state.default_llm_config_extra)
+}
+
+/// Core logic of `build_llm_config`, pure for testability.
+///
+/// 应用模型配置（model/provider/temperature/max_tokens/max_context_tokens/
+/// use_tool/image_generation）。此前只设置了 model/model_key/provider，
+/// 导致 max_tokens 停留在默认值 4096：thinking 模型（如 Ali/DeepSeek）
+/// 思考到 4096 token 即被截断，永远无法输出实际内容。
+fn build_llm_config_from_model(
+    model_config: Option<&visp_config::LlmModelConfig>,
+    default_extra: &std::collections::HashMap<String, String>,
+) -> visp_core::provider::LlmConfig {
     let mut config = visp_core::provider::LlmConfig {
-        extra: state.default_llm_config_extra.as_ref().clone(),
+        extra: default_extra.clone(),
         ..Default::default()
     };
 
     if let Some(mc) = model_config {
-        config.model = mc.model.clone();
+        visp_config::apply_model_override(&mut config, mc);
         config.model_key = Some(mc.key());
-        config.provider = mc.provider.clone().or(Some(mc.protocol.clone()));
     }
 
     config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model_config() -> visp_config::LlmModelConfig {
+        visp_config::LlmModelConfig {
+            name: "Test Model".into(),
+            protocol: "openai".into(),
+            provider: Some("TestProvider".into()),
+            model: "test-model".into(),
+            api_key: Some("sk-test".into()),
+            base_url: None,
+            temperature: Some(0.3),
+            max_tokens: Some(128_000),
+            max_context_tokens: Some(256_000),
+            thinking_budget_tokens: Some(12_800),
+            use_tool: Some(true),
+            image_generation: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn test_build_llm_config_applies_max_tokens() {
+        let cfg = build_llm_config_from_model(Some(&model_config()), &Default::default());
+        // Regression: max_tokens used to stay at LlmConfig::default() = 4096,
+        // truncating thinking models mid-reasoning (finish_reason=length).
+        assert_eq!(cfg.max_tokens, 128_000);
+        assert_eq!(cfg.max_context_tokens, 256_000);
+        assert_eq!(cfg.temperature, 0.3);
+        assert_eq!(cfg.model, "test-model");
+        assert_eq!(cfg.model_key.as_deref(), Some("TestProvider/Test Model"));
+    }
+
+    #[test]
+    fn test_build_llm_config_without_model_keeps_defaults() {
+        let cfg = build_llm_config_from_model(None, &Default::default());
+        assert_eq!(
+            cfg.max_tokens,
+            visp_core::provider::LlmConfig::default().max_tokens
+        );
+        assert!(cfg.model_key.is_none());
+    }
 }
