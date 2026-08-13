@@ -13,6 +13,10 @@ const emit = defineEmits<{
 // (tauri-plugin-dialog) instead of the in-app browser.
 const isTauri = !!window.__TAURI_INTERNALS__
 
+// Guards against opening the OS dialog multiple times (e.g. when the
+// show prop toggles while a dialog is already pending).
+let dialogPending = false
+
 async function pickWithNativeDialog(): Promise<string | null> {
   const { open } = await import('@tauri-apps/plugin-dialog')
   const selected = await open({
@@ -68,12 +72,24 @@ function confirm() {
 
 async function handleOpen() {
   if (isTauri) {
-    const path = await pickWithNativeDialog()
-    if (path) {
-      emit('select', path)
-    } else {
-      // User cancelled the OS dialog — close the picker.
+    if (dialogPending) return
+    dialogPending = true
+    try {
+      const path = await pickWithNativeDialog()
+      if (path) {
+        emit('select', path)
+      } else {
+        // User cancelled the OS dialog — close the picker.
+        emit('close')
+      }
+    } catch (e) {
+      // A failed/rejected dialog IPC call (e.g. the channel is busy while
+      // the agent is reasoning) must not leave the picker panel hanging on
+      // "Opening system folder picker…" forever.
+      console.error('native directory picker failed:', e)
       emit('close')
+    } finally {
+      dialogPending = false
     }
   } else {
     loadDir()
