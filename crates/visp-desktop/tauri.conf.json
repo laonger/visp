@@ -32,7 +32,7 @@
     ],
     "resources": [
       "binaries/visp-daemon",
-      "run_home"
+      "../../visp-web/run_home"
     ]
   }
 }

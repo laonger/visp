@@ -59,35 +59,26 @@ pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
     }
 }
 
-/// Resolve the path to the bundled `run_home` configuration directory.
+/// Resolve the path to the `run_home` configuration directory.
 ///
-/// - Dev mode: `CARGO_MANIFEST_DIR/../../visp-web/run_home` (source directory)
-/// - Release mode: bundled as a resource alongside the binary
+/// Always uses the workspace source directory `visp-web/run_home` — both in
+/// dev mode and in release builds. The run_home directory is bundled as a
+/// Tauri resource (referenced directly from `visp-web/run_home` in
+/// tauri.conf.json), so there is no separate per-crate copy to keep in sync.
 pub fn resolve_run_home_dir() -> Result<PathBuf, String> {
-    if cfg!(debug_assertions) {
-        // Dev mode: use the source run_home directory in visp-web.
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let run_home = manifest_dir
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|root| root.join("visp-web").join("run_home"))
-            .ok_or("Cannot resolve run_home directory")?;
-        if !run_home.exists() {
-            return Err(format!(
-                "run_home directory not found at {}. Expected visp-web/run_home in workspace root.",
-                run_home.display()
-            ));
-        }
-        Ok(run_home)
-    } else {
-        // Release mode: bundled resource, same base dir as the daemon binary.
-        let exe_dir = std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .parent()
-            .ok_or("Cannot find exe parent dir")?
-            .to_path_buf();
-        Ok(exe_dir.join("run_home"))
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let run_home = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join("visp-web").join("run_home"))
+        .ok_or("Cannot resolve run_home directory")?;
+    if !run_home.exists() {
+        return Err(format!(
+            "run_home directory not found at {}. Expected visp-web/run_home in workspace root.",
+            run_home.display()
+        ));
     }
+    Ok(run_home)
 }
 
 /// Build the command-line arguments for visp-daemon.
@@ -104,12 +95,14 @@ fn build_daemon_args(port: u16, config_dir: Option<&Path>) -> Vec<String> {
 pub fn spawn_daemon(port: u16) -> Result<Child, String> {
     let binary = resolve_daemon_binary()?;
 
-    // Resolve the bundled run_home directory and pass it as --config-dir
+    // Resolve the workspace run_home directory and pass it as --config-dir
     // so the daemon uses it as the highest-priority config directory.
-    let config_dir = resolve_run_home_dir().map_err(|e| {
-        tracing::warn!("Failed to resolve run_home config dir, falling back to default: {e}");
-        e
-    }).ok();
+    let config_dir = resolve_run_home_dir()
+        .map_err(|e| {
+            tracing::warn!("Failed to resolve run_home config dir, falling back to default: {e}");
+            e
+        })
+        .ok();
     let args = build_daemon_args(port, config_dir.as_deref());
 
     tracing::info!(?binary, ?args, "spawning visp-daemon");
@@ -198,9 +191,9 @@ pub fn kill_daemon(child: &mut Child) {
     // 2. Wait up to 5 seconds for graceful exit
     for _ in 0..50 {
         match child.try_wait() {
-            Ok(Some(_)) => break,  // Daemon exited
+            Ok(Some(_)) => break, // Daemon exited
             Ok(None) => thread::sleep(Duration::from_millis(100)),
-            Err(_) => break,       // Already dead
+            Err(_) => break, // Already dead
         }
     }
 
