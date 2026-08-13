@@ -26,8 +26,11 @@ fn main() {
             // 1. Find available port
             let port = port::find_available_port(8080, 10).expect("Failed to find available port");
 
-            // 2. Spawn daemon
-            let child = daemon::spawn_daemon(port).expect("Failed to spawn visp-daemon");
+            // 2. Spawn daemon (release mode locates bundled binaries via the
+            //    Tauri resource dir; dev mode uses the cargo target dir)
+            let resource_dir = app.path().resource_dir().ok();
+            let child = daemon::spawn_daemon(port, resource_dir.as_deref())
+                .expect("Failed to spawn visp-daemon");
 
             let server_url = format!("http://127.0.0.1:{port}");
 

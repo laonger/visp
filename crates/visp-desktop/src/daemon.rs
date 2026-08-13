@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 /// Resolve the path to the visp-daemon binary.
 ///
 /// - Dev mode: relative to CARGO_MANIFEST_DIR, find workspace target/debug/visp-daemon
-/// - Release mode: use Tauri's resource_dir() to locate bundled binary
-pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
+/// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
+pub fn resolve_daemon_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
         // Dev mode: find the visp-daemon binary in the cargo target directory.
         // Try CARGO_TARGET_DIR env var first, then cargo metadata, then
@@ -46,39 +46,51 @@ pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
             ))
         }
     } else {
-        // Release mode: use Tauri resource_dir
-        // The binary is bundled as a resource in binaries/visp-daemon
-        // In Tauri v2, resource paths are resolved via app_handle.path()
-        // For now, fallback to relative path from the executable
-        let exe_dir = std::env::current_exe()
-            .map_err(|e| format!("Cannot find current exe: {e}"))?
-            .parent()
-            .ok_or("Cannot find exe parent dir")?
-            .to_path_buf();
-        Ok(exe_dir.join("binaries").join("visp-daemon"))
+        // Release mode: the daemon binary is bundled under Resources/binaries/.
+        let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
+        let binary = resource_dir.join("binaries").join("visp-daemon");
+        if binary.exists() {
+            Ok(binary)
+        } else {
+            Err(format!(
+                "visp-daemon binary not found at {}",
+                binary.display()
+            ))
+        }
     }
 }
 
 /// Resolve the path to the `run_home` configuration directory.
 ///
-/// Always uses the workspace source directory `visp-web/run_home` — both in
-/// dev mode and in release builds. The run_home directory is bundled as a
-/// Tauri resource (referenced directly from `visp-web/run_home` in
-/// tauri.conf.json), so there is no separate per-crate copy to keep in sync.
-pub fn resolve_run_home_dir() -> Result<PathBuf, String> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let run_home = manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|root| root.join("visp-web").join("run_home"))
-        .ok_or("Cannot resolve run_home directory")?;
-    if !run_home.exists() {
-        return Err(format!(
-            "run_home directory not found at {}. Expected visp-web/run_home in workspace root.",
-            run_home.display()
-        ));
+/// - Dev mode: workspace source directory `visp-web/run_home`.
+/// - Release mode: bundled Tauri resource `Resources/run_home`.
+pub fn resolve_run_home_dir(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if cfg!(debug_assertions) {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let run_home = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|root| root.join("visp-web").join("run_home"))
+            .ok_or("Cannot resolve run_home directory")?;
+        if !run_home.exists() {
+            return Err(format!(
+                "run_home directory not found at {}. Expected visp-web/run_home in workspace root.",
+                run_home.display()
+            ));
+        }
+        Ok(run_home)
+    } else {
+        // Release mode: bundled as a Tauri resource.
+        let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
+        let run_home = resource_dir.join("run_home");
+        if !run_home.exists() {
+            return Err(format!(
+                "run_home directory not found at {}.",
+                run_home.display()
+            ));
+        }
+        Ok(run_home)
     }
-    Ok(run_home)
 }
 
 /// Build the command-line arguments for visp-daemon.
@@ -92,12 +104,12 @@ fn build_daemon_args(port: u16, config_dir: Option<&Path>) -> Vec<String> {
 }
 
 /// Spawn the visp-daemon subprocess with the given HTTP port.
-pub fn spawn_daemon(port: u16) -> Result<Child, String> {
-    let binary = resolve_daemon_binary()?;
+pub fn spawn_daemon(port: u16, resource_dir: Option<&Path>) -> Result<Child, String> {
+    let binary = resolve_daemon_binary(resource_dir)?;
 
-    // Resolve the workspace run_home directory and pass it as --config-dir
-    // so the daemon uses it as the highest-priority config directory.
-    let config_dir = resolve_run_home_dir()
+    // Resolve the run_home directory and pass it as --config-dir so the
+    // daemon uses it as the highest-priority config directory.
+    let config_dir = resolve_run_home_dir(resource_dir)
         .map_err(|e| {
             tracing::warn!("Failed to resolve run_home config dir, falling back to default: {e}");
             e
