@@ -55,16 +55,27 @@ const uploading = ref(false)
 // Track composition manually to suppress that final Enter.
 //
 // compositionend fires synchronously BEFORE the subsequent keydown(Enter),
-// so we must delay the reset to the next tick to keep isComposing=true
-// during that keydown.
+// so we must delay the reset to the next animation frame to keep
+// isComposing=true during that keydown.
 const isComposing = ref(false)
 function onCompositionStart(): void {
   isComposing.value = true
 }
 function onCompositionEnd(): void {
-  setTimeout(() => {
+  requestAnimationFrame(() => {
     isComposing.value = false
-  }, 0)
+  })
+}
+
+// A keydown belongs to an IME confirm if the browser reports composition
+// active, OR the keyCode is 229 (the standard IME-processing marker used by
+// macOS/Windows input methods), OR our manual composition flag is set.
+// Some input methods fire the confirm-Enter with isComposing=false but
+// keyCode=229, so checking all three covers the IME quirk across platforms.
+function isImeEnter(event: KeyboardEvent): boolean {
+  if (event.isComposing) return true
+  if (event.keyCode === 229) return true
+  return isComposing.value
 }
 
 const showPalette = computed(() => text.value.startsWith('/'))
@@ -351,7 +362,7 @@ function onKeydown(event: KeyboardEvent): void {
       }
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey && !isComposing.value) {
+    if (event.key === 'Enter' && !event.shiftKey && !isImeEnter(event)) {
       event.preventDefault()
       const cmds = filterCommands(text.value)
       if (cmds.length > 0) {
@@ -376,7 +387,7 @@ function onKeydown(event: KeyboardEvent): void {
   }
 
   // Normal Enter sends
-  if (event.key === 'Enter' && !event.shiftKey && !isComposing.value) {
+  if (event.key === 'Enter' && !event.shiftKey && !isImeEnter(event)) {
     event.preventDefault()
     submit()
   }
