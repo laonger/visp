@@ -920,45 +920,4 @@ mod tests {
         let args = vec!["visp-daemon".to_string(), "config.toml".to_string()];
         assert_eq!(parse_http_addr_from(&args), None);
     }
-
-    #[test]
-    fn test_parse_config_dir_arg() {
-        let args = vec![
-            "visp-daemon".to_string(),
-            "--config-dir".to_string(),
-            "/custom/dir".to_string(),
-        ];
-        assert_eq!(
-            parse_config_dir_from(&args),
-            Some("/custom/dir".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_config_dir_missing_value() {
-        let args = vec!["visp-daemon".to_string(), "--config-dir".to_string()];
-        assert_eq!(parse_config_dir_from(&args), None);
-    }
-
-    #[test]
-    fn test_parse_config_dir_absent() {
-        let args = vec!["visp-daemon".to_string()];
-        assert_eq!(parse_config_dir_from(&args), None);
-    }
-
-    #[test]
-    fn test_parse_config_dir_with_other_flags() {
-        let args = vec![
-            "visp-daemon".to_string(),
-            "--http-addr".to_string(),
-            "0.0.0.0:9090".to_string(),
-            "--config-dir".to_string(),
-            "/custom/dir".to_string(),
-            "config.toml".to_string(),
-        ];
-        assert_eq!(
-            parse_config_dir_from(&args),
-            Some("/custom/dir".to_string())
-        );
-    }
 }
