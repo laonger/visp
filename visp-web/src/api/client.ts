@@ -1,5 +1,15 @@
-import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto } from './types'
+import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto, PublishResult } from './types'
 import { getApiBase } from './config'
+
+export class ApiError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${getApiBase()}${path}`, {
@@ -11,7 +21,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const text = await res.text()
-    throw new Error(`HTTP ${res.status}: ${text}`)
+    throw new ApiError(res.status, `HTTP ${res.status}: ${text}`)
   }
   return res.json()
 }
@@ -53,6 +63,25 @@ export async function uploadImage(sessionId: string, file: File): Promise<{ path
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText)
     throw new Error(`Upload failed: ${text}`)
+  }
+  return res.json()
+}
+
+export async function publishGame(
+  sessionId: string,
+  gameName: string,
+  coverFile?: File,
+): Promise<PublishResult> {
+  const formData = new FormData()
+  formData.append('game_name', gameName)
+  if (coverFile) formData.append('cover', coverFile)
+  const res = await fetch(`${getApiBase()}/sessions/${sessionId}/publish`, {
+    method: 'POST',
+    body: formData,
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText)
+    throw new ApiError(res.status, `HTTP ${res.status}: ${text}`)
   }
   return res.json()
 }

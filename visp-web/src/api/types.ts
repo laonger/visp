@@ -40,6 +40,14 @@ export interface CreateSessionBody {
   model_key?: string
 }
 
+export interface PublishResult {
+  gameId: string
+  name: string
+  playUrl: string
+  zipUrl: string
+  createdAt: string
+}
+
 // ── WebSocket client -> server messages ──
 
 export type WsClientMessage =
