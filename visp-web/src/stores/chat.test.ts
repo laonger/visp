@@ -763,3 +763,80 @@ describe('chat store loadHistory (session restore)', () => {
     expect(store.messages[0]!.imageMimeType).toBe('image/png')
   })
 })
+
+describe('chat store thinking block separation', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('thinking followed by response then another thinking creates separate blocks', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    // 事件流：thinking(A) → 回复1 → thinking(B) → 回复2 → done
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', {
+      type: 'thinking_block',
+      content: { type: 'thinking', thinking: 'thinking A' },
+    }))
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', { type: 'text_delta', delta: 'response 1' }))
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', {
+      type: 'thinking_block',
+      content: { type: 'thinking', thinking: 'thinking B' },
+    }))
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', { type: 'text_delta', delta: 'response 2' }))
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', { type: 'done' }))
+
+    const thinking = store.messages.filter((m) => m.type === 'thinking')
+    const assistant = store.messages.filter((m) => m.type === 'assistant')
+    // 两个 thinking 分开
+    expect(thinking.length).toBe(2)
+    expect(thinking[0].content).toBe('thinking A')
+    expect(thinking[1].content).toBe('thinking B')
+    // 两条 response 分开（不要合并成一条）
+    expect(assistant.length).toBe(2)
+    expect(assistant[0].content).toBe('response 1')
+    expect(assistant[1].content).toBe('response 2')
+  })
+
+  it('streaming thinking snapshots of the same block still overwrite in place', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    // 同一块 thinking 的多个全量快照（中间无 response）
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', {
+      type: 'thinking_block',
+      content: { type: 'thinking', thinking: 'partial' },
+    }))
+    store.handleEvent(makeEvent(MAIN_SESSION, null, 'main', {
+      type: 'thinking_block',
+      content: { type: 'thinking', thinking: 'partial longer' },
+    }))
+    const thinking = store.messages.filter((m) => m.type === 'thinking')
+    expect(thinking.length).toBe(1)
+    expect(thinking[0].content).toBe('partial longer')
+  })
+
+  it('sub-agent thinking and response are separated too', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', {
+      type: 'thinking_block',
+      content: { type: 'thinking', thinking: 'sub think A' },
+    }))
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'text_delta', delta: 'sub response 1' }))
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', {
+      type: 'thinking_block',
+      content: { type: 'thinking', thinking: 'sub think B' },
+    }))
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'text_delta', delta: 'sub response 2' }))
+    store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'done' }))
+
+    const sub = store.subagents.get(SUB_SESSION)!
+    const thinking = sub.messages.filter((m) => m.type === 'thinking')
+    const assistant = sub.messages.filter((m) => m.type === 'assistant')
+    expect(thinking.length).toBe(2)
+    expect(thinking[0].content).toBe('sub think A')
+    expect(thinking[1].content).toBe('sub think B')
+    expect(assistant.length).toBe(2)
+    expect(assistant[0].content).toBe('sub response 1')
+    expect(assistant[1].content).toBe('sub response 2')
+  })
+})

@@ -564,9 +564,22 @@ export const useChatStore = defineStore('chat', {
         case 'thinking_block': {
           const content = extractThinkingText(ev.content)
           const last = this.messages[this.messages.length - 1]
-          if (last && last.type === 'thinking') {
+          // Same block streaming snapshot (no response in between): overwrite
+          if (last && last.type === 'thinking' && !this.streamingText) {
             last.content = content
           } else {
+            // A response has streamed since the last thinking: flush it first
+            if (this.streamingText) {
+              this.messages.push({
+                id: nextMessageId++,
+                type: 'assistant',
+                content: this.streamingText,
+                agentName: this.streamingAgentName || undefined,
+                timestamp: Date.now(),
+              })
+              this.streamingText = ''
+              this.streamingAgentName = ''
+            }
             this.messages.push({
               id: nextMessageId++,
               type: 'thinking',
@@ -728,9 +741,21 @@ export const useChatStore = defineStore('chat', {
         case 'thinking_block': {
           const content = extractThinkingText(ev.content)
           const last = sub.messages[sub.messages.length - 1]
-          if (last && last.type === 'thinking') {
+          // Same block streaming snapshot (no response in between): overwrite
+          if (last && last.type === 'thinking' && !sub.streamingText) {
             last.content = content
           } else {
+            // A response has streamed since the last thinking: flush it first
+            if (sub.streamingText) {
+              sub.messages.push({
+                id: nextMessageId++,
+                type: 'assistant',
+                content: sub.streamingText,
+                agentName: sub.agentName,
+                timestamp: Date.now(),
+              })
+              sub.streamingText = ''
+            }
             sub.messages.push({
               id: nextMessageId++,
               type: 'thinking',
