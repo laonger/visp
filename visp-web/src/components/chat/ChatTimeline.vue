@@ -13,6 +13,7 @@ import ErrorBlock from './ErrorBlock.vue'
 import ImageBlock from './ImageBlock.vue'
 import UsageBadge from './UsageBadge.vue'
 import StreamingText from './StreamingText.vue'
+import UserQueryPanel from './UserQueryPanel.vue'
 
 const store = useChatStore()
 
@@ -34,6 +35,8 @@ const { scrollContainer, scrollToBottom, onScroll } = useAutoScroll([
   () => store.streamingText,
   () => store.generating,
   () => thinkingContentLen.value,
+  // 新用户查询出现/被回答时滚动到底（pendingQuery 在已答后置 null）
+  () => store.pendingQuery,
 ])
 
 const virtualizer = useVirtualizer(
@@ -68,6 +71,8 @@ function componentFor(msg: Message): Component {
       return ImageBlock
     case 'usage':
       return UsageBadge
+    case 'user_query':
+      return UserQueryPanel
   }
 }
 

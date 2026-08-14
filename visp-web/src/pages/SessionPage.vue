@@ -9,7 +9,6 @@ import GamePreviewDrawer from '../components/chat/GamePreviewDrawer.vue'
 import FilePreviewDrawer from '../components/chat/FilePreviewDrawer.vue'
 import UsageBadge from '../components/chat/UsageBadge.vue'
 import MessageComposer from '../components/composer/MessageComposer.vue'
-import UserQueryModal from '../components/UserQueryModal.vue'
 import { useChat } from '../composables/useChat'
 import { useFileBrowserStore } from '../stores/fileBrowser'
 
@@ -78,7 +77,6 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <UserQueryModal />
     <SubagentDrawer />
   </AppLayout>
 </template>

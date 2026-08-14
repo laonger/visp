@@ -100,7 +100,8 @@ export function useChat() {
       selected_index: selectedIndex,
       text: text ?? null,
     })
-    store.clearPendingQuery()
+    // 内联问答：保留消息并标记已选状态（替代原全屏弹窗的 clearPendingQuery）
+    store.answerQuery(queryId, selectedIndex, text)
   }
 
   function disconnectWs(): void {

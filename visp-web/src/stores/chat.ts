@@ -4,7 +4,7 @@ import { fetchChildSessions } from '../api/client'
 
 export interface Message {
   id: number
-  type: 'user' | 'assistant' | 'thinking' | 'tool_call' | 'tool_result' | 'status' | 'error' | 'usage' | 'image'
+  type: 'user' | 'assistant' | 'thinking' | 'tool_call' | 'tool_result' | 'status' | 'error' | 'usage' | 'image' | 'user_query'
   content: string
   callId?: string
   toolName?: string
@@ -17,6 +17,13 @@ export interface Message {
   imageMimeType?: string
   imageRemoteUrl?: string | null
   fromUser?: boolean
+  // User-query-specific fields
+  queryId?: string
+  options?: string[]
+  allowOther?: boolean
+  answered?: boolean
+  selectedIndex?: number // -1 = 自定义文本回答
+  customText?: string
   timestamp: number
 }
 
@@ -664,6 +671,16 @@ export const useChatStore = defineStore('chat', {
             options: ev.options,
             allowOther: ev.allow_other,
           }
+          this.messages.push({
+            id: nextMessageId++,
+            type: 'user_query',
+            content: ev.message,
+            queryId: ev.query_id,
+            options: ev.options,
+            allowOther: ev.allow_other,
+            answered: false,
+            timestamp: Date.now(),
+          })
           break
         case 'image_block':
           // Flush any pending streaming text first
@@ -882,6 +899,18 @@ export const useChatStore = defineStore('chat', {
 
     clearPendingQuery() {
       this.pendingQuery = null
+    },
+
+    /// 标记一条 user_query 消息为已答（selectedIndex=-1 表示自定义文本）。
+    /// 找不到对应消息时仅清空 pendingQuery，不抛错。
+    answerQuery(queryId: string, selectedIndex: number, customText?: string) {
+      const msg = this.messages.find((m) => m.type === 'user_query' && m.queryId === queryId)
+      if (msg) {
+        msg.answered = true
+        msg.selectedIndex = selectedIndex
+        msg.customText = customText
+      }
+      this.clearPendingQuery()
     },
 
     setGamePreviewOpen(open: boolean) {

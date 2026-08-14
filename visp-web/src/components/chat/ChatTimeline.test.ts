@@ -6,6 +6,7 @@ import { useChatStore, type Message } from '../../stores/chat'
 import ChatTimeline from './ChatTimeline.vue'
 import ToolCallBlock from './ToolCallBlock.vue'
 import AgentCallCard from './AgentCallCard.vue'
+import UserQueryPanel from './UserQueryPanel.vue'
 
 // ChatTimeline uses @tanstack/vue-virtual for windowed rendering; in the test
 // env the scroll container has no measurable size, so the virtualizer would
@@ -103,5 +104,23 @@ describe('ChatTimeline', () => {
     const card = wrapper.findComponent(AgentCallCard)
     expect(card.exists()).toBe(true)
     expect(card.props('subSessionId')).toBe('sub-1')
+  })
+
+  it('messages 含 user_query 时渲染 UserQueryPanel', () => {
+    const userQueryMsg: Message = {
+      id: nextMessageId++,
+      type: 'user_query',
+      content: 'Continue?',
+      queryId: 'q1',
+      options: ['Yes', 'No'],
+      allowOther: true,
+      answered: false,
+      timestamp: Date.now(),
+    }
+    const { wrapper } = mountTimeline([userQueryMsg])
+
+    const panel = wrapper.findComponent(UserQueryPanel)
+    expect(panel.exists()).toBe(true)
+    expect(panel.props('msg')).toMatchObject({ type: 'user_query', queryId: 'q1' })
   })
 })

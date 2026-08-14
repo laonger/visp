@@ -789,6 +789,82 @@ describe('chat store loadHistory (session restore)', () => {
   })
 })
 
+describe('chat store user query inline (user_query)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  function makeUserQueryEvent(queryId: string) {
+    return makeEvent(MAIN_SESSION, null, 'main', {
+      type: 'user_query',
+      query_id: queryId,
+      message: 'Continue?',
+      options: ['Yes', 'No'],
+      allow_other: true,
+    })
+  }
+
+  it('user_query 事件 push 一条未答态 user_query 消息并设置 pendingQuery', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeUserQueryEvent('q1'))
+
+    expect(store.pendingQuery).toMatchObject({
+      queryId: 'q1',
+      message: 'Continue?',
+      options: ['Yes', 'No'],
+      allowOther: true,
+    })
+
+    const msg = store.messages.find((m) => m.type === 'user_query')
+    expect(msg).toBeDefined()
+    expect(msg!.content).toBe('Continue?')
+    expect(msg!.options).toEqual(['Yes', 'No'])
+    expect(msg!.allowOther).toBe(true)
+    expect(msg!.queryId).toBe('q1')
+    expect(msg!.answered).toBe(false)
+  })
+
+  it('answerQuery(queryId, index) 标记消息已答并清空 pendingQuery', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeUserQueryEvent('q1'))
+
+    store.answerQuery('q1', 1)
+
+    const msg = store.messages.find((m) => m.type === 'user_query')!
+    expect(msg.answered).toBe(true)
+    expect(msg.selectedIndex).toBe(1)
+    expect(store.pendingQuery).toBeNull()
+  })
+
+  it('answerQuery 自定义文本（selectedIndex=-1）设置 customText', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeUserQueryEvent('q1'))
+
+    store.answerQuery('q1', -1, 'custom text')
+
+    const msg = store.messages.find((m) => m.type === 'user_query')!
+    expect(msg.answered).toBe(true)
+    expect(msg.selectedIndex).toBe(-1)
+    expect(msg.customText).toBe('custom text')
+  })
+
+  it('answerQuery 对不存在 queryId 不崩溃且不改动消息', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(makeUserQueryEvent('q1'))
+    const before = store.messages.length
+
+    expect(() => store.answerQuery('nonexistent', 0)).not.toThrow()
+    expect(store.messages.length).toBe(before)
+
+    const msg = store.messages.find((m) => m.type === 'user_query')!
+    expect(msg.answered).toBe(false)
+  })
+})
+
 describe('chat store thinking block separation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())

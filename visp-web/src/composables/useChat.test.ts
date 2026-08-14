@@ -8,17 +8,29 @@ vi.mock('../api/client', () => ({
   fetchChildSessions: vi.fn(),
 }))
 
-class MockWebSocketClient {
-  isConnected = true
-  disconnect = vi.fn()
-  onMessage = vi.fn()
-  onOpen = vi.fn()
-  connect = vi.fn()
-  send = vi.fn()
-}
+const { mockWs } = vi.hoisted(() => {
+  const send = vi.fn()
+  return {
+    mockWs: {
+      isConnected: true,
+      disconnect: vi.fn(),
+      onMessage: vi.fn(),
+      onOpen: vi.fn(),
+      connect: vi.fn(),
+      send,
+    },
+  }
+})
 
 vi.mock('../api/websocket', () => ({
-  WebSocketClient: MockWebSocketClient,
+  WebSocketClient: class {
+    isConnected = mockWs.isConnected
+    disconnect = mockWs.disconnect
+    onMessage = mockWs.onMessage
+    onOpen = mockWs.onOpen
+    connect = mockWs.connect
+    send = mockWs.send
+  },
 }))
 
 function makeSession(projectPath: string) {
@@ -83,5 +95,56 @@ describe('useChat projectPath caching', () => {
     vi.mocked(fetchSession).mockRejectedValue(new Error('boom'))
     await switchSession('s2')
     expect(store.projectPath).toBeNull()
+  })
+})
+
+describe('useChat respondToQuery (user query inline)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    // Reset module-level wsClient singleton between tests
+    useChat().disconnectWs()
+    vi.clearAllMocks()
+    vi.mocked(fetchSessionMessages).mockResolvedValue([])
+    vi.mocked(fetchChildSessions).mockResolvedValue([])
+  })
+
+  it('respondToQuery 发送 user_response WS 消息（query_id/selected_index/text）', () => {
+    const { connectWs, respondToQuery } = useChat()
+    connectWs()
+
+    respondToQuery('q1', 2, 'custom answer')
+
+    expect(mockWs.send).toHaveBeenCalledWith({
+      type: 'user_response',
+      query_id: 'q1',
+      selected_index: 2,
+      text: 'custom answer',
+    })
+  })
+
+  it('respondToQuery 调用 store.answerQuery 标记消息已答', () => {
+    const { connectWs, respondToQuery, store } = useChat()
+    connectWs()
+    store.currentSessionId = 's1'
+    store.handleEvent({
+      session_id: 's1',
+      agent_name: 'main',
+      parent_session_id: null,
+      parent_session_name: null,
+      event: {
+        type: 'user_query',
+        query_id: 'q1',
+        message: 'Continue?',
+        options: ['Yes', 'No'],
+        allow_other: true,
+      },
+    })
+
+    respondToQuery('q1', 1)
+
+    const msg = store.messages.find((m) => m.type === 'user_query')!
+    expect(msg.answered).toBe(true)
+    expect(msg.selectedIndex).toBe(1)
+    expect(store.pendingQuery).toBeNull()
   })
 })
