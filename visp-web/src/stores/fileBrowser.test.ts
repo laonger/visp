@@ -18,6 +18,12 @@ describe('fileBrowser store view + openPath', () => {
     expect(store.view).toBe('files')
   })
 
+  it('switchView("todo") 后 view 更新为 todo', () => {
+    const store = useFileBrowserStore()
+    store.switchView('todo')
+    expect(store.view).toBe('todo')
+  })
+
   it('openPath("src/main.js", "main.js") 切换 view、设置 pendingDir 与预览', () => {
     const store = useFileBrowserStore()
     store.openPath('src/main.js', 'main.js')

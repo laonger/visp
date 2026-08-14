@@ -2,14 +2,16 @@ import { defineStore } from 'pinia'
 import type { ProjectFileEntry } from '../api/types'
 import { inferKind } from '../utils/projectPath'
 
+export type FileBrowserView = 'sessions' | 'files' | 'todo'
+
 export const useFileBrowserStore = defineStore('fileBrowser', {
   state: () => ({
-    view: 'sessions' as 'sessions' | 'files',
+    view: 'sessions' as FileBrowserView,
     pendingDir: null as string | null,
     previewFile: null as ProjectFileEntry | null,
   }),
   actions: {
-    switchView(v: 'sessions' | 'files') {
+    switchView(v: FileBrowserView) {
       this.view = v
     },
     openPath(relPath: string, name: string) {

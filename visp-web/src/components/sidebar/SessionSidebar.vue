@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useSessions } from '../../composables/useSessions'
 import { useDaemonHealth } from '../../composables/useDaemon'
 import { useChatStore } from '../../stores/chat'
+import { useFileBrowserStore } from '../../stores/fileBrowser'
 import SessionItem from './SessionItem.vue'
 import DirectoryPicker from '../DirectoryPicker.vue'
 import type { SessionDto } from '../../api/types'
@@ -14,6 +15,7 @@ const router = useRouter()
 const { sessions, isLoading, createSession, refetch } = useSessions()
 const { isAlive, version } = useDaemonHealth()
 const chatStore = useChatStore()
+const fileBrowserStore = useFileBrowserStore()
 
 const showDirPicker = ref(false)
 
@@ -44,6 +46,8 @@ function handleSelectPath(path: string) {
     {
       onSuccess: (session: SessionDto) => {
         router.push(`/sessions/${session.session_id}`)
+        // 创建会话后默认切到 TODO tab 展示项目 TODO
+        fileBrowserStore.switchView('todo')
       },
     },
   )

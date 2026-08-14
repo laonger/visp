@@ -5,6 +5,7 @@ import { nextTick, type Component } from 'vue'
 import AppLayout from './AppLayout.vue'
 import SessionSidebar from '../sidebar/SessionSidebar.vue'
 import FileBrowserSidebar from '../sidebar/FileBrowserSidebar.vue'
+import TodoSidebar from '../sidebar/TodoSidebar.vue'
 import { useChatStore } from '../../stores/chat'
 import { useFileBrowserStore } from '../../stores/fileBrowser'
 
@@ -87,5 +88,52 @@ describe('AppLayout', () => {
     const wrapper = shallowMount(AppLayout)
 
     expect(wrapper.findComponent(FileBrowserSidebar).props('sessionId')).toBe('s42')
+  })
+
+  it('默认显示会话列表，TODO 隐藏', () => {
+    const wrapper = shallowMount(AppLayout)
+
+    expect(isHidden(wrapper, SessionSidebar)).toBe(false)
+    expect(isHidden(wrapper, TodoSidebar)).toBe(true)
+  })
+
+  it('点击 TODO tab → TODO 显示，其他隐藏', async () => {
+    const wrapper = shallowMount(AppLayout)
+
+    await wrapper.find('.tab-todo').trigger('click')
+
+    expect(isHidden(wrapper, SessionSidebar)).toBe(true)
+    expect(isHidden(wrapper, FileBrowserSidebar)).toBe(true)
+    expect(isHidden(wrapper, TodoSidebar)).toBe(false)
+    expect(useFileBrowserStore().view).toBe('todo')
+  })
+
+  it('切回"会话"tab → 会话列表恢复', async () => {
+    const wrapper = shallowMount(AppLayout)
+
+    await wrapper.find('.tab-todo').trigger('click')
+    await wrapper.find('.tab-sessions').trigger('click')
+
+    expect(isHidden(wrapper, SessionSidebar)).toBe(false)
+    expect(isHidden(wrapper, TodoSidebar)).toBe(true)
+  })
+
+  it('fileBrowserStore.switchView("todo") 驱动渲染', async () => {
+    const store = useFileBrowserStore()
+    const wrapper = shallowMount(AppLayout)
+
+    store.switchView('todo')
+    await nextTick()
+
+    expect(isHidden(wrapper, SessionSidebar)).toBe(true)
+    expect(isHidden(wrapper, TodoSidebar)).toBe(false)
+  })
+
+  it('将 chatStore.currentSessionId 传给 TodoSidebar', () => {
+    const store = useChatStore()
+    store.currentSessionId = 's42'
+    const wrapper = shallowMount(AppLayout)
+
+    expect(wrapper.findComponent(TodoSidebar).props('sessionId')).toBe('s42')
   })
 })
