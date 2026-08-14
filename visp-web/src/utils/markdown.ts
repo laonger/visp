@@ -1,4 +1,6 @@
-import MarkdownIt from 'markdown-it'
+import { init, renderToHtml } from 'md4x'
+import type { CodeBlock } from 'md4x'
+import createDOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/core'
 import javascript from 'highlight.js/lib/languages/javascript'
 import typescript from 'highlight.js/lib/languages/typescript'
@@ -26,53 +28,81 @@ hljs.registerLanguage('html', xml)
 hljs.registerLanguage('xml', xml)
 hljs.registerLanguage('css', css)
 
-const md = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: true,
-  highlight(code: string, lang: string): string {
-    const language = lang && hljs.getLanguage(lang) ? lang : ''
-    let highlighted: string
-    // Syntax highlighting is expensive for very long code blocks (e.g.
-    // generated game code). Skip it beyond a size threshold to keep the
-    // UI responsive while streaming.
-    if (language && code.length <= MAX_HIGHLIGHT_LENGTH) {
-      try {
-        highlighted = hljs.highlight(code, { language, ignoreIllegals: true }).value
-      } catch {
-        highlighted = md.utils.escapeHtml(code)
-      }
-    } else {
-      highlighted = md.utils.escapeHtml(code)
+// DOMPurify instance bound to the current window/document (jsdom in tests,
+// the Tauri webview in production). md4x deliberately passes raw HTML and
+// javascript: URLs through, so every render output must be sanitized before
+// it can be injected via v-html.
+const DOMPurify = createDOMPurify(typeof window !== 'undefined' ? window : undefined)
+
+// md4x is WASM in the browser and needs an async `await init()` before the
+// synchronous `renderToHtml` works. Kick it off once at module load; until it
+// resolves, renderMarkdown falls back to escaped plain text (still sanitized).
+let ready = false
+export const markdownReady: Promise<void> = init()
+  .then(() => {
+    ready = true
+  })
+  .catch(() => {
+    // init failure keeps the safe fallback path active
+  })
+
+export function isMarkdownReady(): boolean {
+  return ready
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// md4x calls the highlighter synchronously for every fenced code block and
+// emits the returned string verbatim in place of its own <pre><code>.
+function highlighter(code: string, block: CodeBlock): string | undefined {
+  const lang = block.lang
+  const language = lang && hljs.getLanguage(lang) ? lang : ''
+  let highlighted: string
+  // Syntax highlighting is expensive for very long code blocks (e.g.
+  // generated game code). Skip it beyond a size threshold to keep the
+  // UI responsive while streaming.
+  if (language && code.length <= MAX_HIGHLIGHT_LENGTH) {
+    try {
+      highlighted = hljs.highlight(code, { language, ignoreIllegals: true }).value
+    } catch {
+      highlighted = escapeHtml(code)
     }
-    const langClass = language ? ` class="language-${language}"` : ''
-    // Must start with `<pre`: markdown-it returns the fence output verbatim
-    // only when it is already a complete `<pre>` block.
-    return (
-      `<pre class="code-block hljs"><button type="button" class="code-copy-btn" title="Copy">Copy</button>` +
-      `<code${langClass}>${highlighted}</code></pre>\n`
-    )
-  },
-})
+  } else {
+    highlighted = escapeHtml(code)
+  }
+  const langClass = language ? ` class="language-${language}"` : ''
+  return (
+    `<pre class="code-block hljs"><button type="button" class="code-copy-btn" title="Copy">Copy</button>` +
+    `<code${langClass}>${highlighted}</code></pre>\n`
+  )
+}
 
 // Open all links in a new tab so the Tauri webview stays on the app page.
-// Without this, clicking a link (e.g. a game preview URL) navigates the
-// main webview away from the Vue app with no way to go back.
-const defaultLinkRender =
-  md.renderer.rules.link_open ||
-  function (tokens, idx, options, _env, self) {
-    return self.renderToken(tokens, idx, options)
+// md4x has no renderer hooks (markdown-it did), so this is done as a
+// post-sanitize pass on the output DOM.
+function openLinksInNewTab(html: string): string {
+  const host = document.createElement('div')
+  host.innerHTML = html
+  for (const a of host.querySelectorAll('a')) {
+    a.setAttribute('target', '_blank')
+    a.setAttribute('rel', 'noopener noreferrer')
   }
-
-md.renderer.rules.link_open = function (tokens, idx, options, env, self) {
-  const token = tokens[idx]
-  token.attrSet('target', '_blank')
-  token.attrSet('rel', 'noopener noreferrer')
-  return defaultLinkRender(tokens, idx, options, env, self)
+  return host.innerHTML
 }
 
 export function renderMarkdown(text: string): string {
-  return md.render(text)
+  if (!ready) {
+    return DOMPurify.sanitize(escapeHtml(text))
+  }
+  const raw = renderToHtml(text, { highlighter })
+  return openLinksInNewTab(DOMPurify.sanitize(raw))
 }
 
 export function handleCodeCopyClick(event: MouseEvent): void {
