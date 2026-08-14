@@ -112,4 +112,57 @@ describe('GamePreviewDrawer', () => {
 
     expect(wrapper.find('.publish-btn').exists()).toBe(false)
   })
+
+  // —— iframe 焦点（WKWebView 下键盘事件依赖显式 focus）——
+
+  function stubIframeFocus() {
+    const contentWindow = { focus: vi.fn() }
+    const getterSpy = vi
+      .spyOn(window.HTMLIFrameElement.prototype, 'contentWindow', 'get')
+      .mockReturnValue(contentWindow as unknown as Window)
+    return { contentWindow, getterSpy }
+  }
+
+  it('iframe 加载完成后调用 contentWindow.focus()', async () => {
+    openDrawer()
+    const wrapper = shallowMount(GamePreviewDrawer)
+    const { contentWindow } = stubIframeFocus()
+
+    await wrapper.find('iframe').trigger('load')
+
+    expect(contentWindow.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('抽屉打开后 iframe 获得焦点', async () => {
+    const store = useChatStore()
+    store.currentSessionId = 's1'
+    const { contentWindow } = stubIframeFocus()
+    // 打开会触发 watch → connectWatcher，stub WebSocket 避免 happy-dom URL 校验报错
+    class FakeWS {
+      close = vi.fn()
+    }
+    vi.stubGlobal('WebSocket', FakeWS)
+
+    const wrapper = shallowMount(GamePreviewDrawer)
+    store.gamePreviewOpen = true
+    await nextTick()
+    await nextTick()
+
+    expect(contentWindow.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('reload 后新 iframe 加载完成时再次聚焦', async () => {
+    openDrawer()
+    const wrapper = shallowMount(GamePreviewDrawer)
+    const { contentWindow } = stubIframeFocus()
+
+    await wrapper.find('iframe').trigger('load')
+    expect(contentWindow.focus).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('.reload-btn').trigger('click')
+    const newIframe = wrapper.find('iframe')
+    await newIframe.trigger('load')
+
+    expect(contentWindow.focus).toHaveBeenCalledTimes(2)
+  })
 })

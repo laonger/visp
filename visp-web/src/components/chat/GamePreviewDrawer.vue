@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import { getApiBase } from '../../api/config'
 import { fetchSession } from '../../api/client'
@@ -8,6 +8,7 @@ import PublishGameModal from './PublishGameModal.vue'
 const store = useChatStore()
 
 const iframeKey = ref(0)
+const iframeRef = ref<HTMLIFrameElement | null>(null)
 const publishOpen = ref(false)
 const defaultGameName = ref('')
 let watchWs: WebSocket | null = null
@@ -28,6 +29,11 @@ const watchUrl = computed(() => {
 
 function reload() {
   iframeKey.value++
+}
+
+function focusIframe() {
+  // WKWebView 中 iframe 不会自动获得焦点，需显式 focus 才能接收键盘事件
+  iframeRef.value?.contentWindow?.focus()
 }
 
 function openInNewTab() {
@@ -89,6 +95,8 @@ watch(
   (open) => {
     if (open) {
       connectWatcher()
+      // 抽屉 DOM 渲染完成后聚焦 iframe，确保游戏能接收键盘事件
+      nextTick(focusIframe)
     } else {
       disconnectWatcher()
     }
@@ -121,7 +129,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100"
+          class="reload-btn rounded p-1 text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100"
           title="Reload"
           @click="reload"
         >
@@ -147,14 +155,16 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Game iframe -->
-    <div class="h-[calc(100%-3.5rem)] w-full">
+    <div class="h-[calc(100%-3.5rem)] w-full" @click="focusIframe">
       <iframe
+        ref="iframeRef"
         :key="iframeKey"
         :src="previewUrl"
         class="h-full w-full border-0"
         sandbox="allow-scripts allow-same-origin allow-pointer-lock"
         allow="autoplay; fullscreen; gamepad; accelerometer; gyroscope"
         title="Game Preview"
+        @load="focusIframe"
       />
     </div>
 
