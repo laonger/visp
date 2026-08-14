@@ -261,11 +261,25 @@ export const useChatStore = defineStore('chat', {
           }
         }
 
-        // For assistant/user messages, split <image: ...> markers into
-        // separate image messages (matching CLI's split_image_markers).
-        if ((type === 'assistant' || type === 'user') && content.includes(IMAGE_MARKER)) {
+        // For assistant/user/tool_result messages, split <image: ...> markers
+        // into separate image messages (matching CLI's split_image_markers).
+        // tool_result keeps the markers in its content (see agent_loop.rs:
+        // "The markers are kept in the tool message content"), so history
+        // restore needs the same split to show images.
+        if (
+          (type === 'assistant' || type === 'user' || type === 'tool_result') &&
+          content.includes(IMAGE_MARKER)
+        ) {
           const split = splitImageMarkers(content, type)
           for (const sm of split) {
+            // Text segments of a tool_result must keep the fields that the
+            // tool_call folding logic relies on.
+            if (sm.type === 'tool_result') {
+              sm.callId = callId
+              sm.toolName = toolName
+              sm.toolError = m.tool_result_is_error ?? undefined
+              sm.toolResult = m.content
+            }
             this.messages.push(sm)
           }
           continue
@@ -373,6 +387,25 @@ export const useChatStore = defineStore('chat', {
             } catch {
               // fall back to raw content
             }
+          }
+
+          if (
+            (type === 'assistant' || type === 'user' || type === 'tool_result') &&
+            content.includes(IMAGE_MARKER)
+          ) {
+            const split = splitImageMarkers(content, type)
+            for (const sm of split) {
+              // Text segments of a tool_result must keep the fields that the
+              // tool_call folding logic relies on.
+              if (sm.type === 'tool_result') {
+                sm.callId = callId
+                sm.toolName = toolName
+                sm.toolError = m.tool_result_is_error ?? undefined
+                sm.toolResult = m.content
+              }
+              subMessages.push(sm)
+            }
+            continue
           }
 
           subMessages.push({

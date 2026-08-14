@@ -1,6 +1,11 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore } from './chat'
+import { fetchChildSessions } from '../api/client'
 import type { SerializableAgentEvent, SerializableEvent } from '../api/types'
+
+vi.mock('../api/client', () => ({
+  fetchChildSessions: vi.fn(),
+}))
 
 describe('chat store subagent state', () => {
   beforeEach(() => {
@@ -618,6 +623,109 @@ describe('chat store loadHistory (session restore)', () => {
     expect(store.messages[1]!.imageRemoteUrl).toBe('https://cdn.example.com/img.png')
     expect(store.messages[2]!.type).toBe('assistant')
     expect(store.messages[2]!.content).toBe(' After')
+  })
+
+  it('splits <image: path> markers in tool_result history into image messages', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'painted\n<image: /project/.visp/images/gen.png>',
+        tool_call_id: 'call_1',
+      },
+    ])
+    const images = store.messages.filter((m) => m.type === 'image')
+    expect(images).toHaveLength(1)
+    expect(images[0]!.imagePath).toBe('/project/.visp/images/gen.png')
+    // image message exists independently of the tool_result text segment
+    expect(store.messages.some((m) => m.type === 'image')).toBe(true)
+  })
+
+  it('splits <image: | url> markers in tool_result history with remote URL only', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: '<image: | https://example.com/img.png>',
+        tool_call_id: 'call_1',
+      },
+    ])
+    const images = store.messages.filter((m) => m.type === 'image')
+    expect(images).toHaveLength(1)
+    expect(images[0]!.imageRemoteUrl).toBe('https://example.com/img.png')
+    expect(images[0]!.imagePath).toBeUndefined()
+  })
+
+  it('splits <image: path | url> markers in tool_result history with both path and url', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'Before <image: /local/path.png | https://cdn.example.com/img.png> After',
+        tool_call_id: 'call_1',
+      },
+    ])
+    const images = store.messages.filter((m) => m.type === 'image')
+    expect(images).toHaveLength(1)
+    expect(images[0]!.imagePath).toBe('/local/path.png')
+    expect(images[0]!.imageRemoteUrl).toBe('https://cdn.example.com/img.png')
+  })
+
+  it('keeps tool_result without image markers unchanged', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        tool_calls: JSON.stringify([{ id: 'call_1', name: 'read_file', arguments: '{}' }]),
+      },
+      {
+        role: 'tool',
+        kind: 'tool_result',
+        content: 'plain result text',
+        tool_call_id: 'call_1',
+      },
+    ])
+    expect(store.messages.filter((m) => m.type === 'image')).toHaveLength(0)
+    const tr = store.messages.find((m) => m.type === 'tool_result')
+    expect(tr).toBeDefined()
+    expect(tr!.content).toBe('plain result text')
+    expect(tr!.callId).toBe('call_1')
+    expect(store.toolCalls.get('call_1')!.result).toBe('plain result text')
+  })
+
+  it('splits <image: path> markers in child session tool_result messages', async () => {
+    vi.mocked(fetchChildSessions).mockResolvedValue([
+      {
+        session_id: 'child-1',
+        agent_name: 'painter',
+        messages: [
+          {
+            role: 'assistant',
+            kind: 'tool_call',
+            content: '',
+            tool_calls: JSON.stringify([{ id: 'c_call_1', name: 'paint', arguments: '{}' }]),
+          },
+          {
+            role: 'tool',
+            kind: 'tool_result',
+            content: 'painted\n<image: /project/.visp/images/gen.png>',
+            tool_call_id: 'c_call_1',
+          },
+        ],
+      },
+    ])
+    const store = useChatStore()
+    await store.loadChildSessions('main-session')
+    const sub = store.subagents.get('child-1')
+    expect(sub).toBeDefined()
+    const images = sub!.messages.filter((m) => m.type === 'image')
+    expect(images).toHaveLength(1)
+    expect(images[0]!.imagePath).toBe('/project/.visp/images/gen.png')
   })
 
   it('handles image_error events in real-time', () => {
