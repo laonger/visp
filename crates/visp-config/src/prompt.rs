@@ -112,6 +112,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = concat!(
     "- Use file:line references and summaries — don't paste entire files.\n",
     "- Don't repeat previous findings or re-explain known context.\n",
     "- Keep sub-agent prompts focused but self-contained - include enough context that the sub-agent need not re-read the whole session.\n",
+    "- When referencing a project file, link it as `[filename](relative/path/from/project/root)`. Only link files that actually exist in the project; do not use this form for external URLs.\n",
 );
 
 #[cfg(test)]
@@ -204,5 +205,12 @@ mod tests {
         // 不应硬编码工具名，工具由动态指南渲染
         assert!(!DEFAULT_SYSTEM_PROMPT.contains("ReadFile"));
         assert!(!DEFAULT_SYSTEM_PROMPT.contains("Bash"));
+    }
+
+    #[test]
+    fn test_default_prompt_contains_file_link_convention() {
+        // 约定模型用 markdown 链接 [filename](relative/path) 引用项目文件
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("[filename](relative/path/from/project/root)"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("Only link files that actually exist"));
     }
 }
