@@ -25,6 +25,23 @@ function mockFetchByUrl(map: Record<string, { ok?: boolean; status?: number; tex
 const previewUrl = (sessionId: string, path: string) =>
   `/api/sessions/${sessionId}/preview/${encodeURIComponent(path)}`
 
+// 记录 WebSocket 连接并支持手动触发 onmessage，用于验证 watch 连接逻辑。
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = []
+  url: string
+  onmessage: ((ev: { data: string }) => void) | null = null
+  close = vi.fn()
+
+  constructor(url: string) {
+    this.url = url
+    FakeWebSocket.instances.push(this)
+  }
+
+  emit(data: unknown) {
+    this.onmessage?.({ data: JSON.stringify(data) })
+  }
+}
+
 describe('TodoSidebar', () => {
   beforeAll(async () => {
     await markdownReady
@@ -32,10 +49,13 @@ describe('TodoSidebar', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', mockFetchByUrl({}))
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    FakeWebSocket.instances = []
   })
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   it('sessionId 为 null → 显示"请先选择一个会话"空态', () => {
@@ -111,5 +131,71 @@ describe('TodoSidebar', () => {
 
     expect(wrapper.html()).toContain('Session Two')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  // —— watch WebSocket 实时刷新 ——
+
+  const watchUrl = (sessionId: string) => `/api/sessions/${sessionId}/preview/watch`
+
+  it('sessionId 存在 → 连接 watch WebSocket（URL 正确）', async () => {
+    shallowMount(TodoSidebar, { props: { sessionId: 's1' } })
+    await flushPromises()
+
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(FakeWebSocket.instances[0].url).toBe(watchUrl('s1'))
+  })
+
+  it('收到 file_changed 消息 → 重新加载 TODO', async () => {
+    const fetchMock = mockFetchByUrl({
+      [previewUrl('s1', 'TODO.md')]: { ok: true, text: '# Hello Todo' },
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = shallowMount(TodoSidebar, { props: { sessionId: 's1' } })
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    vi.useFakeTimers()
+    FakeWebSocket.instances[0].emit({ type: 'file_changed', path: 'TODO.md' })
+    await vi.advanceTimersByTimeAsync(300)
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.html()).toContain('<h1')
+  })
+
+  it('sessionId 变化 → 关闭旧 watch 连接并重新连接', async () => {
+    const wrapper = shallowMount(TodoSidebar, { props: { sessionId: 's1' } })
+    await flushPromises()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    const first = FakeWebSocket.instances[0]
+
+    await wrapper.setProps({ sessionId: 's2' })
+    await flushPromises()
+
+    expect(first.close).toHaveBeenCalledTimes(1)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(FakeWebSocket.instances[1].url).toBe(watchUrl('s2'))
+  })
+
+  it('组件卸载 → 关闭 watch WebSocket', async () => {
+    const wrapper = shallowMount(TodoSidebar, { props: { sessionId: 's1' } })
+    await flushPromises()
+    const ws = FakeWebSocket.instances[0]
+
+    wrapper.unmount()
+
+    expect(ws.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('内容渲染包含 .todo-markdown class', async () => {
+    const fetchMock = mockFetchByUrl({
+      [previewUrl('s1', 'TODO.md')]: { ok: true, text: '# Hello Todo' },
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = shallowMount(TodoSidebar, { props: { sessionId: 's1' } })
+    await flushPromises()
+
+    expect(wrapper.find('.todo-markdown').exists()).toBe(true)
   })
 })

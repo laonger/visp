@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, watch, onBeforeUnmount } from 'vue'
 import { getApiBase } from '../../api/config'
 import { renderMarkdown } from '../../utils/markdown'
 
@@ -12,6 +12,14 @@ const html = ref('')
 const loading = ref(false)
 const error = ref('')
 const notFound = ref(false)
+
+let watchWs: WebSocket | null = null
+let reloadTimer: ReturnType<typeof setTimeout> | null = null
+
+function watchUrl(): string {
+  const wsBase = getApiBase().replace(/^http/, 'ws')
+  return `${wsBase}/sessions/${props.sessionId}/preview/watch`
+}
 
 async function load() {
   html.value = ''
@@ -40,8 +48,49 @@ async function load() {
   }
 }
 
-// 会话变化时重新加载新项目的 TODO
-watch(() => props.sessionId, load, { immediate: true })
+function connectWatcher() {
+  disconnectWatcher()
+  if (!props.sessionId) return
+
+  watchWs = new WebSocket(watchUrl())
+
+  watchWs.onmessage = () => {
+    // Debounce reloads: 连续文件变化时只在最后一次变化后重新加载
+    if (reloadTimer) clearTimeout(reloadTimer)
+    reloadTimer = setTimeout(() => {
+      load()
+    }, 300)
+  }
+
+  watchWs.onerror = () => {
+    // 静默处理——watcher 会自动断开，用户仍可切换会话触发重连
+  }
+}
+
+function disconnectWatcher() {
+  if (reloadTimer) {
+    clearTimeout(reloadTimer)
+    reloadTimer = null
+  }
+  if (watchWs) {
+    watchWs.close()
+    watchWs = null
+  }
+}
+
+// 会话变化时加载新项目的 TODO，并连接 watch 实时刷新
+watch(
+  () => props.sessionId,
+  () => {
+    load()
+    connectWatcher()
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  disconnectWatcher()
+})
 </script>
 
 <template>
@@ -64,9 +113,29 @@ watch(() => props.sessionId, load, { immediate: true })
       </div>
       <div
         v-else-if="html"
-        class="markdown-body min-h-0 flex-1 overflow-y-auto px-3 py-3 text-sm text-gray-200"
+        class="todo-markdown markdown-body min-h-0 flex-1 overflow-y-auto px-3 py-3 text-sm text-gray-200"
         v-html="html"
       />
     </template>
   </div>
 </template>
+
+<style scoped>
+/* 侧边栏仅 256px 宽，覆盖全局 .markdown-body 的标题字号（对话区不受影响） */
+.todo-markdown :deep(h1) {
+  font-size: 0.95rem;
+  margin: 0.5rem 0 0.25rem;
+}
+.todo-markdown :deep(h2) {
+  font-size: 0.9rem;
+  margin: 0.5rem 0 0.25rem;
+}
+.todo-markdown :deep(h3) {
+  font-size: 0.85rem;
+  margin: 0.5rem 0 0.25rem;
+}
+.todo-markdown :deep(h4) {
+  font-size: 0.85rem;
+  margin: 0.5rem 0 0.25rem;
+}
+</style>
