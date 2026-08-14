@@ -439,6 +439,15 @@ function onKeydown(event: KeyboardEvent): void {
         <span v-if="uploading">⏳</span>
         <span v-else>+</span>
       </button>
+      <!-- Preview game button -->
+      <button
+        type="button"
+        title="Preview game"
+        class="shrink-0 rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-200"
+        @click="store.setGamePreviewOpen(true)"
+      >
+        🎮 预览游戏
+      </button>
       <!-- Hidden file input -->
       <input
         ref="fileInputEl"

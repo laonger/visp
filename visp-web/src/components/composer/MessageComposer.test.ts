@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import MessageComposer from './MessageComposer.vue'
 
 const sendMessageMock = vi.hoisted(() => vi.fn())
+const setGamePreviewOpenMock = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => ({ params: { id: 'session-1' } })),
@@ -13,7 +14,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('../../composables/useChat', () => ({
   useChat: vi.fn(() => ({
-    store: { generating: false, messages: [] },
+    store: { generating: false, messages: [], setGamePreviewOpen: setGamePreviewOpenMock },
     sendMessage: sendMessageMock,
     sendCancel: vi.fn(),
   })),
@@ -39,6 +40,7 @@ describe('MessageComposer IME handling', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     sendMessageMock.mockReset()
+    setGamePreviewOpenMock.mockReset()
   })
 
   it('does not send when Enter confirms an IME candidate (keyCode 229)', async () => {
@@ -89,5 +91,34 @@ describe('MessageComposer IME handling', () => {
     await nextTick()
 
     expect(sendMessageMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('MessageComposer preview game button', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    sendMessageMock.mockReset()
+    setGamePreviewOpenMock.mockReset()
+  })
+
+  it('renders a preview button with 预览 text', () => {
+    const wrapper = shallowMount(MessageComposer)
+    const previewBtn = wrapper
+      .findAll('button')
+      .find(b => b.attributes('title') === 'Preview game')
+    expect(previewBtn).toBeDefined()
+    expect(previewBtn!.text()).toContain('预览')
+  })
+
+  it('opens the game preview drawer when clicked', async () => {
+    const wrapper = shallowMount(MessageComposer)
+    const previewBtn = wrapper
+      .findAll('button')
+      .find(b => b.attributes('title') === 'Preview game')
+    await previewBtn!.trigger('click')
+    await nextTick()
+
+    expect(setGamePreviewOpenMock).toHaveBeenCalledTimes(1)
+    expect(setGamePreviewOpenMock).toHaveBeenCalledWith(true)
   })
 })
