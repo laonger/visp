@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchSessions, publishGame } from './client'
-import type { PublishResult } from './types'
+import { fetchSessions, fetchProjectFiles, publishGame } from './client'
+import type { PublishResult, ProjectFilesResult } from './types'
 
 const sampleResult: PublishResult = {
   gameId: 'g-1',
@@ -96,5 +96,63 @@ describe('request regression', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errResponse(500, 'boom')))
 
     await expect(fetchSessions()).rejects.toBeInstanceOf(Error)
+  })
+})
+
+describe('fetchProjectFiles', () => {
+  const sampleResult: ProjectFilesResult = {
+    current: 'src',
+    parent: '',
+    entries: [
+      { name: 'main.js', path: 'src/main.js', kind: 'text' },
+      { name: 'logo.png', path: 'src/logo.png', kind: 'image' },
+    ],
+  }
+
+  it('calls GET /sessions/s1/files without a path param when relPath is omitted', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse(sampleResult))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await fetchProjectFiles('s1')
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url] = fetchMock.mock.calls[0]
+    expect(url).toContain('/sessions/s1/files')
+    expect(url).not.toContain('path=')
+  })
+
+  it('calls GET /sessions/s1/files?path=src when relPath is provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse(sampleResult))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await fetchProjectFiles('s1', 'src')
+
+    const [url] = fetchMock.mock.calls[0]
+    expect(url).toContain('/sessions/s1/files?path=src')
+  })
+
+  it('encodeURIComponent-encodes the relPath query param', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse(sampleResult))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await fetchProjectFiles('s1', 'src/components')
+
+    const [url] = fetchMock.mock.calls[0]
+    expect(url).toContain('path=src%2Fcomponents')
+  })
+
+  it('resolves with the ProjectFilesResult payload', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okResponse(sampleResult)))
+
+    await expect(fetchProjectFiles('s1', 'src')).resolves.toEqual(sampleResult)
+  })
+
+  it('rejects with ApiError on 404', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errResponse(404, 'not found')))
+
+    await expect(fetchProjectFiles('s1', 'missing')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 404,
+    })
   })
 })

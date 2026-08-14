@@ -48,6 +48,20 @@ export interface PublishResult {
   createdAt: string
 }
 
+export type ProjectFileKind = 'dir' | 'text' | 'image' | 'other'
+
+export interface ProjectFileEntry {
+  name: string
+  path: string
+  kind: ProjectFileKind
+}
+
+export interface ProjectFilesResult {
+  current: string
+  parent: string
+  entries: ProjectFileEntry[]
+}
+
 // ── WebSocket client -> server messages ──
 
 export type WsClientMessage =

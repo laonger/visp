@@ -1,4 +1,4 @@
-import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto, PublishResult } from './types'
+import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto, PublishResult, ProjectFilesResult } from './types'
 import { getApiBase } from './config'
 
 export class ApiError extends Error {
@@ -107,4 +107,9 @@ export interface BrowseResult {
 export async function browseDirs(path?: string): Promise<BrowseResult> {
   const query = path ? `?path=${encodeURIComponent(path)}` : ''
   return request<BrowseResult>(`/browse${query}`)
+}
+
+export async function fetchProjectFiles(sessionId: string, relPath?: string): Promise<ProjectFilesResult> {
+  const query = relPath ? `?path=${encodeURIComponent(relPath)}` : ''
+  return request<ProjectFilesResult>(`/sessions/${sessionId}/files${query}`)
 }

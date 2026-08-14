@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { storeToRefs } from 'pinia'
 import AppLayout from '../components/layout/AppLayout.vue'
 import ChatTimeline from '../components/chat/ChatTimeline.vue'
 import SubagentDrawer from '../components/chat/SubagentDrawer.vue'
 import GamePreviewDrawer from '../components/chat/GamePreviewDrawer.vue'
+import FilePreviewDrawer from '../components/chat/FilePreviewDrawer.vue'
 import UsageBadge from '../components/chat/UsageBadge.vue'
 import MessageComposer from '../components/composer/MessageComposer.vue'
 import UserQueryModal from '../components/UserQueryModal.vue'
 import { useChat } from '../composables/useChat'
+import { useFileBrowserStore } from '../stores/fileBrowser'
 
 const route = useRoute()
 const { ensureSession, disconnectWs } = useChat()
+
+const fileBrowserStore = useFileBrowserStore()
+const { previewFile } = storeToRefs(fileBrowserStore)
 
 const sessionId = computed<string | undefined>(() =>
   typeof route.params.id === 'string' ? route.params.id : undefined,
@@ -64,6 +70,12 @@ onBeforeUnmount(() => {
 
       <!-- Drawers -->
       <GamePreviewDrawer />
+      <FilePreviewDrawer
+        :open="!!previewFile"
+        :file="previewFile"
+        :session-id="sessionId ?? null"
+        @close="fileBrowserStore.closePreview"
+      />
     </div>
 
     <UserQueryModal />
