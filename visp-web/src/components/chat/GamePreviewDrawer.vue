@@ -2,10 +2,14 @@
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import { getApiBase } from '../../api/config'
+import { fetchSession } from '../../api/client'
+import PublishGameModal from './PublishGameModal.vue'
 
 const store = useChatStore()
 
 const iframeKey = ref(0)
+const publishOpen = ref(false)
+const defaultGameName = ref('')
 let watchWs: WebSocket | null = null
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -30,6 +34,17 @@ function openInNewTab() {
   if (previewUrl.value) {
     window.open(previewUrl.value, '_blank')
   }
+}
+
+async function openPublish() {
+  if (!store.currentSessionId) return
+  try {
+    const session = await fetchSession(store.currentSessionId)
+    defaultGameName.value = session.project_path.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  } catch {
+    defaultGameName.value = ''
+  }
+  publishOpen.value = true
 }
 
 function close() {
@@ -98,6 +113,14 @@ onBeforeUnmount(() => {
       <div class="flex items-center gap-2">
         <button
           type="button"
+          class="publish-btn rounded px-2 py-1 text-sm text-blue-400 transition-colors hover:bg-gray-800 hover:text-blue-300"
+          title="Publish"
+          @click="openPublish"
+        >
+          🚀 发布
+        </button>
+        <button
+          type="button"
           class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100"
           title="Reload"
           @click="reload"
@@ -134,5 +157,13 @@ onBeforeUnmount(() => {
         title="Game Preview"
       />
     </div>
+
+    <!-- Publish modal -->
+    <PublishGameModal
+      v-if="publishOpen"
+      :session-id="store.currentSessionId ?? ''"
+      :default-name="defaultGameName"
+      @close="publishOpen = false"
+    />
   </div>
 </template>
