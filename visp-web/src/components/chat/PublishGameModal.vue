@@ -113,7 +113,7 @@ async function publish() {
         <button
           type="button"
           class="publish-btn rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
-          :disabled="submitting"
+          :disabled="submitting || !!result"
           @click="publish"
         >
           {{ submitting ? '发布中…' : '发布' }}

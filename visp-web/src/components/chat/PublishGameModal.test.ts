@@ -153,4 +153,14 @@ describe('PublishGameModal', () => {
     expect(wrapper.find('.publish-success').exists()).toBe(true)
     expect(wrapper.emitted('close')).toBeUndefined()
   })
+
+  it('成功后：发布按钮 disabled，防止重复上传', async () => {
+    publishGameMock.mockResolvedValue(sampleResult)
+    const wrapper = mountModal()
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+
+    const btn = wrapper.find('.publish-btn')
+    expect(btn.attributes('disabled')).toBeDefined()
+  })
 })
