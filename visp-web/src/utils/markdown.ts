@@ -10,6 +10,9 @@ import bash from 'highlight.js/lib/languages/bash'
 import json from 'highlight.js/lib/languages/json'
 import xml from 'highlight.js/lib/languages/xml'
 import css from 'highlight.js/lib/languages/css'
+import { useChatStore } from '../stores/chat'
+import { useFileBrowserStore } from '../stores/fileBrowser'
+import { resolveInProject } from './projectPath'
 
 import 'highlight.js/styles/github-dark.css'
 
@@ -108,12 +111,31 @@ export function renderMarkdown(text: string): string {
 export function handleCodeCopyClick(event: MouseEvent): void {
   const target = event.target as HTMLElement
 
-  // Intercept link clicks: open in a new window so the main Tauri webview
-  // never navigates away from the Vue app.
+  // Intercept link clicks. External protocols (http/https/mailto/tel) open in
+  // a new window so the main Tauri webview never navigates away; project
+  // relative links switch to the file browser and preview the target.
   const anchor = target.closest('a')
-  if (anchor && anchor.href) {
-    event.preventDefault()
-    window.open(anchor.href, '_blank', 'noopener,noreferrer')
+  if (anchor) {
+    // 用原始 href（anchor.href 会被浏览器解析成绝对 URL）
+    const href = anchor.getAttribute('href')
+    if (href && /^(https?:|mailto:|tel:)/i.test(href)) {
+      event.preventDefault()
+      window.open(href, '_blank', 'noopener,noreferrer')
+      return
+    }
+    if (href) {
+      const chatStore = useChatStore()
+      const resolved = chatStore.projectPath
+        ? resolveInProject(chatStore.projectPath, href)
+        : null
+      if (resolved) {
+        event.preventDefault()
+        const fileBrowser = useFileBrowserStore()
+        const name = resolved.relPath.split('/').pop() ?? resolved.relPath
+        fileBrowser.openPath(resolved.relPath, name)
+      }
+    }
+    // 未命中项目内 → 不 preventDefault（浏览器默认；因有 target=_blank 会新标签）
     return
   }
 

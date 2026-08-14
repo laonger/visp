@@ -2,11 +2,14 @@
 import { ref, watch } from 'vue'
 import { fetchProjectFiles } from '../../api/client'
 import type { ProjectFileEntry, ProjectFileKind } from '../../api/types'
+import { useFileBrowserStore } from '../../stores/fileBrowser'
 
 const props = defineProps<{ sessionId: string | null }>()
 const emit = defineEmits<{
   (e: 'preview', file: { path: string; name: string; kind: ProjectFileKind }): void
 }>()
+
+const fileBrowserStore = useFileBrowserStore()
 
 const currentPath = ref('')
 const parentPath = ref('')
@@ -45,6 +48,18 @@ watch(
     }
   },
   { immediate: true },
+)
+
+// 文件链接点击（openPath）设置的定位目标：加载对应目录并消费
+watch(
+  () => fileBrowserStore.pendingDir,
+  (dir) => {
+    if (!dir) return
+    if (props.sessionId) {
+      void loadDir(dir)
+    }
+    fileBrowserStore.clearPendingDir()
+  },
 )
 
 function onEntryClick(entry: ProjectFileEntry) {

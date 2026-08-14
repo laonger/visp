@@ -197,6 +197,7 @@ export const useChatStore = defineStore('chat', {
     usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 } as UsageAccumulator,
     error: null as string | null,
     currentSessionId: null as string | null,
+    projectPath: null as string | null,
     subagents: new Map<string, SubagentState>(),
     agentCallBindings: new Map<string, string>(),
     activeSubagentId: null as string | null,
@@ -887,6 +888,10 @@ export const useChatStore = defineStore('chat', {
       this.gamePreviewOpen = open
     },
 
+    setProjectPath(path: string | null) {
+      this.projectPath = path
+    },
+
     reset() {
       this.messages = []
       this.streamingText = ''
@@ -896,6 +901,7 @@ export const useChatStore = defineStore('chat', {
       this.pendingQuery = null
       this.usage = { inputTokens: 0, outputTokens: 0, toolCalls: 0 }
       this.error = null
+      this.projectPath = null
       this.subagents = new Map()
       this.agentCallBindings = new Map()
       this.activeSubagentId = null

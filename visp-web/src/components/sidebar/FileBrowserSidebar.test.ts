@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import FileBrowserSidebar from './FileBrowserSidebar.vue'
 import type { ProjectFileEntry, ProjectFilesResult } from '../../api/types'
+import { useFileBrowserStore } from '../../stores/fileBrowser'
 
 const { fetchProjectFilesMock } = vi.hoisted(() => ({
   fetchProjectFilesMock: vi.fn(),
@@ -27,6 +29,7 @@ function entry(name: string, path: string, kind: ProjectFileEntry['kind']): Proj
 describe('FileBrowserSidebar', () => {
   beforeEach(() => {
     fetchProjectFilesMock.mockReset()
+    setActivePinia(createPinia())
   })
 
   it('sessionId 为 null 时显示空态提示且不请求', () => {
@@ -208,5 +211,67 @@ describe('FileBrowserSidebar', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('HTTP 404')
+  })
+
+  it('fileBrowserStore.pendingDir 非空时定位加载对应目录', async () => {
+    fetchProjectFilesMock.mockResolvedValue(
+      makeResult({
+        current: 'src',
+        parent: '',
+        entries: [entry('main.js', 'src/main.js', 'text')],
+      }),
+    )
+    const wrapper = shallowMount(FileBrowserSidebar, {
+      props: { sessionId: 's1' },
+    })
+    await flushPromises()
+
+    useFileBrowserStore().pendingDir = 'src'
+    await flushPromises()
+
+    expect(fetchProjectFilesMock).toHaveBeenLastCalledWith('s1', 'src')
+    expect(wrapper.text()).toContain('main.js')
+  })
+
+  it('pendingDir 消费后清空，不重复加载', async () => {
+    fetchProjectFilesMock.mockResolvedValue(
+      makeResult({
+        current: 'src',
+        parent: '',
+        entries: [entry('main.js', 'src/main.js', 'text')],
+      }),
+    )
+    const wrapper = shallowMount(FileBrowserSidebar, {
+      props: { sessionId: 's1' },
+    })
+    await flushPromises()
+    expect(fetchProjectFilesMock).toHaveBeenCalledTimes(1)
+
+    useFileBrowserStore().pendingDir = 'src'
+    await flushPromises()
+
+    expect(fetchProjectFilesMock).toHaveBeenCalledTimes(2)
+    expect(useFileBrowserStore().pendingDir).toBeNull()
+    // 再次 flush 不应因 pendingDir 残留而重复加载
+    await flushPromises()
+    expect(fetchProjectFilesMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('pendingDir 为 null 时正常加载根目录', async () => {
+    fetchProjectFilesMock.mockResolvedValue(
+      makeResult({
+        current: '',
+        parent: '',
+        entries: [entry('main.js', 'main.js', 'text')],
+      }),
+    )
+    const wrapper = shallowMount(FileBrowserSidebar, {
+      props: { sessionId: 's1' },
+    })
+    await flushPromises()
+
+    expect(useFileBrowserStore().pendingDir).toBeNull()
+    expect(fetchProjectFilesMock).toHaveBeenLastCalledWith('s1', undefined)
+    expect(wrapper.text()).toContain('main.js')
   })
 })

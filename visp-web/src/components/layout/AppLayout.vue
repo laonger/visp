@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import SessionSidebar from '../sidebar/SessionSidebar.vue'
 import FileBrowserSidebar from '../sidebar/FileBrowserSidebar.vue'
 import { useChatStore } from '../../stores/chat'
@@ -7,7 +7,7 @@ import { useFileBrowserStore } from '../../stores/fileBrowser'
 
 const chatStore = useChatStore()
 const fileBrowserStore = useFileBrowserStore()
-const view = ref<'sessions' | 'files'>('sessions')
+const { view } = storeToRefs(fileBrowserStore)
 </script>
 
 <template>
@@ -18,14 +18,14 @@ const view = ref<'sessions' | 'files'>('sessions')
         <button
           class="tab-sessions flex-1 px-3 py-2 text-sm font-medium transition-colors"
           :class="view === 'sessions' ? 'bg-gray-700 text-gray-100' : 'text-gray-400 hover:bg-gray-700 hover:text-gray-200'"
-          @click="view = 'sessions'"
+          @click="fileBrowserStore.switchView('sessions')"
         >
           会话列表
         </button>
         <button
           class="tab-files flex-1 px-3 py-2 text-sm font-medium transition-colors"
           :class="view === 'files' ? 'bg-gray-700 text-gray-100' : 'text-gray-400 hover:bg-gray-700 hover:text-gray-200'"
-          @click="view = 'files'"
+          @click="fileBrowserStore.switchView('files')"
         >
           文件浏览
         </button>

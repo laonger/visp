@@ -6,13 +6,16 @@
 // break DOMPurify (elements get classified as disallowed / later siblings are
 // never sanitized). jsdom matches real-browser behavior, so DOMPurify works as
 // it does in the Tauri webview.
-import { describe, it, expect, vi, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import {
   renderMarkdown,
   handleCodeCopyClick,
   isMarkdownReady,
   markdownReady,
 } from './markdown'
+import { useChatStore } from '../stores/chat'
+import { useFileBrowserStore } from '../stores/fileBrowser'
 
 // Wait for the async md4x init() to finish before exercising the real render
 // path; case "not ready" is covered separately with a mocked module.
@@ -93,6 +96,10 @@ describe('init 未就绪兜底', () => {
 })
 
 describe('handleCodeCopyClick', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
   it('链接点击拦截并打开新窗口', () => {
     const open = vi.fn()
     vi.stubGlobal('open', open)
@@ -106,6 +113,97 @@ describe('handleCodeCopyClick', () => {
   })
 
   it('点击复制按钮写入剪贴板', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    const btn = document.createElement('button')
+    btn.className = 'code-copy-btn'
+    btn.textContent = 'Copy'
+    const pre = document.createElement('pre')
+    const code = document.createElement('code')
+    code.textContent = 'let x = 1'
+    pre.append(btn, code)
+    document.body.append(pre)
+
+    const ev = { target: btn } as unknown as MouseEvent
+    handleCodeCopyClick(ev)
+    await Promise.resolve()
+    expect(writeText).toHaveBeenCalledWith('let x = 1')
+    btn.remove()
+  })
+
+  it('项目内相对链接点击 → 不 window.open，openPath 被调用', () => {
+    const chat = useChatStore()
+    chat.projectPath = '/tmp/proj'
+    const fileBrowser = useFileBrowserStore()
+    const openPath = vi.spyOn(fileBrowser, 'openPath')
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+
+    const a = document.createElement('a')
+    a.setAttribute('href', 'src/main.js')
+    const ev = { target: a, preventDefault: vi.fn() } as unknown as MouseEvent
+    handleCodeCopyClick(ev)
+
+    expect(ev.preventDefault).toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(openPath).toHaveBeenCalledWith('src/main.js', 'main.js')
+    vi.unstubAllGlobals()
+  })
+
+  it('外部 URL（https）点击 → window.open（保持现状）', () => {
+    const chat = useChatStore()
+    chat.projectPath = '/tmp/proj'
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+
+    const a = document.createElement('a')
+    a.setAttribute('href', 'https://example.com/game')
+    const ev = { target: a, preventDefault: vi.fn() } as unknown as MouseEvent
+    handleCodeCopyClick(ev)
+
+    expect(ev.preventDefault).toHaveBeenCalled()
+    expect(open).toHaveBeenCalledWith('https://example.com/game', '_blank', 'noopener,noreferrer')
+    vi.unstubAllGlobals()
+  })
+
+  it('越界路径（../）点击 → 不拦截', () => {
+    const chat = useChatStore()
+    chat.projectPath = '/tmp/proj'
+    const fileBrowser = useFileBrowserStore()
+    const openPath = vi.spyOn(fileBrowser, 'openPath')
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+
+    const a = document.createElement('a')
+    a.setAttribute('href', '../outside.js')
+    const ev = { target: a, preventDefault: vi.fn() } as unknown as MouseEvent
+    handleCodeCopyClick(ev)
+
+    expect(ev.preventDefault).not.toHaveBeenCalled()
+    expect(openPath).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('projectPath 为 null 时不拦截', () => {
+    // projectPath 默认 null（未选中会话）
+    const fileBrowser = useFileBrowserStore()
+    const openPath = vi.spyOn(fileBrowser, 'openPath')
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+
+    const a = document.createElement('a')
+    a.setAttribute('href', 'src/main.js')
+    const ev = { target: a, preventDefault: vi.fn() } as unknown as MouseEvent
+    handleCodeCopyClick(ev)
+
+    expect(ev.preventDefault).not.toHaveBeenCalled()
+    expect(openPath).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('代码复制按钮点击 → 复制逻辑不受 pinia 环境影响', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.assign(navigator, { clipboard: { writeText } })
     const btn = document.createElement('button')

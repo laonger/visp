@@ -26,6 +26,31 @@ describe('chat store subagent state', () => {
     const store = useChatStore()
     expect(store.activeSubagentId).toBeNull()
   })
+
+  it('projectPath starts as null', () => {
+    const store = useChatStore()
+    expect(store.projectPath).toBeNull()
+  })
+
+  it('setProjectPath(path) sets projectPath', () => {
+    const store = useChatStore()
+    store.setProjectPath('/proj/alpha')
+    expect(store.projectPath).toBe('/proj/alpha')
+  })
+
+  it('setProjectPath(null) clears projectPath', () => {
+    const store = useChatStore()
+    store.setProjectPath('/proj/alpha')
+    store.setProjectPath(null)
+    expect(store.projectPath).toBeNull()
+  })
+
+  it('reset() clears projectPath', () => {
+    const store = useChatStore()
+    store.setProjectPath('/proj/alpha')
+    store.reset()
+    expect(store.projectPath).toBeNull()
+  })
 })
 
 const MAIN_SESSION = 'main-session-id'

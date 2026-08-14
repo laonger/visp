@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import type { Component } from 'vue'
+import { nextTick, type Component } from 'vue'
 import AppLayout from './AppLayout.vue'
 import SessionSidebar from '../sidebar/SessionSidebar.vue'
 import FileBrowserSidebar from '../sidebar/FileBrowserSidebar.vue'
 import { useChatStore } from '../../stores/chat'
+import { useFileBrowserStore } from '../../stores/fileBrowser'
 
 // v-show renders as style="display: none" on the (stubbed) component root.
 // isVisible() is unreliable for stubs, so assert the style attribute instead.
@@ -33,6 +34,30 @@ describe('AppLayout', () => {
 
     expect(isHidden(wrapper, SessionSidebar)).toBe(true)
     expect(isHidden(wrapper, FileBrowserSidebar)).toBe(false)
+    expect(useFileBrowserStore().view).toBe('files')
+  })
+
+  it('fileBrowserStore.switchView 驱动 tab 渲染', async () => {
+    const store = useFileBrowserStore()
+    const wrapper = shallowMount(AppLayout)
+
+    store.switchView('files')
+    await nextTick()
+
+    expect(isHidden(wrapper, SessionSidebar)).toBe(true)
+    expect(isHidden(wrapper, FileBrowserSidebar)).toBe(false)
+  })
+
+  it('fileBrowserStore.openPath 自动切到文件浏览 tab', async () => {
+    const store = useFileBrowserStore()
+    const wrapper = shallowMount(AppLayout)
+
+    store.openPath('src/main.js', 'main.js')
+    await nextTick()
+
+    expect(isHidden(wrapper, SessionSidebar)).toBe(true)
+    expect(isHidden(wrapper, FileBrowserSidebar)).toBe(false)
+    expect(store.view).toBe('files')
   })
 
   it('点击"会话"tab 切回会话列表', async () => {

@@ -24,6 +24,17 @@ export function useChat() {
     client.connect()
   }
 
+  /** Fetch the session's project_path into the store; null on failure. */
+  async function loadProjectPath(sessionId: string): Promise<void> {
+    try {
+      const { fetchSession } = await import('../api/client')
+      const session = await fetchSession(sessionId)
+      store.setProjectPath(session.project_path)
+    } catch {
+      store.setProjectPath(null)
+    }
+  }
+
   /** Connect if needed, then (re)join the given session. */
   async function ensureSession(sessionId: string): Promise<void> {
     if (!wsClient) connectWs()
@@ -43,15 +54,17 @@ export function useChat() {
     } catch (e) {
       console.error('Failed to load session history:', e)
     }
+    await loadProjectPath(sessionId)
   }
 
-  function switchSession(sessionId: string): void {
+  async function switchSession(sessionId: string): Promise<void> {
     store.reset()
     store.currentSessionId = sessionId
     pendingJoinSession = sessionId
     if (wsClient?.isConnected) {
       wsClient.send({ type: 'join_session', session_id: sessionId })
     }
+    await loadProjectPath(sessionId)
   }
 
   function sendMessage(text: string, sessionId: string): void {
