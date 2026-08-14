@@ -241,7 +241,7 @@ describe('FileBrowserSidebar', () => {
         entries: [entry('main.js', 'src/main.js', 'text')],
       }),
     )
-    const wrapper = shallowMount(FileBrowserSidebar, {
+    shallowMount(FileBrowserSidebar, {
       props: { sessionId: 's1' },
     })
     await flushPromises()

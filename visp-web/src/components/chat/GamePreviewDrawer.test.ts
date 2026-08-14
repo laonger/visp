@@ -143,7 +143,7 @@ describe('GamePreviewDrawer', () => {
     }
     vi.stubGlobal('WebSocket', FakeWS)
 
-    const wrapper = shallowMount(GamePreviewDrawer)
+    shallowMount(GamePreviewDrawer)
     store.gamePreviewOpen = true
     await nextTick()
     await nextTick()

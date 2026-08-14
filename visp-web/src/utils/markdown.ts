@@ -1,4 +1,4 @@
-import { init, renderToHtml } from 'md4x'
+import { init, renderToHtml } from 'md4x/standalone'
 import type { CodeBlock } from 'md4x'
 import createDOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/core'

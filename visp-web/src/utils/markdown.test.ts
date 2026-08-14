@@ -82,7 +82,7 @@ describe('init 未就绪兜底', () => {
   it('case9: init 未完成时不抛异常、返回安全转义文本', async () => {
     vi.resetModules()
     // md4x init 永不 resolve → ready 保持 false
-    vi.doMock('md4x', () => ({
+    vi.doMock('md4x/standalone', () => ({
       init: () => new Promise<void>(() => {}),
       renderToHtml: () => '<script>bad</script>',
     }))
