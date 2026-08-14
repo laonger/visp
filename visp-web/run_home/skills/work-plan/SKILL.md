@@ -1,6 +1,6 @@
 ---
 name: work-plan
-description: Use when the user has a completed design document and is ready to create an implementation work plan. Triggers include "写工作计划", "创建实施计划", "进入实施阶段", "开始执行", "怎么拆分任务". Converts design docs into TDD-based, wave-parallelized implementation steps with concrete test cases. Self-contained — no external rules needed.
+description: Use when the user has a completed design document and is ready to create an implementation work plan. Triggers include "写工作计划", "创建实施计划", "进入实施阶段", "开始执行", "怎么拆分任务". Converts design docs into TDD-based, wave-parallelized implementation steps with concrete test cases. Each wave task is assigned to one fixer agent; tasks within a wave are file-disjoint and self-contained so multiple fixers can code in parallel. Self-contained — no external rules needed.
 ---
 
 # Work Plan & Implementation Workflow
@@ -48,6 +48,7 @@ description: Use when the user has a completed design document and is ready to c
 
 1. 读取设计文档，理解所有模块职责和数据流
 2. 确认各模块的依赖关系：哪些必须串行，哪些可以并行
+3. 确认每个模块的**文件范围**（来自设计文档的文件隔离标注）——这是并行不冲突的前提
 
 ### 第 2 步：拆解为步骤
 
@@ -59,14 +60,20 @@ description: Use when the user has a completed design document and is ready to c
    - 独立模块可以并行
    - 有依赖的模块必须串行
 3. 每个子步骤列出具体的测试用例
+4. **每个子步骤/任务必须满足 fixer 并行条件**：
+   - **文件不重叠**：并行任务涉及的文件/目录集合两两不相交（校验设计文档的文件隔离标注）
+   - **任务自包含**：任务描述必须包含完整上下文（目标、涉及文件、接口契约、验收标准、测试命令），fixer 无需读取其他任务即可独立完成
+   - **粒度适中**：一个 fixer 任务 = 1~3 个文件、3~8 个 TDD 子步骤（过大无法并行，过小协调成本高）
 
 ### 第 3 步：规划并行 Wave
 
-按依赖关系将步骤组织为 Wave：
+按依赖关系将步骤组织为 Wave，**每个 Wave 内的并行任务数 = 可同时启动的 fixer agent 数量**：
 
-- 同一 Wave 内的步骤互不依赖，可以并行执行
+- 同一 Wave 内的任务互不依赖、**文件互不重叠**，可以并行执行（每个任务分配一个 fixer）
 - 不同 Wave 之间串行（后一个 Wave 依赖前一个 Wave 的输出）
-- 标注每个 Wave 的并行任务数量（用于并行执行规划）
+- **依赖基础类型/接口的先行 Wave**：先完成共享类型/接口定义（通常 1 个任务），后续 Wave 才能并行
+- 标注每个 Wave 的并行任务数量与**每个任务的 fixer 分配**（任务 A → fixer 1，任务 B → fixer 2 ...）
+- **写冲突检查**：并行启动前必须再次确认各 fixer 任务的文件集合不相交
 
 ### 第 4 步：编写测试用例
 
@@ -112,21 +119,21 @@ git commit message
 ### 1b：...
 ...
 
-## Wave 并行策略
+## Wave 并行策略（多 fixer 并行）
 
-### Wave 1：<名称>（N 个并行任务，串行/并行）
-任务 A: 1a → 1b → 1c
+### Wave 0：基础类型/接口（1 个任务，串行）
+任务 A: 0a → 0b（共享类型/接口先行，后续 Wave 依赖）
 
-### Wave 2：<名称>（N 个并行任务，并行）
-任务 A: 2a
-任务 B: 2b
+### Wave 1：<名称>（N 个并行任务，并行启动 N 个 fixer）
+任务 A: 1a → 1b → 1c        fixer 1（文件：path/A*）
+任务 B: 2a → 2b              fixer 2（文件：path/B*）
 ...
 
 ## 依赖关系总览
-（ASCII 依赖图）
+（ASCII 依赖图，标注串行/并行边界）
 
 ## 测试覆盖汇总
-| Wave | 并行数 | 模块/包 | 步骤 | 测试用例 |
+| Wave | 并行数 | 模块/包 | 步骤 | 测试用例 | fixer |
 
 ## 备注
 （注意事项、已知问题、环境依赖）
@@ -137,8 +144,10 @@ git commit message
 ## 拆分原则
 
 1. **一个子步骤 = 一个 commit**：便于回滚和 review
-2. **类型/接口先行**：基础类型定义在实现之前
+2. **类型/接口先行**：基础类型定义在实现之前（先行 Wave，解除后续并行依赖）
 3. **依赖决定顺序**：被依赖的模块先做
-4. **独立模块并行**：不同包或不同文件的独立模块可在同一个 Wave 中并行
-5. **测试即规范**：测试用例定义了实现的验收标准
-6. **最小可验证单元**：每个子步骤完成后的代码应该是可编译、可测试的
+4. **独立模块并行**：不同包或不同文件的独立模块可在同一个 Wave 中并行，**每个任务分配一个 fixer**
+5. **文件零重叠**：并行 fixer 任务的文件/目录集合必须两两不相交——冲突任务要么合并、要么改派到串行 Wave
+6. **任务自包含**：每个 fixer 任务描述必须完整（目标、文件、接口契约、验收标准、测试命令），无需读取其他任务
+7. **测试即规范**：测试用例定义了实现的验收标准
+8. **最小可验证单元**：每个子步骤完成后的代码应该是可编译、可测试的
