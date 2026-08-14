@@ -83,7 +83,11 @@ mod tests {
         let ctx = tool_ctx(tx);
 
         let result = tool.execute(json!({}), &ctx).await;
-        assert!(!result.is_error, "expected success, got: {}", result.content);
+        assert!(
+            !result.is_error,
+            "expected success, got: {}",
+            result.content
+        );
 
         let envelope = rx.try_recv().expect("expected OpenGamePreview envelope");
         assert!(matches!(envelope.message, AgentMessage::OpenGamePreview));
