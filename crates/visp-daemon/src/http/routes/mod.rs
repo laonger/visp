@@ -55,6 +55,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/preview/{*file_path}",
             axum::routing::get(preview::preview_file),
         )
+        .route(
+            "/api/sessions/{id}/files",
+            axum::routing::get(browse::files),
+        )
         .route("/api/browse", axum::routing::get(browse::browse))
         .route("/api/chat", axum::routing::get(ws_handler))
         .layer(cors)

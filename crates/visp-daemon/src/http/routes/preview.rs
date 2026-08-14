@@ -81,6 +81,8 @@ pub async fn preview_file(
 fn mime_type(path: &StdPath) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("md") | Some("markdown") => "text/markdown; charset=utf-8",
+        Some("txt") => "text/plain; charset=utf-8",
         Some("js") | Some("mjs") => "text/javascript",
         Some("css") => "text/css",
         Some("json") => "application/json",
@@ -220,4 +222,24 @@ async fn watch_loop(mut socket: WebSocket, state: AppState, session_id: String) 
     }
 
     let _ = socket.close().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mime_markdown_and_txt() {
+        assert!(mime_type(StdPath::new("x.md")).contains("text/markdown"));
+        assert!(mime_type(StdPath::new("x.markdown")).contains("text/markdown"));
+        assert!(mime_type(StdPath::new("x.txt")).contains("text/plain"));
+    }
+
+    #[test]
+    fn mime_regression() {
+        assert!(mime_type(StdPath::new("x.html")).contains("text/html"));
+        assert_eq!(mime_type(StdPath::new("x.js")), "text/javascript");
+        assert_eq!(mime_type(StdPath::new("x.json")), "application/json");
+        assert_eq!(mime_type(StdPath::new("x.png")), "image/png");
+    }
 }
