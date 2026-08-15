@@ -1,10 +1,23 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { useChatStore } from './chat'
-import { fetchChildSessions } from '../api/client'
+import { useChatStore, registerWsSender } from './chat'
 import type { SerializableAgentEvent, SerializableEvent } from '../api/types'
 
+const { fetchChildSessionsMock, uploadImageMock } = vi.hoisted(() => ({
+  fetchChildSessionsMock: vi.fn(),
+  uploadImageMock: vi.fn(),
+}))
+
 vi.mock('../api/client', () => ({
-  fetchChildSessions: vi.fn(),
+  fetchChildSessions: fetchChildSessionsMock,
+  uploadImage: uploadImageMock,
+}))
+
+const { captureFrameMock } = vi.hoisted(() => ({
+  captureFrameMock: vi.fn(),
+}))
+
+vi.mock('../utils/captureFrame', () => ({
+  captureFrame: captureFrameMock,
 }))
 
 describe('chat store subagent state', () => {
@@ -724,7 +737,7 @@ describe('chat store loadHistory (session restore)', () => {
   })
 
   it('splits <image: path> markers in child session tool_result messages', async () => {
-    vi.mocked(fetchChildSessions).mockResolvedValue([
+    fetchChildSessionsMock.mockResolvedValue([
       {
         session_id: 'child-1',
         agent_name: 'painter',
@@ -854,6 +867,83 @@ describe('chat store loadHistory (session restore)', () => {
     expect(store.messages).toHaveLength(1)
     expect(store.messages[0]!.type).toBe('assistant')
     expect(store.messages[0]!.content).toBe('text')
+  })
+
+  it('parses [USER_QUERY] markers in assistant history into answered user_query messages', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: '[USER_QUERY]计划是否通过？\n- 通过\n- 不通过[/USER_QUERY]',
+      },
+    ])
+    expect(store.messages).toHaveLength(1)
+    const msg = store.messages[0]!
+    expect(msg.type).toBe('user_query')
+    expect(msg.content).toBe('计划是否通过？')
+    expect(msg.options).toEqual(['通过', '不通过'])
+    expect(msg.answered).toBe(true)
+    expect(msg.queryId).toBeUndefined()
+  })
+
+  it('keeps text around the marker as a separate assistant message', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: '先给出总结\n[USER_QUERY]继续吗？\n- 继续\n- 停止[/USER_QUERY]\n然后收尾',
+      },
+    ])
+    expect(store.messages).toHaveLength(2)
+    expect(store.messages[0]).toMatchObject({ type: 'assistant', content: '先给出总结\n\n然后收尾' })
+    expect(store.messages[1]).toMatchObject({
+      type: 'user_query',
+      content: '继续吗？',
+      options: ['继续', '停止'],
+      answered: true,
+    })
+  })
+
+  it('keeps plain text messages as normal assistant messages (no marker)', () => {
+    const store = useChatStore()
+    store.loadHistory([{ role: 'assistant', kind: 'text', content: '普通回复，不含标记' }])
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]).toMatchObject({ type: 'assistant', content: '普通回复，不含标记' })
+  })
+
+  it('parses allow_other=true in the marker header', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: '[USER_QUERY allow_other=true]有什么补充？\n- 无\n- 有[/USER_QUERY]',
+      },
+    ])
+    const msg = store.messages.find((m) => m.type === 'user_query')!
+    expect(msg.allowOther).toBe(true)
+    expect(msg.content).toBe('有什么补充？')
+    expect(msg.options).toEqual(['无', '有'])
+    expect(msg.answered).toBe(true)
+  })
+
+  it('restored user_query markers do not set pendingQuery (read-only)', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      { role: 'assistant', kind: 'text', content: '[USER_QUERY]确认？\n- 是\n- 否[/USER_QUERY]' },
+    ])
+    expect(store.pendingQuery).toBeNull()
+  })
+
+  it('keeps raw text as assistant message when marker is malformed', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      { role: 'assistant', kind: 'text', content: '提到 [USER_QUERY 但没有闭合' },
+    ])
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]).toMatchObject({ type: 'assistant', content: '提到 [USER_QUERY 但没有闭合' })
   })
 })
 
@@ -1007,5 +1097,103 @@ describe('chat store thinking block separation', () => {
     expect(assistant.length).toBe(2)
     expect(assistant[0].content).toBe('sub response 1')
     expect(assistant[1].content).toBe('sub response 2')
+  })
+})
+
+describe('chat store capture_game_preview handler', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    fetchChildSessionsMock.mockReset()
+    uploadImageMock.mockReset()
+    captureFrameMock.mockReset()
+    registerWsSender(null)
+    // dataURLToFile 依赖全局 fetch 把 dataURL 转 Blob
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ blob: async () => new Blob(['x'], { type: 'image/png' }) }) as unknown as typeof fetch,
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  function makeCaptureEvent(requestId: string) {
+    return makeEvent(MAIN_SESSION, null, 'main', {
+      type: 'capture_game_preview',
+      request_id: requestId,
+    })
+  }
+
+  function makeFakeIframe() {
+    return { contentWindow: {} } as unknown as HTMLIFrameElement
+  }
+
+  it('capture_game_preview → 打开抽屉 → captureFrame → uploadImage → 回 capture_response', async () => {
+    const sender = vi.fn()
+    registerWsSender(sender)
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.previewIframeEl = makeFakeIframe()
+    captureFrameMock.mockResolvedValue({ dataUrl: 'data:image/png;base64,AAA' })
+    uploadImageMock.mockResolvedValue({ path: '/proj/.visp/images/screenshot_req-1.png' })
+
+    store.handleEvent(makeCaptureEvent('req-1'))
+    await vi.waitFor(() => expect(sender).toHaveBeenCalled())
+
+    expect(store.gamePreviewOpen).toBe(true)
+    expect(captureFrameMock).toHaveBeenCalledTimes(1)
+    expect(uploadImageMock).toHaveBeenCalledTimes(1)
+    const file = uploadImageMock.mock.calls[0]![1] as File
+    expect(file.name).toBe('screenshot_req-1.png')
+    expect(sender).toHaveBeenCalledWith({
+      type: 'capture_response',
+      request_id: 'req-1',
+      path: '/proj/.visp/images/screenshot_req-1.png',
+    })
+  })
+
+  it('iframe 未就绪：轮询等待后截图（延迟设置 previewIframeEl）', async () => {
+    vi.useFakeTimers()
+    const sender = vi.fn()
+    registerWsSender(sender)
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    captureFrameMock.mockResolvedValue({ dataUrl: 'data:image/png;base64,AAA' })
+    uploadImageMock.mockResolvedValue({ path: '/proj/.visp/images/screenshot_req-2.png' })
+
+    store.handleEvent(makeCaptureEvent('req-2'))
+
+    // 前 300ms iframe 还没出现：轮询中，不截图
+    await vi.advanceTimersByTimeAsync(300)
+    expect(captureFrameMock).not.toHaveBeenCalled()
+
+    // iframe 出现 → 下一个轮询 tick 开始截图
+    store.previewIframeEl = makeFakeIframe()
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(captureFrameMock).toHaveBeenCalledTimes(1)
+    expect(sender).toHaveBeenCalledWith({
+      type: 'capture_response',
+      request_id: 'req-2',
+      path: '/proj/.visp/images/screenshot_req-2.png',
+    })
+  })
+
+  it('截图失败：发空 path（不上传、不成功路径）', async () => {
+    const sender = vi.fn()
+    registerWsSender(sender)
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.previewIframeEl = makeFakeIframe()
+    captureFrameMock.mockResolvedValue({ error: 'timeout' })
+
+    store.handleEvent(makeCaptureEvent('req-3'))
+    await vi.waitFor(() => expect(sender).toHaveBeenCalled())
+
+    expect(captureFrameMock).toHaveBeenCalledTimes(1)
+    expect(uploadImageMock).not.toHaveBeenCalled()
+    expect(sender).toHaveBeenCalledWith({ type: 'capture_response', request_id: 'req-3', path: '' })
   })
 })

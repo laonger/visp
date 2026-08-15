@@ -71,6 +71,7 @@ export type WsClientMessage =
   | { type: 'user_response'; query_id: string; selected_index: number; text?: string | null }
   | { type: 'cancel'; session_id: string }
   | { type: 'join_session'; session_id: string }
+  | { type: 'capture_response'; request_id: string; path: string }
 
 // ── WebSocket server -> client messages (SerializableAgentEvent) ──
 
@@ -96,6 +97,7 @@ export type SerializableEvent =
   | { type: 'image_error'; reason: string }
   | { type: 'done' }
   | { type: 'game_preview_open' }
+  | { type: 'capture_game_preview'; request_id: string }
 
 // ── Subagent UI state (frontend-side, derived from wire events) ──
 

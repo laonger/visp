@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
-import type { SerializableAgentEvent, MessageDto, SubagentState, ChildSessionDto, SubagentStatus } from '../api/types'
-import { fetchChildSessions } from '../api/client'
+import type { SerializableAgentEvent, MessageDto, SubagentState, ChildSessionDto, SubagentStatus, WsClientMessage } from '../api/types'
+import { fetchChildSessions, uploadImage } from '../api/client'
+import { captureFrame } from '../utils/captureFrame'
 
 export interface Message {
   id: number
@@ -49,6 +50,21 @@ export interface UsageAccumulator {
 }
 
 let nextMessageId = 1
+
+/// 注册 WS client 消息发送器（由 useChat 在建立连接时注入）。
+/// store 不直接持有 WebSocket，避免重复连接。
+let wsSender: ((msg: WsClientMessage) => void) | null = null
+
+export function registerWsSender(sender: ((msg: WsClientMessage) => void) | null) {
+  wsSender = sender
+}
+
+/// dataURL → File（与 PublishGameModal 同款原生实现，不依赖额外依赖）
+async function dataURLToFile(dataUrl: string, filename: string): Promise<File> {
+  const res = await fetch(dataUrl)
+  const blob = await res.blob()
+  return new File([blob], filename, { type: blob.type || 'image/png' })
+}
 
 function stringifyContent(content: unknown): string {
   if (typeof content === 'string') return content
@@ -193,6 +209,35 @@ function mapMessageType(role: string, kind: string): Message['type'] | null {
   return null
 }
 
+/// 解析 assistant 文本中的 [USER_QUERY]...[/USER_QUERY] 标记。
+/// 实时流由后端发 user_query 事件，历史恢复没有事件流，
+/// 需要在此把标记解析成只读 user_query 消息。
+/// 返回 null 表示文本不含完整标记（保持原样）。
+function parseUserQueryMarker(text: string): { message: string; options: string[]; allowOther: boolean } | null {
+  const closePos = text.lastIndexOf('[/USER_QUERY]')
+  if (closePos === -1) return null
+  const beforeClose = text.slice(0, closePos)
+  const openPos = beforeClose.lastIndexOf('[USER_QUERY')
+  if (openPos === -1) return null
+  const headerEnd = beforeClose.indexOf(']', openPos)
+  if (headerEnd === -1) return null
+  const header = beforeClose.slice(openPos, headerEnd + 1)
+  const allowOther = header.includes('allow_other=true')
+  const body = beforeClose.slice(headerEnd + 1).trim()
+  if (!body) return null
+  let message = ''
+  let options: string[] = []
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('- ')) options.push(trimmed.slice(2))
+    else if (message === '') message = trimmed
+  }
+  return { message, options, allowOther }
+}
+
+/// 从文本中剔除完整 [USER_QUERY...]...[/USER_QUERY] 标记（含 header 变体）。
+const USER_QUERY_MARKER_RE = /\[USER_QUERY[^\]]*\][\s\S]*?\[\/USER_QUERY\]/g
+
 export const useChatStore = defineStore('chat', {
   state: () => ({
     messages: [] as Message[],
@@ -209,6 +254,8 @@ export const useChatStore = defineStore('chat', {
     agentCallBindings: new Map<string, string>(),
     activeSubagentId: null as string | null,
     gamePreviewOpen: false,
+    // 预览抽屉 iframe 引用（由 GamePreviewDrawer 渲染后写入）
+    previewIframeEl: null as HTMLIFrameElement | null,
   }),
 
   actions: {
@@ -289,6 +336,42 @@ export const useChatStore = defineStore('chat', {
               sm.toolResult = m.content
             }
             this.messages.push(sm)
+          }
+        } else if (type === 'assistant' && content.includes('[USER_QUERY')) {
+          // 历史恢复：解析 [USER_QUERY] 标记为只读 user_query 消息
+          // （实时流由后端发 user_query 事件，历史不走事件流）。
+          const parsed = parseUserQueryMarker(content)
+          if (parsed) {
+            // 标记之外的文本保留为独立 assistant 消息
+            const stripped = content.replace(USER_QUERY_MARKER_RE, '').trim()
+            if (stripped) {
+              this.messages.push({
+                id: nextMessageId++,
+                type: 'assistant',
+                content: stripped,
+                timestamp: Date.now(),
+              })
+            }
+            this.messages.push({
+              id: nextMessageId++,
+              type: 'user_query',
+              content: parsed.message,
+              options: parsed.options,
+              allowOther: parsed.allowOther,
+              answered: true,
+              timestamp: Date.now(),
+            })
+          } else {
+            // 标记不完整：保持原 assistant 文本
+            this.messages.push({
+              id: nextMessageId++,
+              type,
+              content,
+              callId,
+              toolName,
+              toolError: m.tool_result_is_error ?? undefined,
+              timestamp: Date.now(),
+            })
           }
         } else {
           this.messages.push({
@@ -747,6 +830,10 @@ export const useChatStore = defineStore('chat', {
           // Opened only when the agent explicitly calls open_game_preview
           this.setGamePreviewOpen(true)
           break
+        case 'capture_game_preview':
+          // 异步截图流程（等 iframe → captureFrame → 上传 → 回 WS），不阻塞事件循环
+          void this.handleCaptureGamePreview(ev.request_id)
+          break
         case 'spawn_request':
           // Ignored in Phase 1
           break
@@ -934,6 +1021,68 @@ export const useChatStore = defineStore('chat', {
       this.gamePreviewOpen = open
     },
 
+    /// GamePreviewDrawer 渲染/卸载 iframe 时同步引用（供截图 handler 使用）。
+    setPreviewIframe(el: HTMLIFrameElement | null) {
+      this.previewIframeEl = el
+    },
+
+    /// capture_game_preview 流程：确保抽屉打开 → 等 iframe 就绪 → captureFrame
+    /// → 上传会话 images → 回 WS capture_response。任何失败发空 path（Rust 侧判空回传错误）。
+    async handleCaptureGamePreview(requestId: string) {
+      if (!this.gamePreviewOpen) this.setGamePreviewOpen(true)
+      if (!this.currentSessionId) {
+        this.sendCaptureResponse(requestId, '')
+        return
+      }
+      const iframe = await this.waitForPreviewIframe(5000)
+      if (!iframe) {
+        this.sendCaptureResponse(requestId, '')
+        return
+      }
+      const shot = await captureFrame(iframe)
+      if (!('dataUrl' in shot)) {
+        this.sendCaptureResponse(requestId, '')
+        return
+      }
+      let file: File
+      try {
+        file = await dataURLToFile(shot.dataUrl, `screenshot_${requestId}.png`)
+      } catch {
+        this.sendCaptureResponse(requestId, '')
+        return
+      }
+      try {
+        const { path } = await uploadImage(this.currentSessionId, file)
+        this.sendCaptureResponse(requestId, path)
+      } catch {
+        this.sendCaptureResponse(requestId, '')
+      }
+    },
+
+    /// 轮询等预览 iframe 出现（预览刚打开时 iframe 尚未渲染/加载），最多等 timeoutMs。
+    waitForPreviewIframe(timeoutMs: number): Promise<HTMLIFrameElement | null> {
+      return new Promise((resolve) => {
+        const start = Date.now()
+        const tick = () => {
+          const el = this.previewIframeEl
+          if (el?.contentWindow) {
+            resolve(el)
+            return
+          }
+          if (Date.now() - start >= timeoutMs) {
+            resolve(null)
+            return
+          }
+          setTimeout(tick, 100)
+        }
+        tick()
+      })
+    },
+
+    sendCaptureResponse(requestId: string, path: string) {
+      wsSender?.({ type: 'capture_response', request_id: requestId, path })
+    },
+
     setProjectPath(path: string | null) {
       this.projectPath = path
     },
@@ -952,6 +1101,7 @@ export const useChatStore = defineStore('chat', {
       this.agentCallBindings = new Map()
       this.activeSubagentId = null
       this.gamePreviewOpen = false
+      this.previewIframeEl = null
     },
 
     setGenerating(value: boolean) {

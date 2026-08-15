@@ -105,6 +105,14 @@ function disconnectWatcher() {
   }
 }
 
+// 抽屉打开/iframe 重建（reload/加载）时把 iframe 引用同步到 store，
+// 供 capture_game_preview 截图 handler 使用。关闭/卸载时清空。
+function syncIframeRef() {
+  store.setPreviewIframe(iframeRef.value ?? null)
+}
+
+watch(iframeRef, syncIframeRef)
+
 // Connect watcher when drawer opens, disconnect when it closes
 watch(
   () => store.gamePreviewOpen,
@@ -120,6 +128,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  store.setPreviewIframe(null)
   disconnectWatcher()
 })
 </script>

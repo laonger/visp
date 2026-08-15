@@ -1,4 +1,4 @@
-import { useChatStore } from '../stores/chat'
+import { useChatStore, registerWsSender } from '../stores/chat'
 import { WebSocketClient } from '../api/websocket'
 
 // Module-level singleton: every caller of useChat() shares the same WS
@@ -13,6 +13,8 @@ export function useChat() {
     wsClient?.disconnect()
     const client = new WebSocketClient()
     wsClient = client
+    // 让 chat store 的 capture handler 能经同一连接回 WS 消息
+    registerWsSender((msg) => wsClient?.send(msg))
     client.onMessage((event) => store.handleEvent(event))
     // The WebSocket opens asynchronously; join the session once connected
     // (and again after any auto-reconnect while still pinned to a session).
@@ -107,6 +109,7 @@ export function useChat() {
   function disconnectWs(): void {
     wsClient?.disconnect()
     wsClient = null
+    registerWsSender(null)
     pendingJoinSession = null
   }
 
