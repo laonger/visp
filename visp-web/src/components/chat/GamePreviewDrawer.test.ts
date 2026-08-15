@@ -5,12 +5,19 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore } from '../../stores/chat'
 import PublishGameModal from './PublishGameModal.vue'
 
-const { fetchSessionMock } = vi.hoisted(() => ({
+const { fetchSessionMock, fetchProjectFilesMock, captureFrameMock } = vi.hoisted(() => ({
   fetchSessionMock: vi.fn(),
+  fetchProjectFilesMock: vi.fn(),
+  captureFrameMock: vi.fn(),
 }))
 
 vi.mock('../../api/client', () => ({
   fetchSession: fetchSessionMock,
+  fetchProjectFiles: fetchProjectFilesMock,
+}))
+
+vi.mock('../../utils/captureFrame', () => ({
+  captureFrame: captureFrameMock,
 }))
 
 import GamePreviewDrawer from './GamePreviewDrawer.vue'
@@ -28,6 +35,8 @@ function makeSession(projectPath: string) {
   }
 }
 
+const emptyFiles = { current: '', parent: '', entries: [] }
+
 function openDrawer() {
   const store = useChatStore()
   store.currentSessionId = 's1'
@@ -39,6 +48,11 @@ describe('GamePreviewDrawer', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     fetchSessionMock.mockReset()
+    fetchProjectFilesMock.mockReset()
+    captureFrameMock.mockReset()
+    // 默认：design/TODO 均无内容 → inferGameName 落到 basename
+    fetchProjectFilesMock.mockResolvedValue(emptyFiles)
+    captureFrameMock.mockResolvedValue({ error: 'timeout' })
   })
 
   afterEach(() => {
@@ -68,7 +82,48 @@ describe('GamePreviewDrawer', () => {
     expect(modal.props('sessionId')).toBe('s1')
   })
 
-  it('defaultGameName = project_path 的 basename', async () => {
+  it('defaultGameName = AI 推断名（有 design 文件用文件名 topic）', async () => {
+    fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
+    fetchProjectFilesMock.mockResolvedValue({
+      current: 'docs/design',
+      parent: '',
+      entries: [
+        {
+          name: '2026-08-15-pong-design.md',
+          path: 'docs/design/2026-08-15-pong-design.md',
+          kind: 'text',
+        },
+      ],
+    })
+    openDrawer()
+    const wrapper = shallowMount(GamePreviewDrawer)
+
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findComponent(PublishGameModal).props('defaultName')).toBe('pong')
+  })
+
+  it('defaultGameName = AI 推断名（无 design → TODO.md 标题）', async () => {
+    fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
+    fetchProjectFilesMock
+      .mockResolvedValueOnce(emptyFiles)
+      .mockResolvedValueOnce({
+        current: 'TODO.md',
+        parent: '',
+        entries: [],
+        content: '# Pong 游戏\n\n',
+      })
+    openDrawer()
+    const wrapper = shallowMount(GamePreviewDrawer)
+
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findComponent(PublishGameModal).props('defaultName')).toBe('Pong 游戏')
+  })
+
+  it('defaultGameName 回退 project_path basename（无 design/TODO/user 消息）', async () => {
     fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
     openDrawer()
     const wrapper = shallowMount(GamePreviewDrawer)
@@ -90,6 +145,35 @@ describe('GamePreviewDrawer', () => {
     const modal = wrapper.findComponent(PublishGameModal)
     expect(modal.exists()).toBe(true)
     expect(modal.props('defaultName')).toBe('')
+  })
+
+  it('openPublish 触发 iframe 截图，成功后将 dataUrl 传给弹窗', async () => {
+    fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
+    captureFrameMock.mockResolvedValue({ dataUrl: 'data:image/png;base64,AAA' })
+    openDrawer()
+    const wrapper = shallowMount(GamePreviewDrawer)
+
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(captureFrameMock).toHaveBeenCalledTimes(1)
+    const modal = wrapper.findComponent(PublishGameModal)
+    expect(modal.props('coverDataUrl')).toBe('data:image/png;base64,AAA')
+  })
+
+  it('截图失败（error/timeout）：coverDataUrl 为空，不阻塞弹窗打开', async () => {
+    fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
+    captureFrameMock.mockResolvedValue({ error: 'timeout' })
+    openDrawer()
+    const wrapper = shallowMount(GamePreviewDrawer)
+
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(wrapper.findComponent(PublishGameModal).exists()).toBe(true)
+    expect(wrapper.findComponent(PublishGameModal).props('coverDataUrl')).toBe('')
   })
 
   it('弹窗 close 事件：关闭后弹窗卸载', async () => {

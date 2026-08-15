@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { publishGame } from '../../api/client'
 import type { PublishResult } from '../../api/types'
 
 const props = defineProps<{
   sessionId: string
   defaultName: string
+  coverDataUrl?: string
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +19,30 @@ const coverPreview = ref('')
 const submitting = ref(false)
 const errorMsg = ref('')
 const result = ref<PublishResult | null>(null)
+
+// dataURL → File（原生实现，不依赖额外依赖）
+async function dataURLToFile(dataUrl: string, filename: string): Promise<File> {
+  const res = await fetch(dataUrl)
+  const blob = await res.blob()
+  return new File([blob], filename, { type: blob.type || 'image/png' })
+}
+
+// 截图 cover 优先：收到 dataUrl 即转 Blob File 并显示预览；
+// 转换失败（fetch 不支持等）静默回退，保持手动选择/无封面
+watch(
+  () => props.coverDataUrl,
+  async (dataUrl) => {
+    if (!dataUrl) return
+    try {
+      const file = await dataURLToFile(dataUrl, 'cover.png')
+      coverFile.value = file
+      coverPreview.value = URL.createObjectURL(file)
+    } catch {
+      // 截图转 File 失败 → 回退手动选封面
+    }
+  },
+  { immediate: true },
+)
 
 function onCoverChange(event: Event) {
   const input = event.target as HTMLInputElement

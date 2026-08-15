@@ -46,7 +46,19 @@ describe('PublishGameModal', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
+
+  // happy-dom 的 fetch 不支持 data: URL，截图转 File 依赖 fetch，
+  // 必须 mock 返回一个 png Blob。
+  function stubDataUrlFetch() {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: () => Promise.resolve(new Blob(['png-bytes'], { type: 'image/png' })),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
 
   it('渲染默认 game_name（值等于 defaultName prop）', () => {
     const wrapper = mountModal('my-project')
@@ -80,6 +92,73 @@ describe('PublishGameModal', () => {
 
   it('不选封面提交：publishGame 收到 undefined cover', async () => {
     const wrapper = mountModal()
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+
+    expect(publishGameMock).toHaveBeenCalledWith('s1', 'my-game', undefined)
+  })
+
+  it('传入 coverDataUrl：转 Blob File 作为 cover 提交并显示预览', async () => {
+    stubDataUrlFetch()
+    const wrapper = shallowMount(PublishGameModal, {
+      props: {
+        sessionId: 's1',
+        defaultName: 'my-game',
+        coverDataUrl: 'data:image/png;base64,AAAA',
+      },
+    })
+    await flushPromises()
+
+    const preview = wrapper.find('.cover-preview')
+    expect(preview.exists()).toBe(true)
+    expect(preview.attributes('src')).toBe('blob:mock')
+
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+
+    const call = publishGameMock.mock.calls[0] as [string, string, File]
+    expect(call[0]).toBe('s1')
+    expect(call[2]).toBeInstanceOf(File)
+    expect(call[2].name).toBe('cover.png')
+    expect(call[2].type).toContain('png')
+  })
+
+  it('截图后手动选择封面：手动文件覆盖截图 cover', async () => {
+    stubDataUrlFetch()
+    const wrapper = shallowMount(PublishGameModal, {
+      props: {
+        sessionId: 's1',
+        defaultName: 'my-game',
+        coverDataUrl: 'data:image/png;base64,AAAA',
+      },
+    })
+    await flushPromises()
+
+    await selectCover(wrapper, makeFile('manual.png'))
+
+    await wrapper.find('.publish-btn').trigger('click')
+    await flushPromises()
+
+    // happy-dom 下 input.files 读取不保证与传入 File 同引用，按内容断言
+    // （截图 cover 文件名为 cover.png，手动文件名为 manual.png → 证明手动覆盖生效）
+    const call = publishGameMock.mock.calls[0] as [string, string, File]
+    expect(call[2].name).toBe('manual.png')
+    expect(call[2].type).toContain('png')
+  })
+
+  it('coverDataUrl 转换失败（fetch 抛错）：回退无封面，publishGame 收到 undefined', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
+    const wrapper = shallowMount(PublishGameModal, {
+      props: {
+        sessionId: 's1',
+        defaultName: 'my-game',
+        coverDataUrl: 'data:image/png;base64,AAAA',
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.cover-preview').exists()).toBe(false)
+
     await wrapper.find('.publish-btn').trigger('click')
     await flushPromises()
 

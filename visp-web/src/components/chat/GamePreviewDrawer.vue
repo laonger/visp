@@ -3,6 +3,8 @@ import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import { getApiBase } from '../../api/config'
 import { fetchSession } from '../../api/client'
+import { inferGameName } from '../../utils/gameName'
+import { captureFrame } from '../../utils/captureFrame'
 import PublishGameModal from './PublishGameModal.vue'
 
 const store = useChatStore()
@@ -11,6 +13,7 @@ const iframeKey = ref(0)
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const publishOpen = ref(false)
 const defaultGameName = ref('')
+const coverDataUrl = ref('')
 let watchWs: WebSocket | null = null
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -46,9 +49,22 @@ async function openPublish() {
   if (!store.currentSessionId) return
   try {
     const session = await fetchSession(store.currentSessionId)
-    defaultGameName.value = session.project_path.split(/[\\/]/).filter(Boolean).pop() ?? ''
+    const lastUser =
+      store.messages.filter((m) => m.type === 'user').at(-1)?.content || session.last_user_message
+    defaultGameName.value = await inferGameName(
+      store.currentSessionId,
+      session.project_path,
+      lastUser,
+    )
   } catch {
     defaultGameName.value = ''
+  }
+  // 触发 iframe 截图（异步，不阻塞弹窗打开；失败回退手动选封面）
+  const iframe = iframeRef.value
+  if (iframe) {
+    void captureFrame(iframe).then((r) => {
+      if ('dataUrl' in r) coverDataUrl.value = r.dataUrl
+    })
   }
   publishOpen.value = true
 }
@@ -173,6 +189,7 @@ onBeforeUnmount(() => {
       v-if="publishOpen"
       :session-id="store.currentSessionId ?? ''"
       :default-name="defaultGameName"
+      :cover-data-url="coverDataUrl"
       @close="publishOpen = false"
     />
   </div>
