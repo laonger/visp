@@ -68,6 +68,18 @@ pub async fn preview_file(
     // Determine content type
     let content_type = mime_type(&canon_requested);
 
+    // For HTML, inject the capture bridge so the game page can answer
+    // cross-origin screenshot requests. Skip on non-UTF-8 to avoid
+    // corrupting binary-ish content.
+    let content = if content_type.starts_with("text/html") {
+        match std::str::from_utf8(&content) {
+            Ok(text) => inject_capture_bridge(text).into_bytes(),
+            Err(_) => content,
+        }
+    } else {
+        content
+    };
+
     // Build response
     Ok((
         StatusCode::OK,
@@ -75,6 +87,66 @@ pub async fn preview_file(
         content,
     )
         .into_response())
+}
+
+/// Native JS injected into served HTML to enable cross-origin screenshots.
+///
+/// The parent page (Tauri) and the preview iframe are cross-origin, so the
+/// game page listens for a `postMessage` request of type `visp-capture` and
+/// replies with the data URL of the largest canvas (or a fallback snapshot).
+const CAPTURE_BRIDGE_SCRIPT: &str = "<script>
+(function() {
+  // visp 截图桥：父页面（可能跨域）通过 postMessage 请求截图。
+  window.addEventListener('message', function(e) {
+    if (!e.data || e.data.type !== 'visp-capture') return;
+    var result = { type: 'visp-capture-result' };
+    try {
+      var canvases = Array.prototype.slice.call(document.querySelectorAll('canvas'));
+      if (canvases.length > 0) {
+        canvases.sort(function(a, b) { return b.width * b.height - a.width * a.height; });
+        result.dataUrl = canvases[0].toDataURL('image/png');
+      } else {
+        // 无 canvas：把 body 画到离屏 canvas
+        var w = Math.max(document.documentElement.clientWidth, document.body ? document.body.scrollWidth : 0);
+        var h = Math.max(document.documentElement.clientHeight, document.body ? document.body.scrollHeight : 0);
+        var c = document.createElement('canvas');
+        c.width = Math.min(w, 1280); c.height = Math.min(h, 720);
+        var ctx = c.getContext('2d');
+        ctx.fillStyle = '#1a1a2e'; ctx.fillRect(0, 0, c.width, c.height);
+        // 基础文本快照（简化）
+        ctx.fillStyle = '#eee'; ctx.font = '16px sans-serif';
+        var text = (document.title || 'game').slice(0, 40);
+        ctx.fillText(text, 16, 32);
+        result.dataUrl = c.toDataURL('image/png');
+      }
+    } catch (err) {
+      result.error = String(err && err.message || err);
+    }
+    if (e.source && e.source.postMessage) e.source.postMessage(result, '*');
+  });
+})();
+</script>";
+
+/// Inject the capture bridge script into an HTML document.
+///
+/// The script is inserted before `</head>` when present, otherwise before
+/// `</body>`, and appended to the end as a last resort.
+fn inject_capture_bridge(html: &str) -> String {
+    let script_len = CAPTURE_BRIDGE_SCRIPT.len();
+    let insert_before = |idx: usize| {
+        let mut out = String::with_capacity(html.len() + script_len);
+        out.push_str(&html[..idx]);
+        out.push_str(CAPTURE_BRIDGE_SCRIPT);
+        out.push_str(&html[idx..]);
+        out
+    };
+    if let Some(idx) = html.find("</head>") {
+        insert_before(idx)
+    } else if let Some(idx) = html.find("</body>") {
+        insert_before(idx)
+    } else {
+        format!("{html}{CAPTURE_BRIDGE_SCRIPT}")
+    }
 }
 
 /// Simple MIME type mapping based on file extension.
@@ -241,5 +313,39 @@ mod tests {
         assert_eq!(mime_type(StdPath::new("x.js")), "text/javascript");
         assert_eq!(mime_type(StdPath::new("x.json")), "application/json");
         assert_eq!(mime_type(StdPath::new("x.png")), "image/png");
+    }
+
+    #[test]
+    fn capture_bridge_injects_script_marker() {
+        let out = inject_capture_bridge("<html><head></head><body>hi</body></html>");
+        assert!(out.contains("visp-capture"));
+    }
+
+    #[test]
+    fn capture_bridge_has_key_apis() {
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("postMessage"));
+        assert!(out.contains("toDataURL"));
+    }
+
+    #[test]
+    fn capture_bridge_selects_largest_canvas() {
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("querySelectorAll('canvas')"));
+        assert!(out.contains("b.width * b.height"));
+    }
+
+    #[test]
+    fn capture_bridge_handles_errors() {
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("catch"));
+        assert!(out.contains("error"));
+    }
+
+    #[test]
+    fn capture_bridge_preserves_body_content() {
+        let html = "<html><body><p>original</p></body></html>";
+        let out = inject_capture_bridge(html);
+        assert!(out.contains("<p>original</p>"));
     }
 }
