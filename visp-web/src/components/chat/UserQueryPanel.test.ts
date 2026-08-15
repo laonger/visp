@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '../../composables/useChat'
-import type { Message } from '../../stores/chat'
+import { useChatStore, type Message } from '../../stores/chat'
 import UserQueryPanel from './UserQueryPanel.vue'
 
 vi.mock('../../composables/useChat', () => ({
@@ -103,5 +103,72 @@ describe('UserQueryPanel', () => {
 
     const texts = wrapper.findAll('.query-option-btn').map((b) => b.text())
     expect(texts).toEqual(['Allow once', 'Deny', 'Always allow'])
+  })
+
+  // ── pendingQuery 模式（固定面板：无 msg，读 store.pendingQuery）──
+
+  it('pendingQuery 模式（无 msg）：未答态显示问题 + 选项按钮', () => {
+    const store = useChatStore()
+    store.pendingQuery = {
+      queryId: 'q2',
+      message: 'Proceed?',
+      options: ['Go', 'Stop'],
+      allowOther: false,
+    }
+
+    const wrapper = mount(UserQueryPanel)
+
+    expect(wrapper.text()).toContain('Proceed?')
+    const buttons = wrapper.findAll('.query-option-btn')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0]!.text()).toBe('Go')
+    expect(buttons[1]!.text()).toBe('Stop')
+  })
+
+  it('pendingQuery 模式点击选项 → respondToQuery(queryId, index)', async () => {
+    const store = useChatStore()
+    store.pendingQuery = {
+      queryId: 'q2',
+      message: 'Proceed?',
+      options: ['Go', 'Stop'],
+      allowOther: false,
+    }
+
+    const wrapper = mount(UserQueryPanel)
+    await wrapper.findAll('.query-option-btn')[1]!.trigger('click')
+
+    expect(respondToQuery).toHaveBeenCalledWith('q2', 1)
+  })
+
+  it('pendingQuery 模式 allowOther → textarea + Submit，提交调 respondToQuery(-1, text)', async () => {
+    const store = useChatStore()
+    store.pendingQuery = {
+      queryId: 'q3',
+      message: 'Any notes?',
+      options: [],
+      allowOther: true,
+    }
+
+    const wrapper = mount(UserQueryPanel)
+
+    const textarea = wrapper.find('textarea')
+    expect(textarea.exists()).toBe(true)
+    await textarea.setValue('my answer')
+
+    const submitBtn = wrapper.findAll('button').find((b) => b.text() === 'Submit')
+    expect(submitBtn).toBeDefined()
+    await submitBtn!.trigger('click')
+
+    expect(respondToQuery).toHaveBeenCalledWith('q3', -1, 'my answer')
+  })
+
+  it('pendingQuery 为 null 且无 msg → 不渲染任何内容', () => {
+    const store = useChatStore()
+    expect(store.pendingQuery).toBeNull()
+
+    const wrapper = mount(UserQueryPanel)
+
+    expect(wrapper.find('.query-option-btn').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
   })
 })

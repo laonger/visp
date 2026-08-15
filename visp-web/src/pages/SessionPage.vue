@@ -8,13 +8,16 @@ import SubagentDrawer from '../components/chat/SubagentDrawer.vue'
 import GamePreviewDrawer from '../components/chat/GamePreviewDrawer.vue'
 import FilePreviewDrawer from '../components/chat/FilePreviewDrawer.vue'
 import UsageBadge from '../components/chat/UsageBadge.vue'
+import UserQueryPanel from '../components/chat/UserQueryPanel.vue'
 import MessageComposer from '../components/composer/MessageComposer.vue'
 import { useChat } from '../composables/useChat'
+import { useChatStore } from '../stores/chat'
 import { useFileBrowserStore } from '../stores/fileBrowser'
 
 const route = useRoute()
 const { ensureSession, disconnectWs } = useChat()
 
+const chatStore = useChatStore()
 const fileBrowserStore = useFileBrowserStore()
 const { previewFile } = storeToRefs(fileBrowserStore)
 
@@ -49,6 +52,8 @@ onBeforeUnmount(() => {
             <ChatTimeline class="min-h-0 flex-1" />
 
             <div class="shrink-0 border-t border-gray-700 bg-gray-800">
+              <!-- 固定面板：输入栏上方，读 pendingQuery（不传 msg） -->
+              <UserQueryPanel v-if="chatStore.pendingQuery" />
               <div class="flex items-center justify-end px-4 pt-2">
                 <UsageBadge />
               </div>

@@ -5,6 +5,8 @@ import { reactive } from 'vue'
 import SessionPage from './SessionPage.vue'
 import SubagentDrawer from '../components/chat/SubagentDrawer.vue'
 import ChatTimeline from '../components/chat/ChatTimeline.vue'
+import UserQueryPanel from '../components/chat/UserQueryPanel.vue'
+import MessageComposer from '../components/composer/MessageComposer.vue'
 import { useChatStore } from '../stores/chat'
 import type { SubagentState } from '../api/types'
 
@@ -101,5 +103,59 @@ describe('SessionPage', () => {
     })
 
     expect(wrapper.findComponent(ChatTimeline).exists()).toBe(true)
+  })
+
+  it('pendingQuery 非 null → 输入栏上方渲染固定 UserQueryPanel', () => {
+    const store = useChatStore()
+    store.pendingQuery = {
+      queryId: 'q1',
+      message: 'Continue?',
+      options: ['Yes', 'No'],
+      allowOther: false,
+    }
+
+    const wrapper = shallowMount(SessionPage, {
+      global: {
+        stubs: {
+          AppLayout: false,
+          SessionSidebar: true,
+          SubagentDrawer: false,
+          ThinkingBlock: true,
+          ToolCallBlock: true,
+          AssistantMessage: true,
+          StreamingText: true,
+        },
+      },
+    })
+
+    const panel = wrapper.findComponent(UserQueryPanel)
+    expect(panel.exists()).toBe(true)
+    // 固定面板位于输入栏（MessageComposer）上方
+    const composer = wrapper.findComponent(MessageComposer)
+    expect(composer.exists()).toBe(true)
+    const pos = panel.element.compareDocumentPosition(composer.element)
+    // Node.DOCUMENT_POSITION_FOLLOWING = 4：panel 在 composer 之前
+    expect(pos & 4).toBeTruthy()
+  })
+
+  it('pendingQuery 为 null → 不渲染固定 UserQueryPanel', () => {
+    const store = useChatStore()
+    expect(store.pendingQuery).toBeNull()
+
+    const wrapper = shallowMount(SessionPage, {
+      global: {
+        stubs: {
+          AppLayout: false,
+          SessionSidebar: true,
+          SubagentDrawer: false,
+          ThinkingBlock: true,
+          ToolCallBlock: true,
+          AssistantMessage: true,
+          StreamingText: true,
+        },
+      },
+    })
+
+    expect(wrapper.findComponent(UserQueryPanel).exists()).toBe(false)
   })
 })
