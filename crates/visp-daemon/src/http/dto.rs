@@ -27,6 +27,9 @@ pub struct MessageDto {
     pub tool_calls: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_result_is_error: Option<bool>,
+    /// 用户附带的图片数据（JSON 数组字符串，空则省略）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images_json: Option<String>,
 }
 
 /// HTTP 响应 DTO：子会话（含消息，用于恢复 agent block 历史）

@@ -787,6 +787,74 @@ describe('chat store loadHistory (session restore)', () => {
     expect(store.messages[0]!.imagePath).toBe('/project/.visp/images/test.png')
     expect(store.messages[0]!.imageMimeType).toBe('image/png')
   })
+
+  it('restores image messages from images_json', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: 'Here are the images',
+        images_json: JSON.stringify([
+          { path: '/project/.visp/images/a.png', base64: 'AAAA', mime_type: 'image/png' },
+          { path: '/project/.visp/images/b.jpg', base64: 'BBBB', mime_type: 'image/jpeg' },
+        ]),
+      },
+    ])
+    // 顺序：主消息 → 其图片（紧跟其后）
+    expect(store.messages).toHaveLength(3)
+    expect(store.messages[0]!.type).toBe('assistant')
+    expect(store.messages[0]!.content).toBe('Here are the images')
+    expect(store.messages[1]!.type).toBe('image')
+    expect(store.messages[1]!.imagePath).toBe('/project/.visp/images/a.png')
+    expect(store.messages[1]!.imageMimeType).toBe('image/png')
+    expect(store.messages[2]!.type).toBe('image')
+    expect(store.messages[2]!.imagePath).toBe('/project/.visp/images/b.jpg')
+    expect(store.messages[2]!.imageMimeType).toBe('image/jpeg')
+  })
+
+  it('marks restored image messages from user messages with fromUser', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'user',
+        kind: 'user',
+        content: 'Here is my screenshot',
+        images_json: JSON.stringify([
+          { path: '/project/.visp/images/screenshot.png', base64: 'AAAA', mime_type: 'image/png' },
+        ]),
+      },
+    ])
+    const img = store.messages.find((m) => m.type === 'image')
+    expect(img).toBeDefined()
+    expect(img!.imagePath).toBe('/project/.visp/images/screenshot.png')
+    expect(img!.fromUser).toBe(true)
+  })
+
+  it('does not create image messages without images_json', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      { role: 'user', kind: 'user', content: 'plain text' },
+      { role: 'assistant', kind: 'text', content: 'plain reply' },
+    ])
+    expect(store.messages.filter((m) => m.type === 'image')).toHaveLength(0)
+    expect(store.messages).toHaveLength(2)
+  })
+
+  it('ignores malformed images_json without throwing', () => {
+    const store = useChatStore()
+    store.loadHistory([
+      {
+        role: 'assistant',
+        kind: 'text',
+        content: 'text',
+        images_json: 'not valid json',
+      },
+    ])
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0]!.type).toBe('assistant')
+    expect(store.messages[0]!.content).toBe('text')
+  })
 })
 
 describe('chat store user query inline (user_query)', () => {

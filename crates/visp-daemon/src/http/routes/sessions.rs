@@ -286,6 +286,11 @@ fn message_to_dto(msg: &visp_core::message::Message) -> MessageDto {
             .as_ref()
             .map(|calls| serde_json::to_string(calls).unwrap_or_default()),
         tool_result_is_error: msg.tool_result_is_error,
+        images_json: if msg.images.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&msg.images).ok()
+        },
     }
 }
 
@@ -380,5 +385,39 @@ mod tests {
             visp_core::provider::LlmConfig::default().max_tokens
         );
         assert!(cfg.model_key.is_none());
+    }
+
+    #[test]
+    fn test_message_to_dto_with_images() {
+        use visp_core::message::ImageData;
+
+        let mut msg = visp_core::message::Message::user("看图");
+        msg.images = vec![ImageData {
+            path: "/tmp/a.png".into(),
+            base64: "aGVsbG8=".into(),
+            mime_type: "image/png".into(),
+        }];
+
+        let dto = message_to_dto(&msg);
+
+        let json = dto.images_json.expect("images_json 应为 Some");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let arr = parsed.as_array().expect("应为 JSON 数组");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["path"], "/tmp/a.png");
+        assert_eq!(arr[0]["base64"], "aGVsbG8=");
+        assert_eq!(arr[0]["mime_type"], "image/png");
+    }
+
+    #[test]
+    fn test_message_to_dto_without_images_skips_field() {
+        let msg = visp_core::message::Message::user("没有图");
+
+        let dto = message_to_dto(&msg);
+
+        assert!(dto.images_json.is_none());
+        // serde skip_serializing_if：序列化后 JSON 不含 images_json 字段
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(!json.contains("images_json"));
     }
 }

@@ -290,18 +290,35 @@ export const useChatStore = defineStore('chat', {
             }
             this.messages.push(sm)
           }
-          continue
+        } else {
+          this.messages.push({
+            id: nextMessageId++,
+            type,
+            content,
+            callId,
+            toolName,
+            toolError: m.tool_result_is_error ?? undefined,
+            timestamp: Date.now(),
+          })
         }
 
-        this.messages.push({
-          id: nextMessageId++,
-          type,
-          content,
-          callId,
-          toolName,
-          toolError: m.tool_result_is_error ?? undefined,
-          timestamp: Date.now(),
-        })
+        // 解析 images_json 生成图片消息（紧跟所属消息之后）
+        if (m.images_json) {
+          try {
+            const images = JSON.parse(m.images_json) as Array<{ path: string; mime_type?: string }>
+            for (const img of images) {
+              this.messages.push({
+                id: nextMessageId++,
+                type: 'image',
+                content: '',
+                imagePath: img.path,
+                imageMimeType: img.mime_type,
+                fromUser: type === 'user',
+                timestamp: Date.now(),
+              })
+            }
+          } catch { /* 非法 JSON 忽略 */ }
+        }
       }
 
       // Second pass: pair tool_result with its tool_call to set result/isError

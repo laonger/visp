@@ -21,6 +21,7 @@ export interface MessageDto {
   tool_call_id?: string
   tool_calls?: string
   tool_result_is_error?: boolean
+  images_json?: string
 }
 
 export interface ChildSessionDto {
