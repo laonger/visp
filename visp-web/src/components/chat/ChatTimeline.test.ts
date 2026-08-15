@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, shallowMount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore, type Message } from '../../stores/chat'
 import ChatTimeline from './ChatTimeline.vue'
@@ -11,6 +11,10 @@ import UserQueryPanel from './UserQueryPanel.vue'
 // ChatTimeline uses @tanstack/vue-virtual for windowed rendering; in the test
 // env the scroll container has no measurable size, so the virtualizer would
 // render zero rows. Stub it to render every message as a row.
+const { mockScrollToIndex } = vi.hoisted(() => ({
+  mockScrollToIndex: vi.fn(),
+}))
+
 vi.mock('@tanstack/vue-virtual', () => {
   return {
     useVirtualizer: (optionsRef: { value: { count: number } }) => {
@@ -23,6 +27,7 @@ vi.mock('@tanstack/vue-virtual', () => {
           })),
         getTotalSize: () => optionsRef.value.count * 90,
         measureElement: () => {},
+        scrollToIndex: mockScrollToIndex,
       }
       Object.defineProperty(virtualizer, 'value', {
         get: () => virtualizer,
@@ -72,6 +77,16 @@ describe('ChatTimeline', () => {
   beforeEach(() => {
     nextMessageId = 1
     setActivePinia(createPinia())
+    mockScrollToIndex.mockClear()
+    // scrollToBottom 的重试依赖 rAF；同步执行避免测试结束时的 pending timer
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it('tool_call 未绑定时渲染 ToolCallBlock', () => {
@@ -122,5 +137,21 @@ describe('ChatTimeline', () => {
     const panel = wrapper.findComponent(UserQueryPanel)
     expect(panel.exists()).toBe(true)
     expect(panel.props('msg')).toMatchObject({ type: 'user_query', queryId: 'q1' })
+  })
+
+  it('挂载时已有消息则用 scrollToIndex 滚动到底', () => {
+    mountTimeline([makeToolCall('call-1')])
+
+    expect(mockScrollToIndex).toHaveBeenCalledWith(0, { align: 'end' })
+  })
+
+  it('消息批量填充（恢复会话）后用 scrollToIndex 滚动到底', async () => {
+    const { store } = mountTimeline([])
+    store.messages.push(
+      ...Array.from({ length: 63 }, (_, i) => makeToolCall(`c${i}`)),
+    )
+    await flushPromises()
+
+    expect(mockScrollToIndex).toHaveBeenCalledWith(62, { align: 'end' })
   })
 })

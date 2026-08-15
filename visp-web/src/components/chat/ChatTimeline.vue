@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, type Component, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onMounted, watch, type Component, type ComponentPublicInstance } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { useChatStore, type Message } from '../../stores/chat'
 import { useAutoScroll } from '../../composables/useAutoScroll'
@@ -30,7 +30,7 @@ const thinkingContentLen = computed(() =>
     .reduce((sum, m) => sum + m.content.length, 0),
 )
 
-const { scrollContainer, scrollToBottom, onScroll } = useAutoScroll([
+const { scrollContainer, scrollToBottom, onScroll, stickToBottom } = useAutoScroll([
   () => messages.value.length,
   () => store.streamingText,
   () => store.generating,
@@ -105,7 +105,27 @@ function rowStyle(row: { start: number }): Record<string, string> {
   }
 }
 
-onMounted(scrollToBottom)
+onMounted(scrollTimelineToEnd)
+
+// 虚拟列表行测量是异步的：直接设置 scrollTop 会在测量完成前停在半途。
+// vue-virtual 的 scrollToIndex 会持续协调（reconcile）到目标位置直到测量
+// 稳定，比手动滚动可靠；scrollToBottom 兜底虚拟列表之外的浮动内容
+// （StreamingText）以及快速滚动的场景。
+function scrollTimelineToEnd(): void {
+  const last = messages.value.length - 1
+  if (last >= 0) {
+    virtualizer.value.scrollToIndex(last, { align: 'end' })
+  }
+  scrollToBottom()
+}
+
+// 恢复历史会话时消息被批量填充（loadHistory 清空+填充），等待渲染后
+// 滚动到底；用户手动上滚时保持 stickToBottom 语义，不强制拉回。
+watch(() => messages.value.length, async () => {
+  await nextTick()
+  if (!stickToBottom.value) return
+  scrollTimelineToEnd()
+})
 </script>
 
 <template>
