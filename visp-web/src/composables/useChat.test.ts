@@ -16,6 +16,7 @@ const { mockWs } = vi.hoisted(() => {
       disconnect: vi.fn(),
       onMessage: vi.fn(),
       onOpen: vi.fn(),
+      onReconnect: vi.fn(),
       connect: vi.fn(),
       send,
     },
@@ -28,6 +29,7 @@ vi.mock('../api/websocket', () => ({
     disconnect = mockWs.disconnect
     onMessage = mockWs.onMessage
     onOpen = mockWs.onOpen
+    onReconnect = mockWs.onReconnect
     connect = mockWs.connect
     send = mockWs.send
   },

@@ -67,7 +67,9 @@ impl EventHub {
     /// 订阅事件流。返回连接 ID 和专属 receiver。
     pub async fn subscribe(&self) -> (ConnId, mpsc::Receiver<SerializableAgentEvent>) {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel::<SerializableAgentEvent>(128);
+        // 容量取较大值：慢客户端（如前端正在渲染大段输出）不至于因短暂积压
+        // 被立即淘汰断开。仍会满时见广播处的淘汰逻辑。
+        let (tx, rx) = mpsc::channel::<SerializableAgentEvent>(1024);
         self.subscribers.lock().await.insert(conn_id, tx);
         (conn_id, rx)
     }
@@ -112,6 +114,12 @@ impl EventHub {
                     let mut dead = Vec::new();
                     for (&conn_id, tx) in subs.iter() {
                         if tx.try_send(serializable.clone()).is_err() {
+                            // 慢客户端：channel 已满。丢弃它（后续 ws handler 的
+                            // recv 返回 None 会关闭连接），前端会重连并拉取历史。
+                            tracing::warn!(
+                                conn_id,
+                                "EventHub: slow client dropped (channel full)"
+                            );
                             dead.push(conn_id);
                         }
                     }

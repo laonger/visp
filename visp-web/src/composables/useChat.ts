@@ -23,6 +23,21 @@ export function useChat() {
         client.send({ type: 'join_session', session_id: pendingJoinSession })
       }
     })
+    // 断线重连成功：重新 join 会话并拉取历史，恢复 UI（服务端 EventHub
+    // 可能因慢消费断开连接，期间事件会丢失，必须刷新历史兜底）。
+    client.onReconnect(async () => {
+      const sessionId = pendingJoinSession ?? store.currentSessionId
+      if (!sessionId) return
+      client.send({ type: 'join_session', session_id: sessionId })
+      try {
+        const { fetchSessionMessages } = await import('../api/client')
+        const msgs = await fetchSessionMessages(sessionId)
+        store.loadHistory(msgs)
+        await store.loadChildSessions(sessionId)
+      } catch (e) {
+        console.error('Failed to reload history after WS reconnect:', e)
+      }
+    })
     client.connect()
   }
 

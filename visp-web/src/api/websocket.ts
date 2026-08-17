@@ -5,17 +5,20 @@ type MessageHandler = (event: SerializableAgentEvent) => void
 type OpenHandler = () => void
 type CloseHandler = () => void
 type ErrorHandler = (error: Event) => void
+type ReconnectHandler = () => void
 
 export class WebSocketClient {
   private ws: WebSocket | null = null
   private url: string
   private reconnectAttempts = 0
-  private maxReconnectAttempts = 3
   private shouldReconnect = true
+  private hasConnectedOnce = false
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private messageHandlers = new Set<MessageHandler>()
   private openHandlers = new Set<OpenHandler>()
   private closeHandlers = new Set<CloseHandler>()
   private errorHandlers = new Set<ErrorHandler>()
+  private reconnectHandlers = new Set<ReconnectHandler>()
 
   constructor(url?: string) {
     this.url = url ?? getWsBase()
@@ -23,14 +26,24 @@ export class WebSocketClient {
 
   connect(): void {
     this.shouldReconnect = true
+    this.reconnectAttempts = 0
     this.doConnect()
   }
 
   private doConnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.ws = new WebSocket(this.url)
 
     this.ws.onopen = () => {
       this.reconnectAttempts = 0
+      // 非首次连接成功 = 断线重连成功，通知调用方恢复状态
+      if (this.hasConnectedOnce) {
+        this.reconnectHandlers.forEach(h => h())
+      }
+      this.hasConnectedOnce = true
       this.openHandlers.forEach(h => h())
     }
 
@@ -45,10 +58,12 @@ export class WebSocketClient {
 
     this.ws.onclose = () => {
       this.closeHandlers.forEach(h => h())
-      if (this.shouldReconnect && this.reconnectAttempts < this.maxReconnectAttempts) {
+      // 无限重连（指数退避，上限 30s）：服务端 EventHub 可能因慢消费
+      // 静默断开慢客户端，前端必须持续重连并恢复，否则 UI 永久卡住。
+      if (this.shouldReconnect) {
         this.reconnectAttempts++
-        const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 8000)
-        setTimeout(() => this.doConnect(), delay)
+        const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 30000)
+        this.reconnectTimer = setTimeout(() => this.doConnect(), delay)
       }
     }
 
@@ -65,6 +80,10 @@ export class WebSocketClient {
 
   disconnect(): void {
     this.shouldReconnect = false
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.ws?.close()
     this.ws = null
   }
@@ -77,6 +96,12 @@ export class WebSocketClient {
   onOpen(handler: OpenHandler): () => void {
     this.openHandlers.add(handler)
     return () => this.openHandlers.delete(handler)
+  }
+
+  /** 断线重连成功时触发（用于重新 join 会话 + 拉取历史恢复 UI） */
+  onReconnect(handler: ReconnectHandler): () => void {
+    this.reconnectHandlers.add(handler)
+    return () => this.reconnectHandlers.delete(handler)
   }
 
   onClose(handler: CloseHandler): () => void {
