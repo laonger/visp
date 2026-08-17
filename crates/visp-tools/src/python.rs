@@ -6,12 +6,26 @@ use monty_pool::{
 use monty_types::MontyObject;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
 use visp_core::tool::{Tool, ToolContext, ToolResult};
 
 use crate::truncate::{DEFAULT_MAX_OUTPUT_BYTES, truncate_output};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+/// monty worker 并发上限：限制子进程数量，防止 FD 耗尽
+/// （monty-pool 默认 max=CPU 核数，worker 常驻不回收会吃光文件描述符）
+const MAX_WORKERS: usize = 4;
+/// 池空闲超过此时长即关闭并回收 worker（释放 FD）
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// 空闲检查周期
+const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// 懒加载池的共享状态：支持空闲回收后重建
+struct PoolState {
+    pool: Option<Arc<Pool>>,
+    last_used: Option<Instant>,
+}
 
 /// 在安全沙箱中执行 Python 代码的工具（monty 解释器 worker 池）
 ///
@@ -20,16 +34,21 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// 文件系统/网络/宿主函数调用全部阻断。
 pub struct RunPythonTool {
     monty_bin: PathBuf,
-    pool: tokio::sync::OnceCell<Arc<Pool>>,
+    state: Arc<AsyncMutex<PoolState>>,
     default_timeout_secs: u64,
     max_output_bytes: usize,
 }
 
 impl RunPythonTool {
     pub fn new(monty_bin: PathBuf) -> Self {
+        let state = Arc::new(AsyncMutex::new(PoolState {
+            pool: None,
+            last_used: None,
+        }));
+        spawn_idle_reaper(state.clone());
         Self {
             monty_bin,
-            pool: tokio::sync::OnceCell::new(),
+            state,
             default_timeout_secs: DEFAULT_TIMEOUT_SECS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
         }
@@ -55,27 +74,36 @@ impl RunPythonTool {
             }
         }
 
+        let state = Arc::new(AsyncMutex::new(PoolState {
+            pool: None,
+            last_used: None,
+        }));
+        spawn_idle_reaper(state.clone());
         Self {
             monty_bin,
-            pool: tokio::sync::OnceCell::new(),
+            state,
             default_timeout_secs: timeout,
             max_output_bytes: max_output,
         }
     }
 
-    /// 懒加载 worker 池；request_timeout 作为池级硬超时（首次创建时固化）
+    /// 懒加载 worker 池；request_timeout 作为池级硬超时（首次创建时固化）。
+    /// 池空闲超时后会被回收，下次执行时重建。
     async fn pool(&self, timeout_secs: u64) -> Result<Arc<Pool>, String> {
-        self.pool
-            .get_or_try_init(|| async {
-                let mut cfg = PoolConfig::subprocess(&self.monty_bin);
-                cfg.request_timeout = Some(Duration::from_secs(timeout_secs));
-                Pool::new(cfg)
-                    .await
-                    .map(Arc::new)
-                    .map_err(|e| format!("Failed to start monty pool: {}", e))
-            })
+        let mut st = self.state.lock().await;
+        st.last_used = Some(Instant::now());
+        if let Some(p) = &st.pool {
+            return Ok(p.clone());
+        }
+        let mut cfg = PoolConfig::subprocess(&self.monty_bin);
+        cfg.request_timeout = Some(Duration::from_secs(timeout_secs));
+        cfg.max_processes = MAX_WORKERS;
+        let pool = Pool::new(cfg)
             .await
-            .cloned()
+            .map(Arc::new)
+            .map_err(|e| format!("Failed to start monty pool: {}", e))?;
+        st.pool = Some(pool.clone());
+        Ok(pool)
     }
 
     /// 驱动一次 feed：循环处理挂起事件直到 Complete
@@ -137,6 +165,36 @@ impl RunPythonTool {
             _ => format!("monty execution failed: {}", e),
         }
     }
+}
+
+/// 后台回收空闲池：池长时间未使用且有空闲 worker 时 close 并置 None，
+/// 下次 execute 重建。防止 monty worker 子进程常驻耗尽文件描述符。
+fn spawn_idle_reaper(state: Arc<AsyncMutex<PoolState>>) {
+    // 无 tokio runtime（如纯单元测试）时跳过；池也不会真正创建。
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        loop {
+            tokio::time::sleep(IDLE_CHECK_INTERVAL).await;
+            let should_close = {
+                let st = state.lock().await;
+                match (&st.pool, st.last_used) {
+                    // 仅当池有空闲 worker 且长时间未使用才关闭；
+                    // 有活跃 checkout 时 idle_workers() 为 0，不关闭。
+                    (Some(p), Some(last)) => last.elapsed() > IDLE_TIMEOUT && p.idle_workers() > 0,
+                    _ => false,
+                }
+            };
+            if should_close {
+                let pool = state.lock().await.pool.take();
+                if let Some(p) = pool {
+                    tracing::info!("run_python: closing idle monty pool to release resources");
+                    p.close().await;
+                }
+            }
+        }
+    });
 }
 
 #[async_trait]
