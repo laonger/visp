@@ -55,13 +55,21 @@ export function useChat() {
   /** Connect if needed, then (re)join the given session. */
   async function ensureSession(sessionId: string): Promise<void> {
     if (!wsClient) connectWs()
+    // 切走前缓存当前会话状态（含实时消息），切回时恢复——后台推理不中断，
+    // 切走期间的事件会继续路由到缓存。
+    store.saveCurrentToBackground()
     store.reset()
     store.currentSessionId = sessionId
     pendingJoinSession = sessionId
     if (wsClient?.isConnected) {
       wsClient.send({ type: 'join_session', session_id: sessionId })
     }
-    // Fetch and load history
+    // 有后台缓存 → 直接恢复（含切走期间的实时进度）
+    if (store.restoreFromBackground(sessionId)) {
+      await loadProjectPath(sessionId)
+      return
+    }
+    // 首次打开：Fetch and load history
     try {
       const { fetchSessionMessages } = await import('../api/client')
       const msgs = await fetchSessionMessages(sessionId)

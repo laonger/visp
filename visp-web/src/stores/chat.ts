@@ -238,6 +238,354 @@ function parseUserQueryMarker(text: string): { message: string; options: string[
 /// 从文本中剔除完整 [USER_QUERY...]...[/USER_QUERY] 标记（含 header 变体）。
 const USER_QUERY_MARKER_RE = /\[USER_QUERY[^\]]*\][\s\S]*?\[\/USER_QUERY\]/g
 
+/// 后台会话的运行时状态：会话被切走时缓存，切回时恢复；切走期间的事件
+/// 继续路由到这里，因此切回时能看到后台推理的实时进度（不中断）。
+export interface SessionRuntime {
+  messages: Message[]
+  streamingText: string
+  streamingAgentName: string
+  generating: boolean
+  toolCalls: Map<string, ToolCallState>
+  pendingQuery: UserQuery | null
+  usage: UsageAccumulator
+  error: string | null
+  subagents: Map<string, SubagentState>
+  agentCallBindings: Map<string, string>
+}
+
+/// 把一个主会话事件应用到指定 runtime（当前会话或后台缓存）。
+/// isActive=false（后台会话）时跳过 UI 交互事件（预览抽屉/截图）。
+function applyMainEvent(
+  runtime: SessionRuntime,
+  event: SerializableAgentEvent,
+  isActive: boolean,
+  ui?: { setGamePreviewOpen(v: boolean): void; handleCaptureGamePreview(requestId: string): void },
+) {
+  const ev = event.event
+  switch (ev.type) {
+    case 'text_delta':
+      runtime.streamingText += ev.delta
+      runtime.streamingAgentName = event.agent_name
+      break
+    case 'thinking_block': {
+      const content = extractThinkingText(ev.content)
+      const last = runtime.messages[runtime.messages.length - 1]
+      // Same block streaming snapshot (no response in between): overwrite
+      if (last && last.type === 'thinking' && !runtime.streamingText) {
+        last.content = content
+      } else {
+        // A response has streamed since the last thinking: flush it first
+        if (runtime.streamingText) {
+          runtime.messages.push({
+            id: nextMessageId++,
+            type: 'assistant',
+            content: runtime.streamingText,
+            agentName: runtime.streamingAgentName || undefined,
+            timestamp: Date.now(),
+          })
+          runtime.streamingText = ''
+          runtime.streamingAgentName = ''
+        }
+        runtime.messages.push({
+          id: nextMessageId++,
+          type: 'thinking',
+          content,
+          timestamp: Date.now(),
+        })
+      }
+      break
+    }
+    case 'tool_call':
+      runtime.toolCalls.set(ev.call_id, {
+        callId: ev.call_id,
+        toolName: ev.tool_name,
+        arguments: ev.arguments,
+      })
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'tool_call',
+        content: ev.arguments,
+        callId: ev.call_id,
+        toolName: ev.tool_name,
+        timestamp: Date.now(),
+      })
+      break
+    case 'tool_result': {
+      const existing = runtime.toolCalls.get(ev.call_id)
+      if (existing) {
+        existing.result = ev.content
+        existing.isError = ev.is_error
+      }
+      const subSessionId = runtime.agentCallBindings.get(ev.call_id)
+      if (subSessionId) {
+        const sub = runtime.subagents.get(subSessionId)
+        if (sub) {
+          sub.status = ev.is_error ? 'error' : 'done'
+          sub.result = ev.content
+          sub.isError = ev.is_error
+        }
+      }
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'tool_result',
+        content: ev.content,
+        callId: ev.call_id,
+        toolName: ev.tool_name,
+        toolResult: ev.content,
+        toolError: ev.is_error,
+        timestamp: Date.now(),
+      })
+      break
+    }
+    case 'status_update':
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'status',
+        content: ev.message,
+        timestamp: Date.now(),
+      })
+      break
+    case 'error':
+      runtime.error = ev.message
+      runtime.generating = false
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'error',
+        content: ev.message,
+        code: ev.code,
+        timestamp: Date.now(),
+      })
+      break
+    case 'usage_info':
+      runtime.usage.inputTokens += ev.input_tokens
+      runtime.usage.outputTokens += ev.output_tokens
+      runtime.usage.toolCalls += ev.tool_calls
+      break
+    case 'user_query':
+      runtime.pendingQuery = {
+        queryId: ev.query_id,
+        message: ev.message,
+        options: ev.options,
+        allowOther: ev.allow_other,
+      }
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'user_query',
+        content: ev.message,
+        queryId: ev.query_id,
+        options: ev.options,
+        allowOther: ev.allow_other,
+        answered: false,
+        timestamp: Date.now(),
+      })
+      break
+    case 'image_block':
+      if (runtime.streamingText) {
+        runtime.messages.push({
+          id: nextMessageId++,
+          type: 'assistant',
+          content: runtime.streamingText,
+          agentName: runtime.streamingAgentName || undefined,
+          timestamp: Date.now(),
+        })
+        runtime.streamingText = ''
+      }
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'image',
+        content: '',
+        imagePath: ev.path,
+        imageMimeType: ev.mime_type,
+        imageRemoteUrl: ev.remote_url,
+        timestamp: Date.now(),
+      })
+      break
+    case 'image_error':
+      runtime.messages.push({
+        id: nextMessageId++,
+        type: 'error',
+        content: `[图片加载失败: ${ev.reason}]`,
+        timestamp: Date.now(),
+      })
+      break
+    case 'done':
+      runtime.generating = false
+      if (runtime.streamingText) {
+        runtime.messages.push({
+          id: nextMessageId++,
+          type: 'assistant',
+          content: runtime.streamingText,
+          agentName: runtime.streamingAgentName || undefined,
+          timestamp: Date.now(),
+        })
+        runtime.streamingText = ''
+        runtime.streamingAgentName = ''
+      }
+      break
+    case 'game_preview_open':
+      if (isActive) ui?.setGamePreviewOpen(true)
+      break
+    case 'capture_game_preview':
+      if (isActive) void ui?.handleCaptureGamePreview(ev.request_id)
+      break
+    case 'spawn_request':
+      // Ignored in Phase 1
+      break
+  }
+}
+
+/// 把子 agent 事件应用到指定 runtime（subagents + 绑定到主会话 tool_call）。
+function applySubagentEvent(runtime: SessionRuntime, event: SerializableAgentEvent) {
+  const subSessionId = event.session_id
+  let sub = runtime.subagents.get(subSessionId)
+  if (!sub) {
+    sub = {
+      agentName: event.agent_name,
+      status: 'running',
+      messages: [],
+      streamingText: '',
+      usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 },
+      associatedCallId: null,
+      taskPrompt: '',
+      result: null,
+      isError: false,
+    }
+    runtime.subagents.set(subSessionId, sub)
+    // 绑定到主会话最近的同名未绑定 tool_call（与 associateSubagent 一致）
+    for (let i = runtime.messages.length - 1; i >= 0; i--) {
+      const m = runtime.messages[i]
+      if (
+        m.type === 'tool_call' &&
+        m.toolName === sub.agentName &&
+        m.callId !== undefined &&
+        !runtime.agentCallBindings.has(m.callId)
+      ) {
+        runtime.agentCallBindings.set(m.callId, subSessionId)
+        sub.associatedCallId = m.callId
+        sub.taskPrompt = parseTaskPrompt(m.content)
+        break
+      }
+    }
+  }
+  const ev = event.event
+  switch (ev.type) {
+    case 'thinking_block': {
+      const content = extractThinkingText(ev.content)
+      const last = sub.messages[sub.messages.length - 1]
+      if (last && last.type === 'thinking' && !sub.streamingText) {
+        last.content = content
+      } else {
+        if (sub.streamingText) {
+          sub.messages.push({
+            id: nextMessageId++,
+            type: 'assistant',
+            content: sub.streamingText,
+            agentName: sub.agentName,
+            timestamp: Date.now(),
+          })
+          sub.streamingText = ''
+        }
+        sub.messages.push({
+          id: nextMessageId++,
+          type: 'thinking',
+          content,
+          timestamp: Date.now(),
+        })
+      }
+      break
+    }
+    case 'tool_call':
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'tool_call',
+        content: ev.arguments,
+        callId: ev.call_id,
+        toolName: ev.tool_name,
+        timestamp: Date.now(),
+      })
+      break
+    case 'tool_result':
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'tool_result',
+        content: ev.content,
+        callId: ev.call_id,
+        toolName: ev.tool_name,
+        toolResult: ev.content,
+        toolError: ev.is_error,
+        timestamp: Date.now(),
+      })
+      break
+    case 'status_update':
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'status',
+        content: ev.message,
+        timestamp: Date.now(),
+      })
+      break
+    case 'error':
+      sub.status = 'error'
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'error',
+        content: ev.message,
+        code: ev.code,
+        timestamp: Date.now(),
+      })
+      break
+    case 'text_delta':
+      sub.streamingText += ev.delta
+      break
+    case 'done':
+      if (sub.streamingText) {
+        sub.messages.push({
+          id: nextMessageId++,
+          type: 'assistant',
+          content: sub.streamingText,
+          agentName: sub.agentName,
+          timestamp: Date.now(),
+        })
+        sub.streamingText = ''
+      }
+      break
+    case 'usage_info':
+      sub.usage.inputTokens += ev.input_tokens
+      sub.usage.outputTokens += ev.output_tokens
+      sub.usage.toolCalls += ev.tool_calls
+      break
+    case 'image_block':
+      if (sub.streamingText) {
+        sub.messages.push({
+          id: nextMessageId++,
+          type: 'assistant',
+          content: sub.streamingText,
+          agentName: sub.agentName,
+          timestamp: Date.now(),
+        })
+        sub.streamingText = ''
+      }
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'image',
+        content: '',
+        imagePath: ev.path,
+        imageMimeType: ev.mime_type,
+        imageRemoteUrl: ev.remote_url,
+        timestamp: Date.now(),
+      })
+      break
+    case 'image_error':
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'error',
+        content: `[图片加载失败: ${ev.reason}]`,
+        timestamp: Date.now(),
+      })
+      break
+  }
+}
+
 export const useChatStore = defineStore('chat', {
   state: () => ({
     messages: [] as Message[],
@@ -254,6 +602,9 @@ export const useChatStore = defineStore('chat', {
     agentCallBindings: new Map<string, string>(),
     activeSubagentId: null as string | null,
     gamePreviewOpen: false,
+    // 后台会话缓存：切走的会话状态 + 切走期间路由过来的事件（切回时恢复，
+    // 不中断后台推理）
+    backgroundSessions: new Map<string, SessionRuntime>(),
     // 预览抽屉 iframe 引用（由 GamePreviewDrawer 渲染后写入）
     previewIframeEl: null as HTMLIFrameElement | null,
   }),
@@ -672,336 +1023,85 @@ export const useChatStore = defineStore('chat', {
     },
 
     handleEvent(event: SerializableAgentEvent) {
-      const ev = event.event
       const mainId = this.currentSessionId
 
-      // Sub-agent events: parent is the main session
-      if (mainId && event.parent_session_id === mainId) {
-        this.handleSubagentEvent(event)
+      // 子 agent 事件：parent_session_id 指向某主会话
+      if (event.parent_session_id) {
+        if (mainId && event.parent_session_id === mainId) {
+          // 当前会话的子 agent → 当前 runtime
+          applySubagentEvent(this, event)
+        } else {
+          // 后台会话的子 agent → 对应后台缓存（找不到就忽略）
+          const bg = this.backgroundSessions.get(event.parent_session_id)
+          if (bg) applySubagentEvent(bg, event)
+        }
         return
       }
 
-      // Events from unrelated sessions (e.g. deeper nesting) are ignored
-      if (mainId && event.session_id !== mainId) {
+      // 主会话事件：无当前会话（mainId 未设置）或匹配当前 → 应用到当前
+      if (!mainId || event.session_id === mainId) {
+        applyMainEvent(this, event, true, this)
         return
       }
 
-      switch (ev.type) {
-        case 'text_delta':
-          this.streamingText += ev.delta
-          this.streamingAgentName = event.agent_name
-          break
-        case 'thinking_block': {
-          const content = extractThinkingText(ev.content)
-          const last = this.messages[this.messages.length - 1]
-          // Same block streaming snapshot (no response in between): overwrite
-          if (last && last.type === 'thinking' && !this.streamingText) {
-            last.content = content
-          } else {
-            // A response has streamed since the last thinking: flush it first
-            if (this.streamingText) {
-              this.messages.push({
-                id: nextMessageId++,
-                type: 'assistant',
-                content: this.streamingText,
-                agentName: this.streamingAgentName || undefined,
-                timestamp: Date.now(),
-              })
-              this.streamingText = ''
-              this.streamingAgentName = ''
-            }
-            this.messages.push({
-              id: nextMessageId++,
-              type: 'thinking',
-              content,
-              timestamp: Date.now(),
-            })
-          }
-          break
-        }
-        case 'tool_call':
-          this.toolCalls.set(ev.call_id, {
-            callId: ev.call_id,
-            toolName: ev.tool_name,
-            arguments: ev.arguments,
-          })
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'tool_call',
-            content: ev.arguments,
-            callId: ev.call_id,
-            toolName: ev.tool_name,
-            timestamp: Date.now(),
-          })
-          break
-        case 'tool_result': {
-          const existing = this.toolCalls.get(ev.call_id)
-          if (existing) {
-            existing.result = ev.content
-            existing.isError = ev.is_error
-          }
-          // Sync the associated subagent's status and result
-          const subSessionId = this.agentCallBindings.get(ev.call_id)
-          if (subSessionId) {
-            const sub = this.subagents.get(subSessionId)
-            if (sub) {
-              sub.status = ev.is_error ? 'error' : 'done'
-              sub.result = ev.content
-              sub.isError = ev.is_error
-            }
-          }
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'tool_result',
-            content: ev.content,
-            callId: ev.call_id,
-            toolName: ev.tool_name,
-            toolResult: ev.content,
-            toolError: ev.is_error,
-            timestamp: Date.now(),
-          })
-          break
-        }
-        case 'status_update':
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'status',
-            content: ev.message,
-            timestamp: Date.now(),
-          })
-          break
-        case 'error':
-          this.error = ev.message
-          this.generating = false
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'error',
-            content: ev.message,
-            code: ev.code,
-            timestamp: Date.now(),
-          })
-          break
-        case 'usage_info':
-          this.usage.inputTokens += ev.input_tokens
-          this.usage.outputTokens += ev.output_tokens
-          this.usage.toolCalls += ev.tool_calls
-          break
-        case 'user_query':
-          this.pendingQuery = {
-            queryId: ev.query_id,
-            message: ev.message,
-            options: ev.options,
-            allowOther: ev.allow_other,
-          }
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'user_query',
-            content: ev.message,
-            queryId: ev.query_id,
-            options: ev.options,
-            allowOther: ev.allow_other,
-            answered: false,
-            timestamp: Date.now(),
-          })
-          break
-        case 'image_block':
-          // Flush any pending streaming text first
-          if (this.streamingText) {
-            this.messages.push({
-              id: nextMessageId++,
-              type: 'assistant',
-              content: this.streamingText,
-              agentName: this.streamingAgentName || undefined,
-              timestamp: Date.now(),
-            })
-            this.streamingText = ''
-          }
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'image',
-            content: '',
-            imagePath: ev.path,
-            imageMimeType: ev.mime_type,
-            imageRemoteUrl: ev.remote_url,
-            timestamp: Date.now(),
-          })
-          break
-        case 'image_error':
-          this.messages.push({
-            id: nextMessageId++,
-            type: 'error',
-            content: `[图片加载失败: ${ev.reason}]`,
-            timestamp: Date.now(),
-          })
-          break
-        case 'done':
-          this.generating = false
-          if (this.streamingText) {
-            this.messages.push({
-              id: nextMessageId++,
-              type: 'assistant',
-              content: this.streamingText,
-              agentName: this.streamingAgentName || undefined,
-              timestamp: Date.now(),
-            })
-            this.streamingText = ''
-            this.streamingAgentName = ''
-          }
-          break
-        case 'game_preview_open':
-          // Opened only when the agent explicitly calls open_game_preview
-          this.setGamePreviewOpen(true)
-          break
-        case 'capture_game_preview':
-          // 异步截图流程（等 iframe → captureFrame → 上传 → 回 WS），不阻塞事件循环
-          void this.handleCaptureGamePreview(ev.request_id)
-          break
-        case 'spawn_request':
-          // Ignored in Phase 1
-          break
-      }
+      // 后台主会话事件 → 缓存（不丢弃，切回时可见推理进度）
+      const bg = this.getOrCreateBackground(event.session_id)
+      applyMainEvent(bg, event, false)
     },
 
-    handleSubagentEvent(event: SerializableAgentEvent) {
-      const subSessionId = event.session_id
-      let sub = this.subagents.get(subSessionId)
-      if (!sub) {
-        sub = {
-          agentName: event.agent_name,
-          status: 'running',
+    /// 缓存当前会话状态到 backgroundSessions（切换会话前调用）。
+    saveCurrentToBackground() {
+      if (!this.currentSessionId) return
+      this.backgroundSessions.set(this.currentSessionId, {
+        messages: this.messages,
+        streamingText: this.streamingText,
+        streamingAgentName: this.streamingAgentName,
+        generating: this.generating,
+        toolCalls: this.toolCalls,
+        pendingQuery: this.pendingQuery,
+        usage: this.usage,
+        error: this.error,
+        subagents: this.subagents,
+        agentCallBindings: this.agentCallBindings,
+      })
+    },
+
+    /// 从后台缓存恢复会话状态；无缓存返回 false（调用方走 loadHistory）。
+    restoreFromBackground(sessionId: string): boolean {
+      const bg = this.backgroundSessions.get(sessionId)
+      if (!bg) return false
+      this.messages = bg.messages
+      this.streamingText = bg.streamingText
+      this.streamingAgentName = bg.streamingAgentName
+      this.generating = bg.generating
+      this.toolCalls = bg.toolCalls
+      this.pendingQuery = bg.pendingQuery
+      this.usage = bg.usage
+      this.error = bg.error
+      this.subagents = bg.subagents
+      this.agentCallBindings = bg.agentCallBindings
+      return true
+    },
+
+    /// 取（或创建）一个后台会话缓存。
+    getOrCreateBackground(sessionId: string): SessionRuntime {
+      let bg = this.backgroundSessions.get(sessionId)
+      if (!bg) {
+        bg = {
           messages: [],
           streamingText: '',
+          streamingAgentName: '',
+          generating: false,
+          toolCalls: new Map(),
+          pendingQuery: null,
           usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0 },
-          associatedCallId: null,
-          taskPrompt: '',
-          result: null,
-          isError: false,
+          error: null,
+          subagents: new Map(),
+          agentCallBindings: new Map(),
         }
-        this.subagents.set(subSessionId, sub)
-        this.associateSubagent(sub, subSessionId)
+        this.backgroundSessions.set(sessionId, bg)
       }
-      const ev = event.event
-      switch (ev.type) {
-        case 'thinking_block': {
-          const content = extractThinkingText(ev.content)
-          const last = sub.messages[sub.messages.length - 1]
-          // Same block streaming snapshot (no response in between): overwrite
-          if (last && last.type === 'thinking' && !sub.streamingText) {
-            last.content = content
-          } else {
-            // A response has streamed since the last thinking: flush it first
-            if (sub.streamingText) {
-              sub.messages.push({
-                id: nextMessageId++,
-                type: 'assistant',
-                content: sub.streamingText,
-                agentName: sub.agentName,
-                timestamp: Date.now(),
-              })
-              sub.streamingText = ''
-            }
-            sub.messages.push({
-              id: nextMessageId++,
-              type: 'thinking',
-              content,
-              timestamp: Date.now(),
-            })
-          }
-          break
-        }
-        case 'tool_call':
-          sub.messages.push({
-            id: nextMessageId++,
-            type: 'tool_call',
-            content: ev.arguments,
-            callId: ev.call_id,
-            toolName: ev.tool_name,
-            timestamp: Date.now(),
-          })
-          break
-        case 'tool_result':
-          sub.messages.push({
-            id: nextMessageId++,
-            type: 'tool_result',
-            content: ev.content,
-            callId: ev.call_id,
-            toolName: ev.tool_name,
-            toolResult: ev.content,
-            toolError: ev.is_error,
-            timestamp: Date.now(),
-          })
-          break
-        case 'status_update':
-          sub.messages.push({
-            id: nextMessageId++,
-            type: 'status',
-            content: ev.message,
-            timestamp: Date.now(),
-          })
-          break
-        case 'error':
-          sub.status = 'error'
-          sub.messages.push({
-            id: nextMessageId++,
-            type: 'error',
-            content: ev.message,
-            code: ev.code,
-            timestamp: Date.now(),
-          })
-          break
-        case 'text_delta':
-          sub.streamingText += ev.delta
-          break
-        case 'done':
-          if (sub.streamingText) {
-            sub.messages.push({
-              id: nextMessageId++,
-              type: 'assistant',
-              content: sub.streamingText,
-              agentName: sub.agentName,
-              timestamp: Date.now(),
-            })
-            sub.streamingText = ''
-          }
-          break
-        case 'usage_info':
-          sub.usage.inputTokens += ev.input_tokens
-          sub.usage.outputTokens += ev.output_tokens
-          sub.usage.toolCalls += ev.tool_calls
-          break
-        case 'image_block':
-          if (sub.streamingText) {
-            sub.messages.push({
-              id: nextMessageId++,
-              type: 'assistant',
-              content: sub.streamingText,
-              agentName: sub.agentName,
-              timestamp: Date.now(),
-            })
-            sub.streamingText = ''
-          }
-          sub.messages.push({
-            id: nextMessageId++,
-            type: 'image',
-            content: '',
-            imagePath: ev.path,
-            imageMimeType: ev.mime_type,
-            imageRemoteUrl: ev.remote_url,
-            timestamp: Date.now(),
-          })
-          break
-        case 'image_error':
-          sub.messages.push({
-            id: nextMessageId++,
-            type: 'error',
-            content: `[图片加载失败: ${ev.reason}]`,
-            timestamp: Date.now(),
-          })
-          break
-        case 'user_query':
-        case 'spawn_request':
-          break
-      }
+      return bg
     },
 
     // Match the nearest unbound tool_call with the same agent name in the

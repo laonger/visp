@@ -1197,3 +1197,81 @@ describe('chat store capture_game_preview handler', () => {
     expect(sender).toHaveBeenCalledWith({ type: 'capture_response', request_id: 'req-3', path: '' })
   })
 })
+
+describe('chat store background session caching (switch without interruption)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('routes non-active session events into its background cache instead of dropping', () => {
+    const store = useChatStore()
+    store.currentSessionId = 's1'
+    store.handleEvent(
+      makeEvent('s1', null, 'default', { type: 'thinking_block', content: { thinking: 'working' } }),
+    )
+
+    // 切到 s2（模拟 ensureSession：save → reset → 切 id）
+    store.saveCurrentToBackground()
+    store.reset()
+    store.currentSessionId = 's2'
+
+    // s1 后台继续推理 → 事件进缓存，不丢弃
+    store.handleEvent(makeEvent('s1', null, 'default', { type: 'text_delta', delta: 'partial' }))
+    store.handleEvent(makeEvent('s1', null, 'default', { type: 'done' }))
+
+    const bg = store.backgroundSessions.get('s1')
+    expect(bg).toBeDefined()
+    expect(bg!.messages.some((m) => m.type === 'thinking')).toBe(true)
+    expect(bg!.messages.some((m) => m.type === 'assistant' && m.content === 'partial')).toBe(true)
+    expect(bg!.generating).toBe(false)
+    // 当前会话（s2）不受影响
+    expect(store.messages).toHaveLength(0)
+  })
+
+  it('restores the cached session (with live progress) when switching back', () => {
+    const store = useChatStore()
+    store.currentSessionId = 's1'
+    store.handleEvent(
+      makeEvent('s1', null, 'default', { type: 'thinking_block', content: { thinking: 'w' } }),
+    )
+    store.saveCurrentToBackground()
+
+    // 切到 s2，s1 后台继续
+    store.reset()
+    store.currentSessionId = 's2'
+    store.handleEvent(makeEvent('s1', null, 'default', { type: 'text_delta', delta: 'final' }))
+    store.handleEvent(makeEvent('s1', null, 'default', { type: 'done' }))
+
+    // 切回 s1：restoreFromBackground 返回 true 并恢复（含后台期间的消息）
+    store.reset()
+    store.currentSessionId = 's1'
+    expect(store.restoreFromBackground('s1')).toBe(true)
+    expect(store.messages.some((m) => m.type === 'thinking' && m.content === 'w')).toBe(true)
+    expect(store.messages.some((m) => m.type === 'assistant' && m.content === 'final')).toBe(true)
+    expect(store.generating).toBe(false)
+  })
+
+  it('restoreFromBackground returns false when no cache exists (first open)', () => {
+    const store = useChatStore()
+    expect(store.restoreFromBackground('brand-new')).toBe(false)
+  })
+
+  it('sub-agent events of a background session are routed to its cache', () => {
+    const store = useChatStore()
+    store.currentSessionId = 's1'
+    store.saveCurrentToBackground()
+    store.reset()
+    store.currentSessionId = 's2'
+
+    // s1 的子 agent（fixer）在后台跑 → 事件路由到 s1 缓存
+    store.handleEvent(
+      makeEvent('sub-1', 's1', 'fixer', { type: 'text_delta', delta: 'agent working' }),
+    )
+    store.handleEvent(makeEvent('sub-1', 's1', 'fixer', { type: 'done' }))
+
+    const bg = store.backgroundSessions.get('s1')
+    const sub = bg?.subagents.get('sub-1')
+    expect(sub).toBeDefined()
+    expect(sub!.messages.some((m) => m.type === 'assistant' && m.content === 'agent working')).toBe(true)
+  })
+})
