@@ -228,8 +228,11 @@ pub fn spawn_daemon(
 pub async fn wait_for_ready(server_url: &str, timeout_secs: u64) -> bool {
     let health_url = format!("{server_url}/api/health");
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    // no_proxy: health 目标是本地 daemon，绝不能走系统代理（代理会拦截
+    // 本地请求导致 desktop 误判 daemon 未就绪）。
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(500))
+        .no_proxy()
         .build()
         .unwrap();
 
@@ -349,11 +352,24 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
 
-        // Spawn a thread that accepts one connection and returns HTTP 200
+        // Accept in a loop: wait_for_ready polls repeatedly, and each poll
+        // opens a new connection. Read the request first, then reply —
+        // answering before the request arrives makes hyper report
+        // UnexpectedMessage.
         std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                use std::io::Write;
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            use std::io::{Read, Write};
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(mut s) => {
+                        let mut buf = [0u8; 4096];
+                        let _ = s.read(&mut buf);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+                        );
+                        let _ = s.shutdown(std::net::Shutdown::Both);
+                    }
+                    Err(_) => break,
+                }
             }
         });
 

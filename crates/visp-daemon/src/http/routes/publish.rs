@@ -303,6 +303,13 @@ mod tests {
         (format!("http://{addr}"), handle)
     }
 
+    /// 测试用 HTTP 客户端：禁用系统代理。
+    /// `reqwest::Client::new()` 会读取 HTTP(S)_PROXY 环境变量，代理会拦截
+    /// 对本地 mock server 的请求导致 "error sending request" 连接失败。
+    fn no_proxy_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
     #[test]
     fn zip_size_ok_at_limit() {
         assert!(ensure_zip_size_ok(MAX_ZIP_SIZE).is_ok());
@@ -347,7 +354,7 @@ mod tests {
             }),
         );
         let (base, handle) = start_fake_platform(router).await;
-        let client = reqwest::Client::new();
+        let client = no_proxy_client();
         let res = upload_to_platform(
             &client,
             &format!("{base}/api/game/upload"),
@@ -373,7 +380,7 @@ mod tests {
             }),
         );
         let (base, handle) = start_fake_platform(router).await;
-        let client = reqwest::Client::new();
+        let client = no_proxy_client();
         let res =
             upload_to_platform(&client, &format!("{base}/upload"), "g", b"x".to_vec(), None).await;
         handle.abort();
@@ -405,7 +412,7 @@ mod tests {
             }),
         );
         let (base, handle) = start_fake_platform(router).await;
-        let client = reqwest::Client::new();
+        let client = no_proxy_client();
         let res = upload_to_platform(
             &client,
             &format!("{base}/upload"),
