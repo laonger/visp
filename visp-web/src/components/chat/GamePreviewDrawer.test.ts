@@ -84,17 +84,24 @@ describe('GamePreviewDrawer', () => {
 
   it('defaultGameName = AI 推断名（有 design 文件用文件名 topic）', async () => {
     fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
-    fetchProjectFilesMock.mockResolvedValue({
-      current: 'docs/design',
-      parent: '',
-      entries: [
-        {
-          name: '2026-08-15-pong-design.md',
-          path: 'docs/design/2026-08-15-pong-design.md',
-          kind: 'text',
-        },
-      ],
-    })
+    // 新 inferGameName 先列根目录（含 docs），再列 docs/design
+    fetchProjectFilesMock
+      .mockResolvedValueOnce({
+        current: '',
+        parent: '',
+        entries: [{ name: 'docs', path: 'docs', kind: 'dir' }],
+      })
+      .mockResolvedValueOnce({
+        current: 'docs/design',
+        parent: '',
+        entries: [
+          {
+            name: '2026-08-15-pong-design.md',
+            path: 'docs/design/2026-08-15-pong-design.md',
+            kind: 'text',
+          },
+        ],
+      })
     openDrawer()
     const wrapper = shallowMount(GamePreviewDrawer)
 
@@ -107,7 +114,11 @@ describe('GamePreviewDrawer', () => {
   it('defaultGameName = AI 推断名（无 design → TODO.md 标题）', async () => {
     fetchSessionMock.mockResolvedValue(makeSession('/Users/me/games/my-game'))
     fetchProjectFilesMock
-      .mockResolvedValueOnce(emptyFiles)
+      .mockResolvedValueOnce({
+        current: '',
+        parent: '',
+        entries: [{ name: 'TODO.md', path: 'TODO.md', kind: 'text' }],
+      })
       .mockResolvedValueOnce({
         current: 'TODO.md',
         parent: '',

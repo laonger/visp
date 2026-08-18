@@ -22,6 +22,20 @@ const designResult = (names: string[]) => ({
 
 const emptyResult = { current: '', parent: '', entries: [] }
 
+const docsDir = { name: 'docs', path: 'docs', kind: 'dir' as const }
+const todoFile = { name: 'TODO.md', path: 'TODO.md', kind: 'text' as const }
+const rootResult = (entries: Array<typeof docsDir | typeof todoFile>) => ({
+  current: '',
+  parent: '',
+  entries,
+})
+const todoResult = (content: string) => ({
+  current: 'TODO.md',
+  parent: '',
+  entries: [],
+  content,
+})
+
 describe('extractTopicFromDesignFilename', () => {
   it('YYYY-MM-DD-<topic>-design.md → topic', () => {
     expect(extractTopicFromDesignFilename('2026-08-15-pong-design.md')).toBe('pong')
@@ -68,48 +82,44 @@ describe('inferGameName', () => {
   })
 
   it('有 design 文件 → 用文件名 topic', async () => {
-    fetchProjectFilesMock.mockResolvedValue(designResult(['2026-08-15-pong-design.md']))
+    // 第一次调用 = 列根目录（含 docs），第二次 = docs/design
+    fetchProjectFilesMock
+      .mockResolvedValueOnce(rootResult([docsDir]))
+      .mockResolvedValueOnce(designResult(['2026-08-15-pong-design.md']))
     expect(await inferGameName('s1', '/p/game', '帮我做一个打砖块游戏')).toBe('pong')
   })
 
   it('多个 design 文件 → 取最新日期（文件名降序）', async () => {
-    fetchProjectFilesMock.mockResolvedValue(
-      designResult(['2026-08-14-flappy-design.md', '2026-08-15-pong-design.md']),
-    )
+    fetchProjectFilesMock
+      .mockResolvedValueOnce(rootResult([docsDir]))
+      .mockResolvedValueOnce(
+        designResult(['2026-08-14-flappy-design.md', '2026-08-15-pong-design.md']),
+      )
     expect(await inferGameName('s1', '/p/game', '')).toBe('pong')
   })
 
-  it('无 design → TODO.md 标题', async () => {
+  it('无 design（根无 docs）→ TODO.md 标题', async () => {
     fetchProjectFilesMock
-      .mockResolvedValueOnce(emptyResult)
-      .mockResolvedValueOnce({
-        current: 'TODO.md',
-        parent: '',
-        entries: [],
-        content: '# Pong 游戏\n\nbuild a pong game',
-      })
+      .mockResolvedValueOnce(rootResult([todoFile]))
+      .mockResolvedValueOnce(todoResult('# Pong 游戏\n\nbuild a pong game'))
     expect(await inferGameName('s1', '/p/game', '')).toBe('Pong 游戏')
   })
 
   it('design 文件 topic 无意义 → 下一级 TODO.md 标题', async () => {
     fetchProjectFilesMock
+      .mockResolvedValueOnce(rootResult([docsDir, todoFile]))
       .mockResolvedValueOnce(designResult(['2026-08-15-design.md']))
-      .mockResolvedValueOnce({
-        current: 'TODO.md',
-        parent: '',
-        entries: [],
-        content: '# Flappy Bird\n\n',
-      })
+      .mockResolvedValueOnce(todoResult('# Flappy Bird\n\n'))
     expect(await inferGameName('s1', '/p/game', '')).toBe('Flappy Bird')
   })
 
-  it('无 design 且无 TODO 内容 → 用户消息提炼', async () => {
-    fetchProjectFilesMock.mockResolvedValue(emptyResult)
+  it('无 design 且无 TODO → 用户消息提炼', async () => {
+    fetchProjectFilesMock.mockResolvedValueOnce(emptyResult)
     expect(await inferGameName('s1', '/p/game', '帮我做一个打砖块游戏')).toContain('打砖块')
   })
 
   it('全无 → project_path basename', async () => {
-    fetchProjectFilesMock.mockResolvedValue(emptyResult)
+    fetchProjectFilesMock.mockResolvedValueOnce(emptyResult)
     expect(await inferGameName('s1', '/Users/me/games/my-game', '')).toBe('my-game')
   })
 

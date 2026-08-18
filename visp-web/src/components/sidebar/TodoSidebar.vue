@@ -2,11 +2,9 @@
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { getApiBase } from '../../api/config'
 import { renderMarkdown } from '../../utils/markdown'
+import { fetchProjectFiles } from '../../api/client'
 
 const props = defineProps<{ sessionId: string | null }>()
-
-// 依次尝试的 TODO.md 位置（相对项目根）
-const TODO_PATHS = ['TODO.md', 'docs/todo/TODO.md', 'docs/TODO.md']
 
 const html = ref('')
 const loading = ref(false)
@@ -21,6 +19,26 @@ function watchUrl(): string {
   return `${wsBase}/sessions/${props.sessionId}/preview/watch`
 }
 
+/// 用 files 端点逐层列目录探测 TODO.md 位置（只请求存在的路径，全程 200，
+/// 不产生 404 资源加载错误）；找不到返回 null。
+async function findTodoPath(): Promise<string | null> {
+  const root = await fetchProjectFiles(props.sessionId!)
+  if (root.entries.some((e) => e.name === 'TODO.md')) return 'TODO.md'
+
+  const docs = root.entries.find((e) => e.name === 'docs' && e.kind === 'dir')
+  if (docs) {
+    const docsList = await fetchProjectFiles(props.sessionId!, 'docs')
+    if (docsList.entries.some((e) => e.name === 'TODO.md')) return 'docs/TODO.md'
+
+    const todo = docsList.entries.find((e) => e.name === 'todo' && e.kind === 'dir')
+    if (todo) {
+      const todoList = await fetchProjectFiles(props.sessionId!, 'docs/todo')
+      if (todoList.entries.some((e) => e.name === 'TODO.md')) return 'docs/todo/TODO.md'
+    }
+  }
+  return null
+}
+
 async function load() {
   html.value = ''
   error.value = ''
@@ -28,19 +46,16 @@ async function load() {
   if (!props.sessionId) return
   loading.value = true
   try {
-    for (const path of TODO_PATHS) {
-      const url = `${getApiBase()}/sessions/${props.sessionId}/preview/${encodeURIComponent(path)}`
-      const res = await fetch(url)
-      if (res.ok) {
-        html.value = renderMarkdown(await res.text())
-        return
-      }
-      // 404 继续尝试下一个路径，其余错误直接抛出
-      if (res.status !== 404) {
-        throw new Error(`HTTP ${res.status}`)
-      }
+    const path = await findTodoPath()
+    if (!path) {
+      // 项目内没有 TODO.md → 不渲染 TODO 面板内容，也不发任何 404 请求
+      notFound.value = true
+      return
     }
-    notFound.value = true
+    const url = `${getApiBase()}/sessions/${props.sessionId}/preview/${encodeURIComponent(path)}`
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    html.value = renderMarkdown(await res.text())
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -94,7 +109,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
+  <!-- 项目内没有 TODO.md 时不渲染任何内容（无 404 加载，无占位提示） -->
+  <div v-if="!notFound" class="flex h-full flex-col">
     <!-- Header -->
     <div class="border-b border-gray-700 px-4 py-3">
       <h1 class="text-sm font-semibold text-gray-100">TODO</h1>
@@ -108,9 +124,6 @@ onBeforeUnmount(() => {
     <template v-else>
       <div v-if="loading" class="px-2 py-4 text-center text-sm text-gray-500">Loading…</div>
       <div v-else-if="error" class="px-2 py-4 text-center text-sm text-red-400">{{ error }}</div>
-      <div v-else-if="notFound" class="flex-1 px-2 py-8 text-center text-sm text-gray-500">
-        项目内未找到 TODO.md
-      </div>
       <div
         v-else-if="html"
         class="todo-markdown markdown-body min-h-0 flex-1 overflow-y-auto px-3 py-3 text-sm text-gray-200"

@@ -27,31 +27,44 @@ export function refineGameNameFromPrompt(prompt: string): string {
 }
 
 /// 按优先级推断游戏名：design 文件名 → TODO.md 标题 → 用户需求提炼 → basename
+///
+/// 先用 files 端点列根目录确认目录/文件存在，只请求存在的路径，
+/// 避免对不存在的文件发请求产生 404 资源加载错误。
 export async function inferGameName(
   sessionId: string,
   projectPath: string,
   lastUserMessage: string,
 ): Promise<string> {
-  // 1. docs/design 下最新设计文档（文件名含日期前缀，字典序降序即时间降序）
   try {
-    const design = await fetchProjectFiles(sessionId, 'docs/design')
-    const newestTopic = [...design.entries]
-      .sort((a, b) => b.name.localeCompare(a.name))
-      .map((e) => extractTopicFromDesignFilename(e.name))
-      .find((t): t is string => t !== null)
-    if (newestTopic) return newestTopic
-  } catch {
-    // 目录不存在/读取失败 → 下一级
-  }
+    const root = await fetchProjectFiles(sessionId)
 
-  // 2. TODO.md 首行标题（daemon files 端点返回文件内容时）
-  try {
-    const todo = await fetchProjectFiles(sessionId, 'TODO.md')
-    const content = (todo as { content?: string }).content
-    const title = content ? extractTitleFromMarkdown(content) : null
-    if (title) return title
+    // 1. docs/design 下最新设计文档（文件名含日期前缀，字典序降序即时间降序）
+    if (root.entries.some((e) => e.name === 'docs' && e.kind === 'dir')) {
+      try {
+        const design = await fetchProjectFiles(sessionId, 'docs/design')
+        const newestTopic = [...design.entries]
+          .sort((a, b) => b.name.localeCompare(a.name))
+          .map((e) => extractTopicFromDesignFilename(e.name))
+          .find((t): t is string => t !== null)
+        if (newestTopic) return newestTopic
+      } catch {
+        // 目录不存在/读取失败 → 下一级
+      }
+    }
+
+    // 2. TODO.md 首行标题（daemon files 端点返回文件内容时）
+    if (root.entries.some((e) => e.name === 'TODO.md')) {
+      try {
+        const todo = await fetchProjectFiles(sessionId, 'TODO.md')
+        const content = (todo as { content?: string }).content
+        const title = content ? extractTitleFromMarkdown(content) : null
+        if (title) return title
+      } catch {
+        // 文件不可读 → 下一级
+      }
+    }
   } catch {
-    // 文件不可读 → 下一级
+    // 根目录不可读 → 直接走 3/4
   }
 
   // 3. 用户最后一条需求提炼
