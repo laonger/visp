@@ -11,6 +11,8 @@ html, body, #app {
   font-size: 0.875rem;
   line-height: 1.625;
   overflow-wrap: break-word;
+  /* 换行由 renderMarkdown 在 HTML 上补 <br> 实现（段落内 \n → <br>），
+     这里保持默认 white-space，避免段落双换行被放大成多余空行。 */
 }
 
 .markdown-body > *:first-child {

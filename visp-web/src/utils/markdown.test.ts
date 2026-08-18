@@ -36,9 +36,17 @@ describe('renderMarkdown 基础渲染', () => {
     expect(tasks).toContain('task-list-item')
     expect(tasks).toContain('checkbox')
   })
+
+  it('case2b: 段落末尾无空行紧跟的表格也被解析', () => {
+    // GFM 要求表格前有空行；AI 常在段落末尾直接接表格，预处理应补空行
+    const table = renderMarkdown('介绍如下：\n|a|b|\n|-|-|\n|1|2|')
+    expect(table).toContain('<table')
+    expect(table).toContain('<th>a</th>')
+  })
 })
 
 describe('renderMarkdown XSS 消毒', () => {
+
   it('case3: <script> 被 DOMPurify 清除', () => {
     const out = renderMarkdown('<script>alert(1)</script>')
     expect(out).not.toContain('<script')

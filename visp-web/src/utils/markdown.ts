@@ -62,6 +62,16 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+/// GFM 要求 table 前有空行；AI 常在段落末尾直接接 table（无空行），
+/// md4x 会把整块当普通文本。这里在"表头行 + 分隔线行"前补一个空行，
+/// 让 md4x 识别为表格。（代码块内出现这种 pattern 的概率极低，忽略。）
+function normalizeTableBreaks(text: string): string {
+  return text.replace(
+    /([^\n])(\n\|[^\n|]*\|[^\n]*\n\|[\s:\-|]+\|)/g,
+    '$1\n$2',
+  )
+}
+
 // md4x calls the highlighter synchronously for every fenced code block and
 // emits the returned string verbatim in place of its own <pre><code>.
 function highlighter(code: string, block: CodeBlock): string | undefined {
@@ -102,10 +112,17 @@ function openLinksInNewTab(html: string): string {
 
 export function renderMarkdown(text: string): string {
   if (!ready) {
-    return DOMPurify.sanitize(escapeHtml(text))
+    return DOMPurify.sanitize(escapeHtml(text).replace(/\n/g, '<br>'))
   }
-  const raw = renderToHtml(text, { highlighter })
-  return openLinksInNewTab(DOMPurify.sanitize(raw))
+  const raw = renderToHtml(normalizeTableBreaks(text), { highlighter })
+  const sanitized = DOMPurify.sanitize(raw)
+  // 段落内的单个换行 → <br>：md4x 把软换行保留为 <p> 内的 \n，而 CSS 默认
+  // white-space:normal 会把 \n 折叠成空格（"吞换行"）。在 HTML 上补 <br>
+  // 保留换行；CSS 保持 normal，避免 pre-line 把段落双换行放大成多余空行。
+  const withBreaks = sanitized.replace(/<p>([\s\S]*?)<\/p>/g, (_m, inner: string) => {
+    return `<p>${inner.replace(/\n/g, '<br>')}</p>`
+  })
+  return openLinksInNewTab(withBreaks)
 }
 
 export function handleCodeCopyClick(event: MouseEvent): void {
