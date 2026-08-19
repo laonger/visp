@@ -58,6 +58,8 @@ pub struct AppState {
     pub mcp_manager: Arc<McpManager>,
     /// [publish] upload_url：平台上传接口地址（None = 未配置发布功能）
     pub publish_upload_url: Option<String>,
+    /// 浏览器测试结果存储（按 session_id 索引）
+    pub test_results: visp_core::TestResultsStore,
 }
 
 /// 构建 axum Router 和启动 HTTP server

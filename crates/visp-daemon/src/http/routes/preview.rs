@@ -73,7 +73,14 @@ pub async fn preview_file(
     // corrupting binary-ish content.
     let content = if content_type.starts_with("text/html") {
         match std::str::from_utf8(&content) {
-            Ok(text) => inject_capture_bridge(text).into_bytes(),
+            Ok(text) => {
+                let mut html = inject_capture_bridge(text);
+                // test/ 目录下的 HTML 文件额外注入测试结果回传 JS
+                if file_path.starts_with("test/") {
+                    html = inject_test_bridge(&html);
+                }
+                html.into_bytes()
+            }
             Err(_) => content,
         }
     } else {
@@ -83,7 +90,10 @@ pub async fn preview_file(
     // Build response
     Ok((
         StatusCode::OK,
-        [(header::CONTENT_TYPE, content_type)],
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+        ],
         content,
     )
         .into_response())
@@ -142,10 +152,77 @@ fn inject_capture_bridge(html: &str) -> String {
     };
     if let Some(idx) = html.find("</head>") {
         insert_before(idx)
-    } else if let Some(idx) = html.find("</body>") {
+    } else     if let Some(idx) = html.find("</body>") {
         insert_before(idx)
     } else {
         format!("{html}{CAPTURE_BRIDGE_SCRIPT}")
+    }
+}
+
+/// JS injected into test pages (test/*.html) to collect test results and
+/// POST them back to the daemon after tests complete (or 10s timeout).
+const TEST_BRIDGE_SCRIPT: &str = "<script>
+(function() {
+  var match = location.pathname.match(/\\/sessions\\/([^\\/]+)\\/preview/);
+  var sessionId = match ? match[1] : '';
+  var reported = false;
+  var errors = [];
+
+  window.addEventListener('error', function(e) {
+    errors.push(e.message + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : ''));
+  });
+
+  var origError = console.error;
+  console.error = function() {
+    errors.push(Array.from(arguments).join(' '));
+    origError.apply(console, arguments);
+  };
+
+  window.__vispReportTestResults = function(results) {
+    if (reported) return;
+    reported = true;
+    results.errors = errors;
+    results.url = location.href;
+    fetch('/api/sessions/' + sessionId + '/test/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(results)
+    }).catch(function() {});
+  };
+
+  setTimeout(function() {
+    if (!reported) {
+      reported = true;
+      fetch('/api/sessions/' + sessionId + '/test/results', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          timeout: true,
+          errors: errors,
+          bodyText: document.body ? document.body.innerText.substring(0, 5000) : ''
+        })
+      }).catch(function() {});
+    }
+  }, 10000);
+})();
+</script>";
+
+/// Inject the test bridge script into an HTML document (for test pages only).
+fn inject_test_bridge(html: &str) -> String {
+    let script_len = TEST_BRIDGE_SCRIPT.len();
+    let insert_before = |idx: usize| {
+        let mut out = String::with_capacity(html.len() + script_len);
+        out.push_str(&html[..idx]);
+        out.push_str(TEST_BRIDGE_SCRIPT);
+        out.push_str(&html[idx..]);
+        out
+    };
+    if let Some(idx) = html.find("</head>") {
+        insert_before(idx)
+    } else if let Some(idx) = html.find("</body>") {
+        insert_before(idx)
+    } else {
+        format!("{html}{TEST_BRIDGE_SCRIPT}")
     }
 }
 
@@ -346,6 +423,33 @@ mod tests {
     fn capture_bridge_preserves_body_content() {
         let html = "<html><body><p>original</p></body></html>";
         let out = inject_capture_bridge(html);
+        assert!(out.contains("<p>original</p>"));
+    }
+
+    #[test]
+    fn test_bridge_injects_report_function() {
+        let out = inject_test_bridge("<html><head></head><body>hi</body></html>");
+        assert!(out.contains("__vispReportTestResults"));
+    }
+
+    #[test]
+    fn test_bridge_injects_error_capture() {
+        let out = inject_test_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("addEventListener('error'"));
+        assert!(out.contains("console.error"));
+    }
+
+    #[test]
+    fn test_bridge_injects_timeout() {
+        let out = inject_test_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("setTimeout"));
+        assert!(out.contains("10000"));
+    }
+
+    #[test]
+    fn test_bridge_preserves_body_content() {
+        let html = "<html><body><p>original</p></body></html>";
+        let out = inject_test_bridge(html);
         assert!(out.contains("<p>original</p>"));
     }
 }

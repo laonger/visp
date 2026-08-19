@@ -3,6 +3,7 @@ pub mod health;
 pub mod preview;
 pub mod publish;
 pub mod sessions;
+pub mod test_results;
 
 use axum::Router;
 use tower_http::cors::{Any, CorsLayer};
@@ -60,6 +61,10 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::get(browse::files),
         )
         .route("/api/browse", axum::routing::get(browse::browse))
+        .route(
+            "/api/sessions/{id}/test/results",
+            axum::routing::post(test_results::submit).get(test_results::get_results),
+        )
         .route("/api/chat", axum::routing::get(ws_handler))
         .layer(cors)
         .with_state(state)

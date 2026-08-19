@@ -445,6 +445,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mcp_manager: Arc::new(McpManager::new(Vec::new())),
             publish_upload_url: None,
+            test_results: visp_core::new_test_results_store(),
         }
     }
 

@@ -269,6 +269,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 4. Create tool registry
     let tool_registry = ToolRegistry::new();
+    let test_results_store = visp_core::new_test_results_store();
 
     // ── 常用工具 ──
     tool_registry
@@ -342,6 +343,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tool_registry
         .register(Arc::new(visp_tools::capture::CaptureGamePreviewTool))
         .map_err(|e| format!("register capture_game_preview: {e}"))?;
+
+    tool_registry
+        .register(Arc::new(visp_tools::test_results::GetTestResultsTool {
+            results: test_results_store.clone(),
+        }))
+        .map_err(|e| format!("register get_test_results: {e}"))?;
 
     // ── Python 沙箱工具（monty 解释器 worker 池）──
     // monty_bin 解析优先级：--monty-bin CLI（desktop 打包路径）> daemon.toml
@@ -766,6 +773,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         start_time: std::time::Instant::now(),
         mcp_manager: mcp_shutdown.clone(),
         publish_upload_url: config.publish.upload_url.clone(),
+        test_results: test_results_store,
     };
 
     // 10. Start gRPC server
