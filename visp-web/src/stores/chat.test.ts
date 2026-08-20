@@ -1196,6 +1196,49 @@ describe('chat store capture_game_preview handler', () => {
     expect(uploadImageMock).not.toHaveBeenCalled()
     expect(sender).toHaveBeenCalledWith({ type: 'capture_response', request_id: 'req-3', path: '' })
   })
+
+  it('子会话（subagent）发起的 capture_game_preview 也应被处理（不被丢弃）', async () => {
+    const sender = vi.fn()
+    registerWsSender(sender)
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.previewIframeEl = makeFakeIframe()
+    captureFrameMock.mockResolvedValue({ dataUrl: 'data:image/png;base64,AAA' })
+    uploadImageMock.mockResolvedValue({ path: '/proj/.visp/images/screenshot_sub.png' })
+
+    // 子会话事件：session_id=SUB_SESSION，parent_session_id=MAIN_SESSION
+    store.handleEvent(
+      makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', {
+        type: 'capture_game_preview',
+        request_id: 'req-sub',
+      }),
+    )
+    await vi.waitFor(() => expect(sender).toHaveBeenCalled())
+
+    expect(store.gamePreviewOpen).toBe(true)
+    expect(captureFrameMock).toHaveBeenCalledTimes(1)
+    expect(uploadImageMock).toHaveBeenCalledTimes(1)
+    expect(sender).toHaveBeenCalledWith({
+      type: 'capture_response',
+      request_id: 'req-sub',
+      path: '/proj/.visp/images/screenshot_sub.png',
+    })
+  })
+
+  it('子会话（subagent）发起的 game_preview_open 应打开抽屉并设置路径', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+
+    store.handleEvent(
+      makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', {
+        type: 'game_preview_open',
+        path: 'test/test.html',
+      }),
+    )
+
+    expect(store.gamePreviewOpen).toBe(true)
+    expect(store.previewPath).toBe('test/test.html')
+  })
 })
 
 describe('chat store background session caching (switch without interruption)', () => {

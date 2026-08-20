@@ -438,7 +438,14 @@ function applyMainEvent(
 }
 
 /// 把子 agent 事件应用到指定 runtime（subagents + 绑定到主会话 tool_call）。
-function applySubagentEvent(runtime: SessionRuntime, event: SerializableAgentEvent) {
+function applySubagentEvent(
+  runtime: SessionRuntime,
+  event: SerializableAgentEvent,
+  ui?: {
+    setGamePreviewOpen(v: boolean, path?: string | null): void
+    handleCaptureGamePreview(requestId: string): void
+  },
+) {
   const subSessionId = event.session_id
   let sub = runtime.subagents.get(subSessionId)
   if (!sub) {
@@ -585,6 +592,14 @@ function applySubagentEvent(runtime: SessionRuntime, event: SerializableAgentEve
         content: `[图片加载失败: ${ev.reason}]`,
         timestamp: Date.now(),
       })
+      break
+    case 'game_preview_open':
+      // 子会话（subagent）发起的预览：作用于主会话 UI（打开抽屉、加载对应文件）
+      ui?.setGamePreviewOpen(true, ev.path ?? null)
+      break
+    case 'capture_game_preview':
+      // 子会话发起的截图：作用于主会话 UI（截图上传到主会话 images 后回传）
+      if (ui) void ui.handleCaptureGamePreview(ev.request_id)
       break
   }
 }
@@ -1034,7 +1049,7 @@ export const useChatStore = defineStore('chat', {
       if (event.parent_session_id) {
         if (mainId && event.parent_session_id === mainId) {
           // 当前会话的子 agent → 当前 runtime
-          applySubagentEvent(this, event)
+          applySubagentEvent(this, event, this)
         } else {
           // 后台会话的子 agent → 对应后台缓存（找不到就忽略）
           const bg = this.backgroundSessions.get(event.parent_session_id)
@@ -1188,17 +1203,23 @@ export const useChatStore = defineStore('chat', {
     },
 
     /// 轮询等预览 iframe 出现（预览刚打开时 iframe 尚未渲染/加载），最多等 timeoutMs。
+    /// 拿到 iframe 后还会等待其文档就绪（页面已开始加载、注入桥脚本已执行），
+    /// 避免截图/测试桥在页面加载完成前发出而无人响应。
     waitForPreviewIframe(timeoutMs: number): Promise<HTMLIFrameElement | null> {
       return new Promise((resolve) => {
         const start = Date.now()
         const tick = () => {
           const el = this.previewIframeEl
           if (el?.contentWindow) {
-            resolve(el)
-            return
+            const doc = el.contentDocument
+            // 文档就绪，或文档不可访问（跨域/未就绪时 contentDocument 为 null）→ 返回
+            if (!doc || doc.readyState === 'complete' || Date.now() - start >= timeoutMs) {
+              resolve(el)
+              return
+            }
           }
           if (Date.now() - start >= timeoutMs) {
-            resolve(null)
+            resolve(el ?? null)
             return
           }
           setTimeout(tick, 100)

@@ -248,6 +248,16 @@ description: Use when the user has a completed design document and is ready to c
 
 在 **visp-desktop 的预览抽屉中打开** `test/test.html`（通过 preview 端点，如 `GET /api/sessions/glm_5.2_ark_toC/preview/test/test.html`）--测试与游戏在同一浏览器引擎（WebView）环境中运行，行为一致；不依赖独立浏览器。
 
+### 测试结果上报协议（必须遵守）
+
+`get_test_results` 工具**不读取** `window.__testResults` / `window.__TEST_RESULTS__` / `#test-results` DOM / `document.title` 等猜测的全局变量。正确协议如下：
+
+- daemon 的 preview 路由在 `test/*.html` 中注入 `TEST_BRIDGE_SCRIPT`，定义 `window.__vispReportTestResults({passed, failed, details})`。
+- 测试页**必须调用** `window.__vispReportTestResults({ passed, failed, details })` 上报结果，由注入桥 `fetch` POST 到 `/api/sessions/{id}/test/results`。
+- 字段：`passed`（通过数）、`failed`（失败数）、`details`（失败详情数组，可选）。
+- 若测试页 10 秒内未上报，注入桥自动 POST `{timeout: true}`，`get_test_results` 会显示 `WARNING: Test timed out`。
+- 建议：测试脚本在 IIFE 顶部设置 2s 兜底定时器调用上报函数，即使测试中途异常退出也能回传已收集结果。
+
 ### 验证职责分离
 
 - **子 agent（fixer）**：只负责实现代码，不写测试。写完即完成，**不做任何验证**（不静态检查、不运行代码）。所有验证归主 agent 浏览器集成测试。
