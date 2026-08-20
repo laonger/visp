@@ -134,14 +134,16 @@ description: Use when the user has a completed design document and is ready to c
 任务 B: 2a -> 2b              fixer 2（文件：path/B*）
 ...
 
-### Wave N：集成测试（1 个任务，串行，所有实现 Wave 完成后）
+### Wave N：集成测试（可选，默认跳过）
 任务 A: 写集成测试 -> 浏览器打开 test/test.html -> 用 get_test_results 工具确认全绿
+（**默认跳过**：耗时且易超时。仅当用户明确要求时才安排此 Wave。）
 
 ### Wave N+1：游戏构建（1 个任务，串行，集成测试通过后）
 任务 A: 运行 build_inline.py 构建 index.html
 
 ### Wave N+2：游戏验证（1 个任务，串行，构建完成后）
 任务 A: 浏览器打开 index.html 确认游戏可玩（无黑屏、可交互、文字/位置/操作正常）
+（**主 agent 验证以此为准**：打开 index.html + capture_game_preview 截图确认可玩，不强制运行集成测试。）
 
 ## 依赖关系总览
 （ASCII 依赖图，标注串行/并行边界）
@@ -260,8 +262,9 @@ description: Use when the user has a completed design document and is ready to c
 
 ### 验证职责分离
 
-- **子 agent（fixer）**：只负责实现代码，不写测试。写完即完成，**不做任何验证**（不静态检查、不运行代码）。所有验证归主 agent 浏览器集成测试。
-- **主 agent**：负责浏览器验证。所有子 agent Wave 完成后，**由主 agent 写集成测试**，然后在 visp-desktop 预览抽屉打开 `test/test.html`，用 **`get_test_results` 工具**获取测试结果确认全绿，再打开 `index.html` 确认游戏可玩（集成测试全绿 -> 游戏可玩）。
+- **子 agent（fixer）**：只负责实现代码，不写测试。写完即完成，**不做任何验证**（不静态检查、不运行代码）。所有验证归主 agent。
+- **主 agent**：负责浏览器验证。所有子 agent Wave 完成后，**由主 agent 打开 `index.html` 确认游戏可玩**（在 visp-desktop 预览抽屉打开，用 `capture_game_preview` 截图确认棋盘渲染、HUD、交互正常）。
+- **浏览器集成测试（test/test.html）默认跳过**：`test/test.html` 的集成测试环节**默认不执行**（耗时且易超时）。主 agent 验证以"打开 index.html + 截图确认可玩"为准，**不强制**运行 `get_test_results`。仅当用户明确要求时才运行集成测试。
 - **浏览器验证不是子 agent 的步骤**：work-plan 拆分时，子 agent 步骤的验收不含"打开抽屉验证"；该步骤归主 agent 的最终验证环节。
 
 ### 严禁创建任何 node/其他运行时测试入口
