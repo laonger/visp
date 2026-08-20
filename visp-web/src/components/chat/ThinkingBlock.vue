@@ -48,6 +48,17 @@ watch(() => props.msg.content, async () => {
           aria-hidden="true"
         />
         <span class="font-medium">Thinking</span>
+        <span
+          v-if="isStreaming"
+          class="thinking-marquee"
+          aria-label="推理中"
+          aria-hidden="true"
+        >
+          <span class="thinking-marquee-track">
+            <span class="thinking-marquee-content">推理中 • Thinking • </span>
+            <span class="thinking-marquee-content">推理中 • Thinking • </span>
+          </span>
+        </span>
       </button>
     </div>
     <div v-if="expanded" class="px-9 pb-2">
@@ -74,6 +85,60 @@ watch(() => props.msg.content, async () => {
 @keyframes visp-blink {
   to {
     visibility: hidden;
+  }
+}
+
+/* ── Streaming marquee indicator ────────────────────────────────────── */
+.thinking-marquee {
+  margin-left: auto;
+  overflow: hidden;
+  width: 5.5rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    rgba(59, 130, 246, 0.12),
+    rgba(147, 51, 234, 0.12)
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent,
+    black 8%,
+    black 92%,
+    transparent
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    black 8%,
+    black 92%,
+    transparent
+  );
+}
+
+.thinking-marquee-track {
+  display: flex;
+  animation: thinking-marquee 2.4s linear infinite;
+}
+
+.thinking-marquee-content {
+  flex-shrink: 0;
+  padding: 0 0.25rem;
+  white-space: nowrap;
+  font-size: 0.65rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+  color: #60a5fa;
+  text-shadow: 0 0 10px rgba(96, 165, 250, 0.45);
+}
+
+@keyframes thinking-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
   }
 }
 </style>
