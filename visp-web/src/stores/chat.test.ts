@@ -1239,6 +1239,35 @@ describe('chat store capture_game_preview handler', () => {
     expect(store.gamePreviewOpen).toBe(true)
     expect(store.previewPath).toBe('test/test.html')
   })
+
+  it('后台会话（parent 非当前 mainId）发起的 capture_game_preview 也应被处理（不被丢弃）', async () => {
+    const sender = vi.fn()
+    registerWsSender(sender)
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.previewIframeEl = makeFakeIframe()
+    captureFrameMock.mockResolvedValue({ dataUrl: 'data:image/png;base64,AAA' })
+    uploadImageMock.mockResolvedValue({ path: '/proj/.visp/images/screenshot_bg.png' })
+
+    // 后台会话：parent_session_id 是另一个主会话（非当前 MAIN_SESSION）
+    const BG_SESSION = 'bg-main-session'
+    store.handleEvent(
+      makeEvent(SUB_SESSION, BG_SESSION, 'coder', {
+        type: 'capture_game_preview',
+        request_id: 'req-bg',
+      }),
+    )
+    await vi.waitFor(() => expect(sender).toHaveBeenCalled())
+
+    expect(store.gamePreviewOpen).toBe(true)
+    expect(captureFrameMock).toHaveBeenCalledTimes(1)
+    expect(uploadImageMock).toHaveBeenCalledTimes(1)
+    expect(sender).toHaveBeenCalledWith({
+      type: 'capture_response',
+      request_id: 'req-bg',
+      path: '/proj/.visp/images/screenshot_bg.png',
+    })
+  })
 })
 
 describe('chat store background session caching (switch without interruption)', () => {

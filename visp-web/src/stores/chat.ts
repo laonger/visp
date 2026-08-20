@@ -1051,9 +1051,23 @@ export const useChatStore = defineStore('chat', {
           // 当前会话的子 agent → 当前 runtime
           applySubagentEvent(this, event, this)
         } else {
-          // 后台会话的子 agent → 对应后台缓存（找不到就忽略）
+          // 后台会话的子 agent → 对应后台缓存（找不到就忽略）。
+          // 预览/截图是即时 UI 操作，即使 parent 是后台会话（或不在缓存里）
+          // 也要立即执行，否则截图会 10s 超时（前端永不回 capture_response）。
           const bg = this.backgroundSessions.get(event.parent_session_id)
-          if (bg) applySubagentEvent(bg, event)
+          if (bg) {
+            applySubagentEvent(bg, event, this)
+          } else if (
+            event.event.type === 'game_preview_open' ||
+            event.event.type === 'capture_game_preview'
+          ) {
+            // 后台会话不在缓存里：仅执行即时 UI 操作，不创建后台 subagent
+            if (event.event.type === 'game_preview_open') {
+              this.setGamePreviewOpen(true, event.event.path ?? null)
+            } else {
+              void this.handleCaptureGamePreview(event.event.request_id)
+            }
+          }
         }
         return
       }
