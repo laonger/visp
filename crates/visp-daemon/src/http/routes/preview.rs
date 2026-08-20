@@ -190,19 +190,46 @@ const TEST_BRIDGE_SCRIPT: &str = "<script>
     }).catch(function() {});
   };
 
-  setTimeout(function() {
-    if (!reported) {
-      reported = true;
-      fetch('/api/sessions/' + sessionId + '/test/results', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          timeout: true,
-          errors: errors,
-          bodyText: document.body ? document.body.innerText.substring(0, 5000) : ''
-        })
-      }).catch(function() {});
+  // 兜底：从常见的结果变量名中读取测试结果（agent 可能用错变量名而非调用上报函数）。
+  function readFallbackResults() {
+    var candidates = [
+      window.__TEST_RESULTS__,
+      window.__testResults,
+      window.__VISP_TEST_RESULTS__,
+      window.__RESULTS__,
+      window.TEST_RESULTS
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      var r = candidates[i];
+      if (r && typeof r === 'object' && (typeof r.passed === 'number' || typeof r.failed === 'number')) {
+        return {
+          passed: typeof r.passed === 'number' ? r.passed : undefined,
+          failed: typeof r.failed === 'number' ? r.failed : undefined,
+          details: Array.isArray(r.details) ? r.details
+            : (Array.isArray(r.errors) ? r.errors : undefined)
+        };
+      }
     }
+    return null;
+  }
+
+  setTimeout(function() {
+    if (reported) return;
+    reported = true;
+    var fallback = readFallbackResults();
+    var payload = fallback
+      ? { timeout: false, errors: errors, bodyText: document.body ? document.body.innerText.substring(0, 5000) : '' }
+      : { timeout: true, errors: errors, bodyText: document.body ? document.body.innerText.substring(0, 5000) : '' };
+    if (fallback) {
+      if (fallback.passed !== undefined) payload.passed = fallback.passed;
+      if (fallback.failed !== undefined) payload.failed = fallback.failed;
+      if (fallback.details) payload.details = fallback.details;
+    }
+    fetch('/api/sessions/' + sessionId + '/test/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(function() {});
   }, 10000);
 })();
 </script>";
@@ -451,5 +478,25 @@ mod tests {
         let html = "<html><body><p>original</p></body></html>";
         let out = inject_test_bridge(html);
         assert!(out.contains("<p>original</p>"));
+    }
+
+    #[test]
+    fn test_bridge_has_fallback_result_reader() {
+        let out = inject_test_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("readFallbackResults"));
+        assert!(out.contains("__TEST_RESULTS__"));
+        assert!(out.contains("__testResults"));
+        assert!(out.contains("__VISP_TEST_RESULTS__"));
+        assert!(out.contains("__RESULTS__"));
+    }
+
+    #[test]
+    fn test_bridge_fallback_reports_real_results_not_timeout() {
+        let out = inject_test_bridge("<html><body>hi</body></html>");
+        // 兜底分支：读到结果时上报 passed/failed，而非仅 timeout:true
+        assert!(out.contains("timeout: false"));
+        assert!(out.contains("payload.passed"));
+        assert!(out.contains("payload.failed"));
+        assert!(out.contains("payload.details"));
     }
 }
