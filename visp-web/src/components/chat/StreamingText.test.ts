@@ -14,7 +14,7 @@ describe('StreamingText', () => {
   it('case1: 流式文本正常渲染（markdown 基础语法）', () => {
     const wrapper = mount(StreamingText, { props: { text: '# Hi' } })
     expect(wrapper.find('h1').exists()).toBe(true)
-    expect(wrapper.find('.streaming-cursor').exists()).toBe(true)
+    expect(wrapper.find('.streaming-marquee').exists()).toBe(true)
   })
 
   it('case2: 节流逻辑——leading-edge 立即渲染，100ms 内合并', async () => {
