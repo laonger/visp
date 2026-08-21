@@ -12,7 +12,7 @@
 
 - 项目入口是 **`index.html`** -- 它加载游戏脚本，是玩家打开运行游戏的文件。
 - **开发形态**：ES modules（`<script type="module">`）。依赖通过 CDN 或本地 `node_modules` 引入。
-- **交付形态**：交付前必须通过 `run_esbuild` 工具调用 esbuild 独立二进制（不依赖 Node.js），将所有 ES module 打包为单个内联 `<script>` 的 `index.html`，保证 `file://` 双击即玩。游戏模块必须用真正的 ES module import（`js/main.js` import 所有模块）。修改 `js/**/*.js` 后必须重跑构建。
+- **交付形态**：交付前必须通过 `run_esbuild` 工具调用 esbuild 独立二进制（不依赖 Node.js），将所有 ES module 打包为单个内联 `<script>` 的 `index.html`，保证 `file://` 双击即玩。游戏模块必须用真正的 ES module import（`js/main.js` import 所有模块）。修改 `js/**/*.js` 后必须重跑构建。**构建后必须确认 `boot()` 已暴露到全局**（esbuild 打包为 IIFE 后 `boot` 不在外部作用域，须在 `js/main.js` 末尾 `window.boot = boot;`，否则模板调用 `boot()` 报 `boot is not defined` 导致黑屏）。
 - 不支持原生二进制、不支持桌面打包、不支持服务端运行时。仅限浏览器。
 
 ## 要求
@@ -38,8 +38,9 @@
 主 agent 对交付的唯一验证手段是**视觉与真实交互**：
 
 1. **禁止像素采样**：不得用 python 解析 PNG 像素颜色统计来"验证"页面渲染（如统计黑屏/非黑屏像素占比），此方式无法证明画面真实渲染。
-2. **必须真实验证**：用 `vision` 工具查看截图确认画面渲染正确，并打开 `index.html` 实际交互确认游戏可玩。
-3. **交付声明一致**：交付/验收声明必须与验证结果一致；未实际验证通过不得声称"已验收/已交付"。
+2. **禁止 read_file 读图片**：不得用 `read_file` 读取图片文件（PNG 等）来"验证"渲染——模型无法从二进制图片判断画面内容，属无效验证。图片验证只能用 `vision` 工具。
+3. **必须真实验证**：用 `vision` 工具查看截图确认画面渲染正确，并打开 `index.html` 实际交互确认游戏可玩。
+4. **交付声明一致**：交付/验收声明必须与验证结果一致；未实际验证通过不得声称"已验收/已交付"。
 
 ## 设计文档与实施计划（强制）
 
