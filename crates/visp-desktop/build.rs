@@ -140,7 +140,11 @@ fn ensure_daemon_binary() {
 /// binary into binaries/ so it can be bundled as a Tauri resource.
 fn ensure_monty_binary() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let dest = manifest_dir.join("binaries").join("monty");
+    let is_windows = std::env::var("TARGET")
+        .map(|t| t.contains("windows"))
+        .unwrap_or(false);
+    let name = if is_windows { "monty.exe" } else { "monty" };
+    let dest = manifest_dir.join("binaries").join(name);
 
     // Already present and not a placeholder → nothing to do.
     if let Ok(meta) = std::fs::metadata(&dest)
@@ -160,7 +164,7 @@ fn ensure_monty_binary() {
         return;
     };
     let install_root = target_dir.join("monty-install");
-    let installed = install_root.join("bin").join("monty");
+    let installed = install_root.join("bin").join(name);
 
     if !installed.exists() {
         // --target-dir points at a dedicated dir so the install build doesn't

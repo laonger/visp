@@ -139,8 +139,9 @@ fn parse_monty_bin() -> Option<String> {
 /// Search PATH for a `monty` executable (fallback when no explicit path).
 fn find_monty_in_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    let name = if cfg!(windows) { "monty.exe" } else { "monty" };
     for dir in std::env::split_paths(&path) {
-        let candidate = dir.join("monty");
+        let candidate = dir.join(name);
         if candidate.is_file() {
             return Some(candidate);
         }

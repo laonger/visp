@@ -98,11 +98,13 @@ pub fn resolve_run_home_dir(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
 ///
 /// - Dev mode: `crates/visp-desktop/binaries/monty` (build.rs installs it)
 /// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
+/// - Windows: the binary is `monty.exe` (build.rs names it with `.exe`)
 pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let name = if cfg!(windows) { "monty.exe" } else { "monty" };
     if cfg!(debug_assertions) {
         // Dev mode: build.rs ensures the monty binary lives in binaries/.
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let binary = manifest_dir.join("binaries").join("monty");
+        let binary = manifest_dir.join("binaries").join(name);
         if binary.exists() {
             Ok(binary)
         } else {
@@ -114,7 +116,7 @@ pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     } else {
         // Release mode: the monty binary is bundled under Resources/binaries/.
         let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
-        let binary = resource_dir.join("binaries").join("monty");
+        let binary = resource_dir.join("binaries").join(name);
         if binary.exists() {
             Ok(binary)
         } else {
