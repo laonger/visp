@@ -230,6 +230,10 @@ description: Use when the user has a completed design document and is ready to c
 
 项目自带 `test/runner.js`（零依赖原生 runner，提供 `test`/`describe`/`assert` 子集），所有测试从它 import。
 
+### 测试页构建
+
+用 **`run_esbuild` 工具**（`test: true`）构建 `test/test.html`：`entry` 为测试入口（如 `test/test_main.js`，import 所有被测模块 + runner），`outfile` 为 `test/test.html`，`test: true` 生成测试页模板（`#results` 面板、`run()` 入口）。与游戏构建一致，不依赖 Python/Node。
+
 ### 入口页
 
 `test/test.html` 即全部测试入口（深色页面，✓绿 ✗红，分组缩进），零安装、零网络。

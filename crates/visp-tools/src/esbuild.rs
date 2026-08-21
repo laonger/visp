@@ -73,6 +73,10 @@ impl Tool for RunEsbuildTool {
                 "minify": {
                     "type": "boolean",
                     "description": "Whether to minify the bundled JS (default: false)."
+                },
+                "test": {
+                    "type": "boolean",
+                    "description": "Whether to build a test page (test/test.html) instead of the game index.html. When true, uses the test HTML template (results panel, run() entry) and defaults outfile to test/test.html (default: false)."
                 }
             },
             "required": ["entry", "outfile"]
@@ -99,6 +103,10 @@ impl Tool for RunEsbuildTool {
             .unwrap_or("Web Game");
         let minify = arguments
             .get("minify")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_test = arguments
+            .get("test")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
@@ -146,7 +154,7 @@ impl Tool for RunEsbuildTool {
         }
 
         // 注入 HTML 模板并写文件
-        let html = build_html(&bundle, title);
+        let html = build_html(&bundle, title, is_test);
         if let Err(e) = std::fs::write(&out_path, html) {
             return ToolResult::error(format!("failed to write {}: {e}", out_path.display()));
         }
@@ -183,8 +191,30 @@ fn truncate(content: &str, max_bytes: usize) -> String {
     }
 }
 
-/// 生成完整 HTML：CSS + 诊断条 + 错误捕获 + 内联 bundle + boot() 调用。
-fn build_html(bundle: &str, title: &str) -> String {
+/// 生成完整 HTML：CSS + 诊断条 + 错误捕获 + 内联 bundle + 入口调用。
+///
+/// `is_test` 为 true 时生成测试页模板（额外 `#results` 面板、`run()` 入口），
+/// 否则生成游戏页模板（`boot()` 入口）。
+fn build_html(bundle: &str, title: &str, is_test: bool) -> String {
+    let entry = if is_test { "run();" } else { "boot();" };
+    let extra_css = if is_test {
+        r#"    pre#results {
+      position: fixed; inset: auto 0 0 0; max-height: 45vh; overflow: auto;
+      margin: 0; padding: 10px 14px; background: rgba(0,0,0,.88);
+      color: #9fffb0; font: 12px/1.5 ui-monospace,Menlo,monospace;
+      white-space: pre-wrap; z-index: 3000; pointer-events: auto;
+      text-align: left; border-top: 2px solid #444;
+    }
+"#
+    } else {
+        ""
+    };
+    let extra_body = if is_test {
+        r#"  <pre id="results">测试运行中…</pre>
+"#
+    } else {
+        ""
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -211,7 +241,7 @@ fn build_html(bundle: &str, title: &str) -> String {
       image-rendering: pixelated;
       background: #000;
     }}
-  </style>
+{extra_css}  </style>
 </head>
 <body>
   <div id="diag" style="position:fixed;inset:auto 0 0 0;padding:8px 12px;background:rgba(0,0,0,.85);color:#ffd75e;font:12px/1.6 ui-monospace,Menlo,monospace;z-index:9999;white-space:pre-wrap;pointer-events:none;text-align:left;">
@@ -236,10 +266,10 @@ fn build_html(bundle: &str, title: &str) -> String {
     }})();
   </script>
   <canvas id="game"></canvas>
-  <script>
+{extra_body}  <script>
 {bundle}
-/* ===== boot 入口 ===== */
-boot();
+/* ===== 入口 ===== */
+{entry}
   </script>
 </body>
 </html>

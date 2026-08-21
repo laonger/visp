@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn build_html_includes_bundle_and_boot() {
-    let html = build_html("console.log('hi');", "My Game");
+    let html = build_html("console.log('hi');", "My Game", false);
     assert!(html.contains("<title>My Game</title>"));
     assert!(html.contains("console.log('hi');"));
     assert!(html.contains("boot();"));
@@ -11,8 +11,17 @@ fn build_html_includes_bundle_and_boot() {
 }
 
 #[test]
+fn build_html_test_mode_uses_run_entry_and_results_panel() {
+    let html = build_html("run();", "Tests", true);
+    assert!(html.contains("run();"));
+    assert!(!html.contains("boot();"));
+    assert!(html.contains("pre#results"));
+    assert!(html.contains("测试运行中"));
+}
+
+#[test]
 fn build_html_escapes_title() {
-    let html = build_html("x", "A & B");
+    let html = build_html("x", "A & B", false);
     // title 直接插入，不转义（与 build_inline.py 行为一致）
     assert!(html.contains("<title>A & B</title>"));
 }
