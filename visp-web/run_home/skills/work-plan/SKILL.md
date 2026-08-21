@@ -91,9 +91,9 @@ description: Use when the user has a completed design document and is ready to c
 
 所有实现和集成测试完成后，执行游戏构建。规划阶段需确认：
 
-- **构建方式**：通过 `run_python` 工具运行 `.visp/tools/build_inline.py`
+- **构建方式**：通过 `run_esbuild` 工具调用 esbuild 独立二进制（不依赖 Node.js）
 - **构建产物**：单个自包含 `index.html`（内联 CSS + JS）
-- **源码约束检查**：确认无 `export default`、无重名声明、无循环依赖
+- **源码约束检查**：游戏模块用真正的 ES module import（`js/main.js` import 所有模块），无循环依赖
 - **验收标准**：`file://` 打开 `index.html` 确认游戏可玩（无黑屏、可交互）
 
 详细构建规范见「游戏构建规范」章节。
@@ -102,7 +102,7 @@ description: Use when the user has a completed design document and is ready to c
 
 将完整计划写入文件并交给用户审阅。计划文档路径根据项目约定存放（如 `docs/plans/`）。
 
-### 第 7 步：记录已知限制
+### 第 7 步：记录进度
 
 将有意不做的事项、已知边界情况、后续优化方向记录到 TODO 文档。
 
@@ -134,12 +134,8 @@ description: Use when the user has a completed design document and is ready to c
 任务 B: 2a -> 2b              fixer 2（文件：path/B*）
 ...
 
-### Wave N：集成测试（可选，默认跳过）
-任务 A: 写集成测试 -> 浏览器打开 test/test.html -> 用 get_test_results 工具确认全绿
-（**默认跳过**：耗时且易超时。仅当用户明确要求时才安排此 Wave。）
-
 ### Wave N+1：游戏构建（1 个任务，串行，集成测试通过后）
-任务 A: 运行 build_inline.py 构建 index.html
+任务 A: 用 run_esbuild 工具构建 index.html（entry=js/main.js, outfile=index.html）
 
 ### Wave N+2：游戏验证（1 个任务，串行，构建完成后）
 任务 A: 浏览器打开 index.html 确认游戏可玩（无黑屏、可交互、文字/位置/操作正常）
@@ -184,27 +180,19 @@ description: Use when the user has a completed design document and is ready to c
 
 ### 构建方式
 
-通过内置 **`run_python` 工具**执行沙箱版构建脚本（`.visp/tools/build_inline.py`，纯计算、无文件系统访问），文件 I/O 由现有工具完成：
+通过内置 **`run_esbuild` 工具**调用 esbuild 独立二进制（不依赖 Node.js），把 ES modules 打包为单个自包含 JS 并注入 HTML 模板：
 
-1. `glob` 扫描 `js/**/*.js`（排除 `*.test.js`）-> 模块路径列表
-2. `read_file` 读取每个模块内容
-3. `run_python`：`files` 参数 = `{path: content}`（注入沙箱为 `files` 字典），`code` = 构建脚本内容（`.visp/tools/build_inline.py`），输出完整 `index.html` 内容
-4. `write_file` 写入项目根 `index.html`
-5. 可选 `files["__title__"]` 键指定 `<title>`
-6. ⚠️ **构建脚本内容必须直接作为 `code` 参数传入**。沙箱不支持 `runpy`/`exec`/`eval`/`import` 加载脚本文件（monty 子集解释器无这些能力，且沙箱无文件系统），不得用 `runpy.run_path`、`exec(files[...])` 等方式间接加载。
-
-### 构建产物
-
-**单个自包含 `index.html`**（内联 CSS + 内联 module JS，含诊断条与错误捕获）。
-- ⚠️ 修改 `js/**/*.js` 后**必须重跑构建**才能同步到 `index.html`--"编辑后忘记构建"是此方案典型坑。
+1. **游戏模块必须用真正的 ES module import**：`js/main.js` 必须 `import` 所有游戏模块（如 `import { createUI } from './ui.js'`），各模块用 `export` 导出。esbuild 只打包从入口 `import` 可达的模块——**不得**依赖"合并后同作用域"的全局变量通信（那是旧 Python 方案的假设）。
+2. `run_esbuild`：参数 `entry`（如 `js/main.js`）、`outfile`（如 `index.html`）、可选 `title`、`minify`。工具内部调用 `esbuild <entry> --bundle --format=iife --tree-shaking=false`，剥离 import/export 生成自包含 JS，注入 HTML 模板（CSS、诊断条、错误捕获、`boot()` 调用），写入 `outfile`。
+3. 构建产物：单个自包含 `index.html`（内联 CSS + 内联 JS，含诊断条与错误捕获）。
+4. ⚠️ 修改 `js/**/*.js` 后**必须重跑构建**才能同步到 `index.html`--"编辑后忘记构建"是此方案典型坑。
 
 ### 源码约束（违反则构建报错退出）
 
-- 禁用 `export default`（构建脚本不支持 default 导出）
-- 各模块**顶层声明不得重名**（const/let/var/function/class）
-- 模块依赖不得成环
 - 游戏入口约定为 `js/main.js` 导出 `boot()`；构建后自动追加 `boot()` 调用
 - `boot()` 启动成功后须调用 `window.__gameReady()` 隐藏诊断条
+- 模块依赖不得成环（esbuild 会报错）
+- 各模块用 `import`/`export` 显式声明依赖（真正的 ES module）
 
 ### 验收标准
 
