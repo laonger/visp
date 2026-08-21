@@ -5,6 +5,7 @@ import { getApiBase } from '../../api/config'
 import { fetchSession } from '../../api/client'
 import { inferGameName } from '../../utils/gameName'
 import { captureFrame } from '../../utils/captureFrame'
+import { buildPreviewUrl } from '../../utils/previewUrl'
 import PublishGameModal from './PublishGameModal.vue'
 
 const store = useChatStore()
@@ -14,13 +15,14 @@ const iframeRef = ref<HTMLIFrameElement | null>(null)
 const publishOpen = ref(false)
 const defaultGameName = ref('')
 const coverDataUrl = ref('')
+const previewError = ref(false)
 let watchWs: WebSocket | null = null
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 
 const previewUrl = computed(() => {
   if (!store.currentSessionId) return ''
   const file = store.previewPath || 'index.html'
-  return `${getApiBase()}/sessions/${store.currentSessionId}/preview/${encodeURIComponent(file)}?_=${iframeKey.value}`
+  return buildPreviewUrl(getApiBase(), store.currentSessionId, file, iframeKey.value)
 })
 
 const watchUrl = computed(() => {
@@ -33,6 +35,16 @@ const watchUrl = computed(() => {
 
 function reload() {
   iframeKey.value++
+  previewError.value = false
+}
+
+function onIframeLoad() {
+  previewError.value = false
+  focusIframe()
+}
+
+function onIframeError() {
+  previewError.value = true
 }
 
 function focusIframe() {
@@ -182,7 +194,11 @@ onBeforeUnmount(() => {
 
     <!-- Game iframe -->
     <div class="h-[calc(100%-3.5rem)] w-full" @click="focusIframe">
+      <div v-if="previewError" class="flex h-full w-full items-center justify-center text-sm text-red-400">
+        预览加载失败
+      </div>
       <iframe
+        v-else
         ref="iframeRef"
         :key="iframeKey"
         :src="previewUrl"
@@ -190,7 +206,8 @@ onBeforeUnmount(() => {
         sandbox="allow-scripts allow-same-origin allow-pointer-lock"
         allow="autoplay; fullscreen; gamepad; accelerometer; gyroscope"
         title="Game Preview"
-        @load="focusIframe"
+        @load="onIframeLoad"
+        @error="onIframeError"
       />
     </div>
 

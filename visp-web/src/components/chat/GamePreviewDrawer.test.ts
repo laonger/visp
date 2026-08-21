@@ -21,6 +21,7 @@ vi.mock('../../utils/captureFrame', () => ({
 }))
 
 import GamePreviewDrawer from './GamePreviewDrawer.vue'
+import { buildPreviewUrl } from '../../utils/previewUrl'
 
 function makeSession(projectPath: string) {
   return {
@@ -259,5 +260,42 @@ describe('GamePreviewDrawer', () => {
     await newIframe.trigger('load')
 
     expect(contentWindow.focus).toHaveBeenCalledTimes(2)
+  })
+
+  // —— previewUrl 逐路径段编码 ——
+
+  describe('buildPreviewUrl', () => {
+    const base = '/api'
+    const sessionId = 's1'
+
+    it('单段文件：斜杠保留，仅编码段内特殊字符', () => {
+      expect(buildPreviewUrl(base, sessionId, 'index.html', 0)).toBe(
+        '/api/sessions/s1/preview/index.html?_=0',
+      )
+    })
+
+    it('多级路径：斜杠作为路径分隔符保留，不被编码', () => {
+      expect(buildPreviewUrl(base, sessionId, 'test/test.html', 0)).toBe(
+        '/api/sessions/s1/preview/test/test.html?_=0',
+      )
+      expect(buildPreviewUrl(base, sessionId, 'a/b/c.html', 0)).toBe(
+        '/api/sessions/s1/preview/a/b/c.html?_=0',
+      )
+    })
+
+    it('段内特殊字符被编码（空格、中文等）', () => {
+      expect(buildPreviewUrl(base, sessionId, 'my file.html', 0)).toBe(
+        '/api/sessions/s1/preview/my%20file.html?_=0',
+      )
+      expect(buildPreviewUrl(base, sessionId, '游戏/index.html', 0)).toBe(
+        '/api/sessions/s1/preview/%E6%B8%B8%E6%88%8F/index.html?_=0',
+      )
+    })
+
+    it('空字符串：不产生多余斜杠', () => {
+      expect(buildPreviewUrl(base, sessionId, '', 0)).toBe(
+        '/api/sessions/s1/preview/?_=0',
+      )
+    })
   })
 })
