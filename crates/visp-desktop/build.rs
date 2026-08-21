@@ -11,6 +11,10 @@ fn main() {
     // built from the monty-runtime dependency, copied into binaries/ so it can
     // be bundled as a Tauri resource.
     ensure_monty_binary();
+    // esbuild binary (JS bundler for game builds): downloaded from the npm
+    // registry per target platform, copied into binaries/ so it can be bundled
+    // as a Tauri resource. No Node.js required.
+    ensure_esbuild_binary();
     // The bundled app needs a run_home inside the crate so Tauri can package
     // it without `..` relative paths (which it flattens to `_up_`). The
     // source of truth stays in visp-web/run_home; this is a build-time mirror.
@@ -231,4 +235,145 @@ fn copy_binary_if_needed(src: &Path, dest: &Path, label: &str) {
     }
 
     println!("cargo:rerun-if-changed={}", src.display());
+}
+
+/// Ensure the `esbuild` binary (JS bundler for game builds) exists at
+/// `crates/visp-desktop/binaries/esbuild` (or `esbuild.exe` on Windows).
+///
+/// esbuild's precompiled native executables are distributed only via the npm
+/// registry (one package per platform, e.g. `@esbuild/darwin-arm64`). The
+/// registry is a plain HTTP server and packages are gzipped tar files, so we
+/// can download and extract the single-file binary with `curl` + `tar` —
+/// no Node.js or npm required.
+///
+/// The binary is bundled as a Tauri resource so the daemon can invoke it for
+/// JS bundling (replacing the Python `build_inline.py` merge step).
+fn ensure_esbuild_binary() {
+    const VERSION: &str = "0.28.2";
+
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let is_windows = std::env::var("TARGET")
+        .map(|t| t.contains("windows"))
+        .unwrap_or(false);
+    let dest_name = if is_windows { "esbuild.exe" } else { "esbuild" };
+    let dest = manifest_dir.join("binaries").join(dest_name);
+
+    // Already present and not a placeholder → nothing to do.
+    if let Ok(meta) = std::fs::metadata(&dest)
+        && meta.len() >= 1024
+    {
+        println!("cargo:rerun-if-changed={}", dest.display());
+        return;
+    }
+
+    // Map the cargo target triple to the npm platform package name.
+    let Some(platform) = esbuild_platform() else {
+        println!(
+            "cargo:warning=unsupported target for esbuild download; \
+             esbuild binary will be unavailable"
+        );
+        return;
+    };
+
+    let url = format!(
+        "https://registry.npmjs.org/@esbuild/{platform}/-/{platform}-{VERSION}.tgz"
+    );
+    let work = std::env::temp_dir().join(format!("esbuild-dl-{platform}-{VERSION}"));
+    let _ = std::fs::remove_dir_all(&work);
+    if std::fs::create_dir_all(&work).is_err() {
+        println!("cargo:warning=esbuild: failed to create temp dir");
+        return;
+    }
+    let tgz = work.join("esbuild.tgz");
+
+    // Download the tarball.
+    let dl = std::process::Command::new("curl")
+        .args(["-fSL", "-o"])
+        .arg(&tgz)
+        .arg(&url)
+        .status();
+    match dl {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            println!(
+                "cargo:warning=esbuild download failed with status {s}; \
+                 esbuild binary will be unavailable"
+            );
+            return;
+        }
+        Err(e) => {
+            println!(
+                "cargo:warning=esbuild: failed to run curl: {e}; \
+                 esbuild binary will be unavailable"
+            );
+            return;
+        }
+    }
+
+    // Extract the binary. Unix: package/bin/esbuild; Windows: package/esbuild.exe.
+    let extract = std::process::Command::new("tar")
+        .arg("xzf")
+        .arg(&tgz)
+        .current_dir(&work)
+        .status();
+    match extract {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            println!("cargo:warning=esbuild extract failed with status {s}");
+            return;
+        }
+        Err(e) => {
+            println!("cargo:warning=esbuild: failed to run tar: {e}");
+            return;
+        }
+    }
+
+    let extracted = if is_windows {
+        work.join("package").join("esbuild.exe")
+    } else {
+        work.join("package").join("bin").join("esbuild")
+    };
+    if !extracted.exists() {
+        println!("cargo:warning=esbuild: extracted binary not found at {}", extracted.display());
+        return;
+    }
+
+    let _ = std::fs::create_dir_all(dest.parent().unwrap());
+    if let Err(e) = std::fs::copy(&extracted, &dest) {
+        println!("cargo:warning=esbuild: failed to copy binary: {e}");
+        return;
+    }
+
+    // Ensure the Unix binary is executable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let _ = std::fs::remove_dir_all(&work);
+    println!("cargo:rerun-if-changed={}", dest.display());
+}
+
+/// Map the cargo target triple to the esbuild npm platform package name.
+fn esbuild_platform() -> Option<String> {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let (os, arch) = {
+        let mut parts = target.split('-');
+        let arch = parts.next()?;
+        let os = parts.nth(1)?;
+        (os, arch)
+    };
+    let os_name = match os {
+        "darwin" => "darwin",
+        "linux" => "linux",
+        "windows" => "win32",
+        _ => return None,
+    };
+    let arch_name = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => return None,
+    };
+    Some(format!("{os_name}-{arch_name}"))
 }

@@ -33,6 +33,7 @@
     "resources": [
       "binaries/visp-daemon",
       "binaries/monty",
+      "binaries/esbuild*",
       "run_home"
     ]
   }
