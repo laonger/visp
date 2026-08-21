@@ -1,0 +1,252 @@
+use async_trait::async_trait;
+use serde_json::json;
+use std::path::PathBuf;
+use std::process::Stdio;
+use tokio::process::Command;
+
+use visp_core::tool::{Tool, ToolContext, ToolResult};
+
+/// 默认输出截断上限（200KB）
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 204800;
+
+/// 调用 esbuild 二进制把 ES modules 打包为单个自包含 JS，并注入 HTML 模板
+/// 生成 `index.html`（替代 Python `build_inline.py` 的合并步骤）。
+///
+/// esbuild 是独立 Go 二进制（不依赖 Node.js），由 build.rs 按平台下载并打包为
+/// Tauri resource。本工具通过子进程调用它：
+///   esbuild <entry> --bundle --format=iife --tree-shaking=false [--minify]
+/// 捕获 stdout 得到剥离 import/export 的自包含 JS，再注入 HTML 模板
+/// （CSS、诊断条、错误捕获、boot() 调用），写入 outfile。
+pub struct RunEsbuildTool {
+    esbuild_bin: PathBuf,
+    max_output_bytes: usize,
+}
+
+impl RunEsbuildTool {
+    pub fn new(esbuild_bin: PathBuf) -> Self {
+        Self {
+            esbuild_bin,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        }
+    }
+
+    pub fn from_toml(_raw: Option<&toml::Value>, esbuild_bin: PathBuf) -> Self {
+        Self::new(esbuild_bin)
+    }
+}
+
+#[async_trait]
+impl Tool for RunEsbuildTool {
+    fn name(&self) -> &str {
+        "run_esbuild"
+    }
+
+    fn category(&self) -> &str {
+        "common"
+    }
+
+    fn description(&self) -> &str {
+        "Bundle ES modules into a single self-contained index.html using esbuild. \
+         Takes an entry JS file (e.g. js/main.js), bundles it with --format=iife \
+         (stripping import/export), injects the result into an HTML template \
+         (CSS, diagnostic bar, error capture, boot() call), and writes the output \
+         file. Requires the game modules to use real ES module imports. \
+         No Node.js required (esbuild is a standalone binary)."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "entry": {
+                    "type": "string",
+                    "description": "Entry JS file path (relative to project root), e.g. js/main.js. Must import all game modules."
+                },
+                "outfile": {
+                    "type": "string",
+                    "description": "Output HTML file path (relative to project root), e.g. index.html."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Optional <title> for the generated HTML (default: Web Game)."
+                },
+                "minify": {
+                    "type": "boolean",
+                    "description": "Whether to minify the bundled JS (default: false)."
+                }
+            },
+            "required": ["entry", "outfile"]
+        })
+    }
+
+    fn requires_approval_for(&self, _arguments: &serde_json::Value) -> bool {
+        // 构建工具，默认不审批
+        false
+    }
+
+    async fn execute(&self, arguments: serde_json::Value, context: &ToolContext) -> ToolResult {
+        let entry = match arguments.get("entry").and_then(|v| v.as_str()) {
+            Some(e) if !e.trim().is_empty() => e,
+            _ => return ToolResult::error("Missing required parameter: entry"),
+        };
+        let outfile = match arguments.get("outfile").and_then(|v| v.as_str()) {
+            Some(o) if !o.trim().is_empty() => o,
+            _ => return ToolResult::error("Missing required parameter: outfile"),
+        };
+        let title = arguments
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Web Game");
+        let minify = arguments
+            .get("minify")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        if self.esbuild_bin.as_os_str().is_empty() {
+            return ToolResult::error(
+                "esbuild binary not configured; run_esbuild tool is unavailable",
+            );
+        }
+
+        // 解析入口为绝对路径（相对项目根）
+        let entry_path = resolve_project_path(&context.working_dir, entry);
+        let out_path = resolve_project_path(&context.working_dir, outfile);
+
+        // 调用 esbuild 生成 JS bundle（捕获 stdout）
+        let mut cmd = Command::new(&self.esbuild_bin);
+        cmd.arg(&entry_path)
+            .arg("--bundle")
+            .arg("--format=iife")
+            .arg("--tree-shaking=false")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if minify {
+            cmd.arg("--minify");
+        }
+
+        let output = match cmd.output().await {
+            Ok(o) => o,
+            Err(e) => {
+                return ToolResult::error(format!("failed to run esbuild: {e}"));
+            }
+        };
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return ToolResult::error(format!(
+                "esbuild failed ({}): {}",
+                output.status,
+                truncate(&stderr, self.max_output_bytes)
+            ));
+        }
+
+        let bundle = String::from_utf8_lossy(&output.stdout).to_string();
+        if bundle.trim().is_empty() {
+            return ToolResult::error("esbuild produced empty output");
+        }
+
+        // 注入 HTML 模板并写文件
+        let html = build_html(&bundle, title);
+        if let Err(e) = std::fs::write(&out_path, html) {
+            return ToolResult::error(format!("failed to write {}: {e}", out_path.display()));
+        }
+
+        let size = std::fs::metadata(&out_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        ToolResult::success(format!(
+            "written: {} ({} bytes, {} modules bundled)",
+            out_path.display(),
+            size,
+            bundle.lines().count()
+        ))
+    }
+}
+
+/// 把相对项目根的路径解析为绝对路径。
+fn resolve_project_path(working_dir: &std::path::Path, rel: &str) -> PathBuf {
+    let p = PathBuf::from(rel);
+    if p.is_absolute() {
+        p
+    } else {
+        working_dir.join(p)
+    }
+}
+
+/// 截断超长输出。
+fn truncate(content: &str, max_bytes: usize) -> String {
+    if content.len() > max_bytes {
+        let truncated = &content[..max_bytes];
+        format!("{}\n... [output truncated at {} bytes]", truncated, max_bytes)
+    } else {
+        content.to_string()
+    }
+}
+
+/// 生成完整 HTML：CSS + 诊断条 + 错误捕获 + 内联 bundle + boot() 调用。
+fn build_html(bundle: &str, title: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>{title}</title>
+  <style>
+    html, body {{
+      margin: 0;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }}
+    body {{
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    canvas#game {{
+      display: block;
+      touch-action: none;
+      image-rendering: pixelated;
+      background: #000;
+    }}
+  </style>
+</head>
+<body>
+  <div id="diag" style="position:fixed;inset:auto 0 0 0;padding:8px 12px;background:rgba(0,0,0,.85);color:#ffd75e;font:12px/1.6 ui-monospace,Menlo,monospace;z-index:9999;white-space:pre-wrap;pointer-events:none;text-align:left;">
+    页面 HTML 已加载 — 协议: <span id="diag_proto"></span> — 等待模块启动…
+  </div>
+  <script>
+    (function () {{
+      var el = document.getElementById('diag');
+      var proto = document.getElementById('diag_proto');
+      if (proto) proto.textContent = location.protocol + '//' + (location.host || '(file)');
+      function log(msg) {{ if (el) el.textContent = msg; }}
+      window.addEventListener('error', function (e) {{
+        if (e && e.message) {{
+          log('⛔ 错误: ' + e.message + (e.filename ? ' @ ' + e.filename + ':' + e.lineno : ''));
+        }} else if (e && e.target && e.target.tagName === 'SCRIPT') {{
+          log('⛔ 脚本加载失败: ' + (e.target.src || '(内联)'));
+        }}
+      }}, true);
+      window.__gameReady = function () {{
+        if (el) el.style.display = 'none';
+      }};
+    }})();
+  </script>
+  <canvas id="game"></canvas>
+  <script>
+{bundle}
+/* ===== boot 入口 ===== */
+boot();
+  </script>
+</body>
+</html>
+"#
+    )
+}
+
+#[cfg(test)]
+#[path = "esbuild_tests.rs"]
+mod tests;

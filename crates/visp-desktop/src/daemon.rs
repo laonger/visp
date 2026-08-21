@@ -123,6 +123,35 @@ pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     }
 }
 
+/// Resolve the path to the esbuild binary (run_esbuild tool's JS bundler).
+///
+/// - Dev mode: `crates/visp-desktop/binaries/esbuild` (build.rs downloads it)
+/// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
+pub fn resolve_esbuild_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if cfg!(debug_assertions) {
+        // Dev mode: build.rs ensures the esbuild binary lives in binaries/.
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let binary = manifest_dir.join("binaries").join("esbuild");
+        if binary.exists() {
+            Ok(binary)
+        } else {
+            Err(format!(
+                "esbuild binary not found at {}. Run `cargo build -p visp-desktop` first.",
+                binary.display()
+            ))
+        }
+    } else {
+        // Release mode: the esbuild binary is bundled under Resources/binaries/.
+        let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
+        let binary = resource_dir.join("binaries").join("esbuild");
+        if binary.exists() {
+            Ok(binary)
+        } else {
+            Err(format!("esbuild binary not found at {}", binary.display()))
+        }
+    }
+}
+
 /// Build the command-line arguments for visp-daemon.
 ///
 /// `grpc_port` is passed as `--listen-addr` so leftover daemons holding the
@@ -132,6 +161,7 @@ fn build_daemon_args(
     grpc_port: u16,
     config_dir: Option<&Path>,
     monty_bin: Option<&Path>,
+    esbuild_bin: Option<&Path>,
 ) -> Vec<String> {
     let mut args = vec![
         "--http-addr".to_string(),
@@ -145,6 +175,10 @@ fn build_daemon_args(
     }
     if let Some(bin) = monty_bin {
         args.push("--monty-bin".to_string());
+        args.push(bin.to_string_lossy().to_string());
+    }
+    if let Some(bin) = esbuild_bin {
+        args.push("--esbuild-bin".to_string());
         args.push(bin.to_string_lossy().to_string());
     }
     args
@@ -174,7 +208,21 @@ pub fn spawn_daemon(
             e
         })
         .ok();
-    let args = build_daemon_args(port, grpc_port, config_dir.as_deref(), monty_bin.as_deref());
+    // Resolve the esbuild binary and pass it as --esbuild-bin so the daemon's
+    // run_esbuild tool can find the JS bundler.
+    let esbuild_bin = resolve_esbuild_binary(resource_dir)
+        .map_err(|e| {
+            tracing::warn!("Failed to resolve esbuild binary, run_esbuild tool unavailable: {e}");
+            e
+        })
+        .ok();
+    let args = build_daemon_args(
+        port,
+        grpc_port,
+        config_dir.as_deref(),
+        monty_bin.as_deref(),
+        esbuild_bin.as_deref(),
+    );
 
     tracing::info!(?binary, ?args, "spawning visp-daemon");
 
@@ -299,7 +347,7 @@ mod tests {
 
     #[test]
     fn test_build_daemon_args_no_config_dir() {
-        let args = build_daemon_args(9090, 50051, None, None);
+        let args = build_daemon_args(9090, 50051, None, None, None);
         assert_eq!(
             args,
             vec![
@@ -314,7 +362,7 @@ mod tests {
     #[test]
     fn test_build_daemon_args_with_config_dir() {
         let config_dir = std::path::Path::new("/custom/config");
-        let args = build_daemon_args(9090, 50051, Some(config_dir), None);
+        let args = build_daemon_args(9090, 50051, Some(config_dir), None, None);
         assert_eq!(
             args,
             vec![
@@ -331,7 +379,7 @@ mod tests {
     #[test]
     fn test_build_daemon_args_with_monty_bin() {
         let monty_bin = std::path::Path::new("/opt/monty");
-        let args = build_daemon_args(9090, 50051, None, Some(monty_bin));
+        let args = build_daemon_args(9090, 50051, None, Some(monty_bin), None);
         assert_eq!(
             args,
             vec![
@@ -341,6 +389,23 @@ mod tests {
                 "[::1]:50051",
                 "--monty-bin",
                 "/opt/monty"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_build_daemon_args_with_esbuild_bin() {
+        let esbuild_bin = std::path::Path::new("/opt/esbuild");
+        let args = build_daemon_args(9090, 50051, None, None, Some(esbuild_bin));
+        assert_eq!(
+            args,
+            vec![
+                "--http-addr",
+                "127.0.0.1:9090",
+                "--listen-addr",
+                "[::1]:50051",
+                "--esbuild-bin",
+                "/opt/esbuild"
             ]
         );
     }

@@ -28,6 +28,7 @@ use visp_tools::{
         CodeGraphContext, CodeGraphGetDetails, CodeGraphImpact, CodeGraphRebuild, CodeGraphSearch,
         CodeGraphTrace,
     },
+    esbuild::RunEsbuildTool,
     fetch::WebFetch,
     file::{EditFile, ReadFile, WriteFile},
     python::RunPythonTool,
@@ -145,6 +146,22 @@ fn find_monty_in_path() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Scan command-line arguments for `--esbuild-bin <value>`.
+fn parse_esbuild_bin_from(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--esbuild-bin" {
+            return iter.next().cloned();
+        }
+    }
+    None
+}
+
+/// Read the `--esbuild-bin` override from the real process arguments.
+fn parse_esbuild_bin() -> Option<String> {
+    parse_esbuild_bin_from(&std::env::args().collect::<Vec<_>>())
 }
 
 #[tokio::main]
@@ -376,6 +393,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             monty_bin,
         )))
         .map_err(|e| format!("register run_python: {e}"))?;
+
+    // ── JS 构建工具（esbuild 独立二进制，替代 Python build_inline.py 合并）──
+    // esbuild_bin 解析优先级：--esbuild-bin CLI（desktop 打包路径）> daemon.toml
+    // [tool.run_esbuild] esbuild_bin。均缺失时留空，执行时报错。
+    let esbuild_bin = parse_esbuild_bin()
+        .map(PathBuf::from)
+        .or_else(|| {
+            config
+                .tool
+                .get("run_esbuild")
+                .and_then(|v| v.get("esbuild_bin"))
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_default();
+    if esbuild_bin.as_os_str().is_empty() {
+        tracing::warn!("esbuild binary not configured; run_esbuild tool will fail at execution");
+    } else {
+        tracing::info!(esbuild_bin = %esbuild_bin.display(), "run_esbuild tool configured");
+    }
+    tool_registry
+        .register(Arc::new(RunEsbuildTool::from_toml(
+            config.tool.get("run_esbuild"),
+            esbuild_bin,
+        )))
+        .map_err(|e| format!("register run_esbuild: {e}"))?;
 
     let tool_registry = Arc::new(tool_registry);
 
