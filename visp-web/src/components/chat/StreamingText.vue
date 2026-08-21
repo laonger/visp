@@ -137,12 +137,12 @@ const html = computed(() => renderMarkdown(renderedText.value))
 @keyframes visp-pulse {
   0%,
   100% {
-    opacity: 0.45;
-    transform: scale(0.9);
+    opacity: 0.4;
+    transform: scale(0.35);
   }
   50% {
     opacity: 1;
-    transform: scale(1.15);
+    transform: scale(1.6);
   }
 }
 
