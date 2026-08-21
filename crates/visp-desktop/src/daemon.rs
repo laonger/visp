@@ -127,11 +127,13 @@ pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
 ///
 /// - Dev mode: `crates/visp-desktop/binaries/esbuild` (build.rs downloads it)
 /// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
+/// - Windows: the binary is `esbuild.exe` (build.rs names it with `.exe`)
 pub fn resolve_esbuild_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let name = if cfg!(windows) { "esbuild.exe" } else { "esbuild" };
     if cfg!(debug_assertions) {
         // Dev mode: build.rs ensures the esbuild binary lives in binaries/.
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let binary = manifest_dir.join("binaries").join("esbuild");
+        let binary = manifest_dir.join("binaries").join(name);
         if binary.exists() {
             Ok(binary)
         } else {
@@ -143,7 +145,7 @@ pub fn resolve_esbuild_binary(resource_dir: Option<&Path>) -> Result<PathBuf, St
     } else {
         // Release mode: the esbuild binary is bundled under Resources/binaries/.
         let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
-        let binary = resource_dir.join("binaries").join("esbuild");
+        let binary = resource_dir.join("binaries").join(name);
         if binary.exists() {
             Ok(binary)
         } else {
