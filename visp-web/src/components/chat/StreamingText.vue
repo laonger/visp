@@ -145,15 +145,4 @@ const html = computed(() => renderMarkdown(renderedText.value))
     transform: scale(1.6);
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .streaming-marquee__track,
-  .streaming-marquee__dot {
-    animation: none;
-  }
-
-  .streaming-marquee__dot {
-    opacity: 1;
-  }
-}
 </style>
