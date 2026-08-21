@@ -165,7 +165,7 @@ description: Use when the user has a completed design document and is ready to c
 8. **最小可编译单元**：每个子步骤完成后的代码应该是可编译的
 9. **子 agent 不做验证**：fixer 写完代码即完成，不静态检查、不运行代码、不"自查"。验收标准 = 代码已就绪。
 10. **浏览器验证不分配给子 agent**：涉及打开 visp-desktop 抽屉/浏览器 UI 的验证步骤，**不得**放入 fixer 任务；统一归主 agent 的最终验证环节（子 agent 无 UI 操作能力，会卡死）。
-11. **任务粒度控制（实测依据）**：fixer 单任务耗时与模块复杂度强相关——简单模块（types/config/levels/audio）<30s，复杂模块（规则引擎/游戏引擎/渲染/测试 harness）5-13 分钟。**复杂模块应拆分为更小的子任务**（如规则引擎拆成"核心交换/消除"+"特殊块逻辑"；测试 harness 拆成"runner"+"各模块测试组"），避免单个 fixer 长时间运行成为串行瓶颈。拆分时保持文件零重叠与接口契约清晰。
+11. **任务粒度控制（强制拆分，实测依据）**：fixer 单任务耗时与模块复杂度强相关——简单模块（types/config/levels/audio）<30s，复杂模块（规则引擎/游戏引擎/渲染/测试 harness）5-13 分钟。**拆分是强制规则**：预估实现耗时 >5 分钟的模块必须拆分为更小的子任务（如规则引擎拆成"核心交换/消除"+"特殊块逻辑"；测试 harness 拆成"runner"+"各模块测试组"）；**每个 fixer 任务 ≤2 个文件**；**核心逻辑模块（规则引擎/游戏引擎/渲染/测试 harness）必须拆分为子任务**，禁止单个 fixer 同时承担多个核心文件。拆分后每个子任务仍需满足**文件零重叠**（并行任务文件集合两两不相交）与**接口契约清晰**（任务描述含完整接口契约，fixer 无需读取其他任务）。
 
 ---
 
@@ -251,13 +251,15 @@ description: Use when the user has a completed design document and is ready to c
 - 测试页**必须调用** `window.__vispReportTestResults({ passed, failed, details })` 上报结果，由注入桥 `fetch` POST 到 `/api/sessions/{id}/test/results`。
 - 字段：`passed`（通过数）、`failed`（失败数）、`details`（失败详情数组，可选）。
 - 若测试页 10 秒内未上报，注入桥自动 POST `{timeout: true}`，`get_test_results` 会显示 `WARNING: Test timed out`。
-- 建议：测试脚本在 IIFE 顶部设置 2s 兜底定时器调用上报函数，即使测试中途异常退出也能回传已收集结果。
+- **必须**：测试脚本在 IIFE 顶部设置 2s 兜底定时器调用上报函数，即使测试中途异常退出也能回传已收集结果。
 
 ### 验证职责分离
 
 - **子 agent（fixer）**：只负责实现代码，不写测试。写完即完成，**不做任何验证**（不静态检查、不运行代码）。所有验证归主 agent。
 - **主 agent**：负责浏览器验证。所有子 agent Wave 完成后，**由主 agent 打开 `index.html` 确认游戏可玩**（在 visp-desktop 预览抽屉打开，用 `capture_game_preview` 截图确认棋盘渲染、HUD、交互正常）。
 - **浏览器集成测试（test/test.html）默认跳过**：`test/test.html` 的集成测试环节**默认不执行**（耗时且易超时）。主 agent 验证以"打开 index.html + 截图确认可玩"为准，**不强制**运行 `get_test_results`。仅当用户明确要求时才运行集成测试。
+- **主 agent 验证测试页统一走 `get_test_results`**：当运行集成测试时，测试结果获取**必须**使用 `get_test_results` 工具，**禁止**用 python 像素采样分析测试页截图获取结果（截图仅用于确认页面渲染/布局正常，不用于读取通过/失败数）。
+- **测试页必须保留 2s 兜底上报**：测试脚本在 IIFE 顶部设置兜底定时器调用上报函数（`window.__vispReportTestResults`），即使测试中途异常退出也能回传已收集结果。
 - **浏览器验证不是子 agent 的步骤**：work-plan 拆分时，子 agent 步骤的验收不含"打开抽屉验证"；该步骤归主 agent 的最终验证环节。
 
 ### 严禁创建任何 node/其他运行时测试入口
