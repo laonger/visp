@@ -146,7 +146,9 @@ impl Tool for RunEsbuildTool {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return ToolResult::error(format!(
-                "esbuild failed ({}): {}",
+                "esbuild failed ({}): {}\n\
+                 Hint: this is usually a JS syntax error or unresolved import in the bundled \
+                 modules. Fix the reported file:line, then rebuild.",
                 output.status,
                 truncate(&stderr, self.max_output_bytes)
             ));

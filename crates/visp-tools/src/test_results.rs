@@ -73,8 +73,11 @@ impl Tool for GetTestResultsTool {
                 ToolResult::success(output)
             }
             None => ToolResult::error(
-                "No test results available. Open test/test.html in the preview drawer first, \
-                 then wait for tests to complete (the injected JS auto-reports after 10s).",
+                "No test results available yet. The test page (test/test.html) must be opened in \
+                 the preview drawer and the injected JS auto-reports results ~10s after the page \
+                 loads. If you just opened the page, WAIT at least 10 seconds (e.g. sleep 12) \
+                 before calling this tool again. If results still don't appear after waiting, \
+                 the test page may have a JS error — capture a screenshot to inspect.",
             ),
         }
     }
