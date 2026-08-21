@@ -279,9 +279,7 @@ fn ensure_esbuild_binary() {
         return;
     };
 
-    let url = format!(
-        "https://registry.npmjs.org/@esbuild/{platform}/-/{platform}-{VERSION}.tgz"
-    );
+    let url = format!("https://registry.npmjs.org/@esbuild/{platform}/-/{platform}-{VERSION}.tgz");
     let work = std::env::temp_dir().join(format!("esbuild-dl-{platform}-{VERSION}"));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err() {
@@ -338,7 +336,10 @@ fn ensure_esbuild_binary() {
         work.join("package").join("bin").join("esbuild")
     };
     if !extracted.exists() {
-        println!("cargo:warning=esbuild: extracted binary not found at {}", extracted.display());
+        println!(
+            "cargo:warning=esbuild: extracted binary not found at {}",
+            extracted.display()
+        );
         return;
     }
 

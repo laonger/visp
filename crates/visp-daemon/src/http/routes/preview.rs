@@ -152,7 +152,7 @@ fn inject_capture_bridge(html: &str) -> String {
     };
     if let Some(idx) = html.find("</head>") {
         insert_before(idx)
-    } else     if let Some(idx) = html.find("</body>") {
+    } else if let Some(idx) = html.find("</body>") {
         insert_before(idx)
     } else {
         format!("{html}{CAPTURE_BRIDGE_SCRIPT}")

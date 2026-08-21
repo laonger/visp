@@ -173,9 +173,7 @@ impl Tool for RunEsbuildTool {
             return ToolResult::error(format!("failed to write {}: {e}", out_path.display()));
         }
 
-        let size = std::fs::metadata(&out_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
         ToolResult::success(format!(
             "written: {} ({} bytes, {} modules bundled)",
             out_path.display(),
@@ -204,7 +202,10 @@ fn resolve_project_path(working_dir: &std::path::Path, rel: &str) -> PathBuf {
 fn truncate(content: &str, max_bytes: usize) -> String {
     if content.len() > max_bytes {
         let truncated = &content[..max_bytes];
-        format!("{}\n... [output truncated at {} bytes]", truncated, max_bytes)
+        format!(
+            "{}\n... [output truncated at {} bytes]",
+            truncated, max_bytes
+        )
     } else {
         content.to_string()
     }

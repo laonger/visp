@@ -1,6 +1,6 @@
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use visp_core::TestResults;
 
 use crate::http::AppState;
@@ -36,11 +36,6 @@ pub async fn get_results(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
 ) -> Json<Option<TestResults>> {
-    let results = state
-        .test_results
-        .lock()
-        .unwrap()
-        .get(&session_id)
-        .cloned();
+    let results = state.test_results.lock().unwrap().get(&session_id).cloned();
     Json(results)
 }

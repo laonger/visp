@@ -86,7 +86,7 @@ impl Tool for GetTestResultsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use visp_core::test_results::{new_store, TestResults};
+    use visp_core::test_results::{TestResults, new_store};
     use visp_core::tool::{Tool, ToolContext, ToolResult};
 
     fn make_context(session_id: &str) -> ToolContext {

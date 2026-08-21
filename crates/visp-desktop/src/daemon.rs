@@ -131,7 +131,11 @@ pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
 /// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
 /// - Windows: the binary is `esbuild.exe` (build.rs names it with `.exe`)
 pub fn resolve_esbuild_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
-    let name = if cfg!(windows) { "esbuild.exe" } else { "esbuild" };
+    let name = if cfg!(windows) {
+        "esbuild.exe"
+    } else {
+        "esbuild"
+    };
     if cfg!(debug_assertions) {
         // Dev mode: build.rs ensures the esbuild binary lives in binaries/.
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
