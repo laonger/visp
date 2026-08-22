@@ -4,6 +4,7 @@ pub mod codegraph;
 pub mod esbuild;
 pub mod fetch;
 pub mod file;
+pub mod js_errors;
 pub mod path;
 pub mod preview;
 pub mod python;

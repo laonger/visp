@@ -13,6 +13,8 @@ pub struct GetTestResultsTool {
     pub results: TestResultsStore,
     /// 无结果时内部轮询等待的最长时间（默认 20s，测试可缩短）
     pub wait_timeout: Duration,
+    /// 浏览器 JS 错误存储：超时无结果时附加页面错误，帮助定位测试页为何没上报
+    pub js_errors: visp_core::JsErrorStore,
 }
 
 impl Default for GetTestResultsTool {
@@ -20,6 +22,7 @@ impl Default for GetTestResultsTool {
         Self {
             results: visp_core::new_test_results_store(),
             wait_timeout: Duration::from_secs(20),
+            js_errors: visp_core::new_js_error_store(),
         }
     }
 }
@@ -96,12 +99,33 @@ impl Tool for GetTestResultsTool {
                 }
             }
             if Instant::now() >= deadline {
-                return ToolResult::error(
-                    "No test results available yet (waited up to 20s). The test page (test/test.html) must be opened \
-                     in the preview drawer and its injected JS auto-reports results. If it still doesn't appear, the \
-                     test page may have a JS error or the page was switched away before reporting — do NOT switch the \
-                     preview to another page while waiting, and do NOT create alternative test pages.",
+                // 附加浏览器 JS 错误（若存在）：帮助定位测试页为何没上报
+                let browser_errors = visp_core::js_errors::get_errors(&self.js_errors, session_id);
+                if browser_errors.is_empty() {
+                    return ToolResult::error(
+                        "No test results available yet (waited up to 20s). The test page (test/test.html) must be opened \
+                         in the preview drawer and its injected JS auto-reports results. If it still doesn't appear, the \
+                         test page may have a JS error — call get_browser_errors, do NOT switch the preview to another \
+                         page while waiting, and do NOT create alternative test pages.",
+                    );
+                }
+                let mut output = String::from(
+                    "No test results available yet (waited up to 20s), and the browser reported JS errors:\n",
                 );
+                for e in browser_errors {
+                    output.push_str(&format!(
+                        "- {}: {}\n",
+                        e.error_type.as_deref().unwrap_or("Error"),
+                        e.message
+                    ));
+                    if let Some(stack) = &e.stack {
+                        output.push_str(&format!("  {}\n", stack));
+                    }
+                }
+                output.push_str(
+                    "Fix these JS errors, rebuild the test page, and retry get_test_results.",
+                );
+                return ToolResult::error(output);
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -141,6 +165,7 @@ mod tests {
         let tool = GetTestResultsTool {
             results: store,
             wait_timeout: Duration::from_millis(200),
+            js_errors: visp_core::new_js_error_store(),
         };
         let ctx = make_context("sess-1");
         let result = tool.execute(serde_json::json!({}), &ctx).await;
@@ -157,6 +182,7 @@ mod tests {
         let tool = GetTestResultsTool {
             results: store,
             wait_timeout: Duration::from_millis(200),
+            js_errors: visp_core::new_js_error_store(),
         };
         let ctx = make_context("sess-1");
         let result = tool.execute(serde_json::json!({}), &ctx).await;
@@ -180,6 +206,7 @@ mod tests {
         let tool = GetTestResultsTool {
             results: store,
             wait_timeout: Duration::from_millis(200),
+            js_errors: visp_core::new_js_error_store(),
         };
         let ctx = make_context("sess-1");
         let result = tool.execute(serde_json::json!({}), &ctx).await;
@@ -211,6 +238,7 @@ mod tests {
         let tool = GetTestResultsTool {
             results: store,
             wait_timeout: Duration::from_secs(5),
+            js_errors: visp_core::new_js_error_store(),
         };
         let ctx = make_context("sess-poll");
         let result = tool.execute(serde_json::json!({}), &ctx).await;
