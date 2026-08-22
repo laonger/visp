@@ -36,6 +36,24 @@ description: 游戏构建与打包工作流。Use when all modules are coded and
 
 ⚠️ **修改 `js/**/*.js` 后必须重跑构建**才能同步到 `index.html`--"编辑后忘记构建"是此方案典型坑。
 
+## 模板 DOM 契约（构建产物固定提供，代码必须遵守）
+
+`run_esbuild` 生成的 HTML 模板提供以下固定 DOM 契约，游戏代码的元素引用**必须**与此一致：
+
+| 契约项 | 游戏页（index.html） | 测试页（test/test.html） |
+|---|---|---|
+| 主 canvas | `<canvas id="game">` | `<canvas id="game">` |
+| 诊断条 | `<div id="diag">`（含 `<span id="diag_proto">`） | 同左 |
+| 结果面板 | - | `<pre id="results">` |
+| 就绪回调 | `window.__gameReady()`（boot 成功后调用，隐藏诊断条） | 同左 |
+| 入口调用 | 模板末尾自动调用 `boot()` | 模板末尾自动调用 `run()` |
+
+**强制规则**：
+- 获取主 canvas 一律 `document.getElementById('game')`--禁止使用其他 id（如 `gameCanvas`、`game-canvas`，历史上均导致 null TypeError 黑屏）。
+- 开发期手写的 index.html（如有的话）同样统一 `id="game"`，与构建模板保持一致。
+- 其他 UI 元素（HUD、按钮等）由游戏 JS 动态创建时，创建处与引用处必须使用相同 id 字符串。
+- 构建工具会自动校验产物中的悬空 id 引用并输出 `⚠ DOM 契约警告`--**出现警告必须修正后重建**，不得带警告交付。
+
 ## 构建后检查清单（强制，黑屏高发点）
 
 构建完成后、交付验证前，**逐项确认**：

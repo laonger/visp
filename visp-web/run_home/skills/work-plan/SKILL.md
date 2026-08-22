@@ -64,6 +64,7 @@ description: Use when the user has a completed design document and is ready to c
    - **文件不重叠**：并行任务涉及的文件/目录集合两两不相交（校验设计文档的文件隔离标注）
    - **任务自包含**：任务描述必须包含完整上下文（目标、涉及文件、接口契约），fixer 无需读取其他任务即可独立完成
    - **粒度适中**：一个 fixer 任务 = 1~3 个文件、3~8 个子步骤（过大无法并行，过小协调成本高）
+   - **DOM 契约显式声明**：涉及 DOM 的任务（渲染/输入/UI）必须在任务描述中写明引用的元素 id；主 canvas 一律 `getElementById('game')`（模板契约，详见 `building` 技能）；开发期手写的 index.html 同样统一 `id="game"`
 
 ### 第 3 步：规划并行 Wave
 
