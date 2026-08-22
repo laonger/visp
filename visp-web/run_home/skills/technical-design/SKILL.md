@@ -150,7 +150,7 @@ description: Use when the user discusses requirements, designs a feature, or per
 
 **交互边界**：
 - 模块 A 调用模块 B 时的接口是否明确？
-- 并发/共享状态模型是否清晰？
+- 并发/共享状态模型是否清晰（锁、共享引用、所有权等并发原语）？
 
 **错误路径**：
 - 异常情况如何处理（资源不存在、网络断开、用户取消）？
