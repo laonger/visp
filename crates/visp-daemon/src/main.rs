@@ -365,6 +365,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tool_registry
         .register(Arc::new(visp_tools::test_results::GetTestResultsTool {
             results: test_results_store.clone(),
+            wait_timeout: std::time::Duration::from_secs(20),
         }))
         .map_err(|e| format!("register get_test_results: {e}"))?;
 
