@@ -78,15 +78,17 @@ description: Use when the user has a completed design document and is ready to c
 
 ### 第 4 步：规划集成测试场景
 
-所有实现完成后统一写集成测试（在 `test/` 目录下），验证整体功能。规划阶段需列出：
+所有实现完成后统一写集成测试（在 `test/` 目录下），验证整体功能。**测试场景清单 = 设计文档「规则不变式」映射 + 「交互声明」映射**（来源见 `technical-design` 技能），规划阶段需列出：
 
+- 每个「规则不变式」映射一个时序/状态断言测试（同步步进 `update(dt)` 断言）
+- 每个「交互声明」操作映射一个交互测试（合成事件断言状态变化）
 - 关键功能路径（happy path）：游戏核心循环能跑通
 - 文字显示检查：UI 文字正确显示，无乱码、无缺失、无溢出
 - 元素位置检查：UI 元素位置正确，无重叠、无错位
-- 操作响应检查：按键/鼠标操作正常响应，游戏逻辑按预期工作
-- 模块协作场景：多模块联合行为正确
 - 边界情况：异常输入/状态不崩溃
-- 用表格列出：| # | 集成测试场景 | 简明描述 |
+- 用表格列出：| # | 测试场景 | 来源（不变式 # / 交互 #） | 简明描述 |
+
+**启用策略**：本清单**非空即必跑**（含动画/交互声明的项目天然非空）；纯静态项目清单自然为空。测试执行细节见 `testing` 技能。
 
 ### 第 5 步：规划游戏构建
 
@@ -139,7 +141,7 @@ description: Use when the user has a completed design document and is ready to c
 任务 A: 按 `building` 技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
 
 ### Wave N+2：游戏验证（1 个任务，串行，构建完成后）
-任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩，不强制运行集成测试）
+任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）；若第 4 步测试场景清单非空，先运行集成测试（get_test_results）再交付验证
 
 ## 依赖关系总览
 （ASCII 依赖图，标注串行/并行边界）
