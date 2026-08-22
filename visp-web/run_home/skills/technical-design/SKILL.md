@@ -175,6 +175,8 @@ description: Use when the user discusses requirements, designs a feature, or per
 - 清晰的边界（不做什么）
 - **每个模块的文件范围 + 模块间依赖方向 + 可并行模块标注**（供 work-plan 技能规划多 fixer 并行）
 
+定稿即进入下一环节：调用 `work-plan` 技能，将设计拆分为 Wave 并行实施计划，经用户审批后开工。
+
 ## 文档模板
 
 ### 设计文档结构

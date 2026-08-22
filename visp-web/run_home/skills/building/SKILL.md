@@ -1,0 +1,67 @@
+---
+name: building
+description: 游戏构建与打包工作流。Use when all modules are coded and ready to build the deliverable index.html, after modifying js files and needing a rebuild, when build fails, or when the built page is black-screen. Triggers include "构建", "打包", "重新构建", "交付", "run_esbuild", "esbuild", "黑屏", "file://". Covers build steps, post-build checklist (boot exposure, canvas id), and black-screen defense. Self-contained - no external rules needed.
+---
+
+# 游戏构建工作流
+
+## 适用场景
+
+- 所有模块编码完成，需要产出可交付的 `index.html`
+- 修改 `js/**/*.js` 后需要重新构建
+- 构建报错，或构建后页面黑屏需要排查
+
+**前置条件**：各模块编码已完成，`js/main.js` 可作为入口 import 全部游戏模块。
+
+## 工作流
+
+```
+构建前检查（源码约束） -> 执行构建 -> 构建后检查清单 -> 交付验收
+```
+
+## 构建前检查（源码约束，违反则构建报错退出）
+
+1. **真正的 ES module**：`js/main.js` 必须 `import` 所有游戏模块（如 `import { createUI } from './ui.js'`），各模块用 `export` 导出。esbuild 只打包从入口 `import` 可达的模块。
+2. **入口约定**：游戏入口为 `js/main.js` 导出 `boot()`；构建后模板自动追加 `boot()` 调用。
+3. **无循环依赖**：模块依赖不得成环（esbuild 会报错）。
+4. **不得依赖"合并后同作用域"的全局变量通信**--那是旧方案的假设，esbuild 打包不保证作用域合并。
+
+## 执行构建
+
+通过 **`run_esbuild` 工具**调用 esbuild 独立二进制（不依赖 Node.js）：
+
+- 参数：`entry`（如 `js/main.js`）、`outfile`（如 `index.html`）、可选 `title`、`minify`。
+- 工具内部执行 `esbuild <entry> --bundle --format=iife --tree-shaking=false`，剥离 import/export 生成自包含 JS，注入 HTML 模板（CSS、诊断条、错误捕获、`boot()` 调用），写入 `outfile`。
+- 产物：单个自包含 `index.html`（内联 CSS + 内联 JS，含诊断条与错误捕获）。
+
+⚠️ **修改 `js/**/*.js` 后必须重跑构建**才能同步到 `index.html`--"编辑后忘记构建"是此方案典型坑。
+
+## 构建后检查清单（强制，黑屏高发点）
+
+构建完成后、交付验证前，**逐项确认**：
+
+1. **boot 全局暴露**：esbuild 打包为 IIFE 后 `boot` 不在外部作用域，模板在 IIFE 外部调用 `boot()` 会报 `boot is not defined` 导致黑屏。必须在 `js/main.js` 末尾写 `window.boot = boot;`。
+2. **canvas id 一致**：代码中 `getElementById(...)` 引用的 id 必须与构建模板 HTML 中的 canvas id 完全一致（历史案例：`gameCanvas` vs `game`、`game-canvas` vs `game`，均导致黑屏）。
+3. **确认已重新构建**：如果刚修改过 `js/**/*.js`，确认产物包含最新代码。
+
+## 交付验收
+
+发布前必须用浏览器以 **`file://` 协议直接打开构建产物 `index.html`**，确认游戏可玩（无黑屏、可交互）。**不得跳过、不得用 http 预览替代**。可玩性确认流程见 `testing` 技能。
+
+## 根因：为什么必须内联打包
+
+浏览器以 `file://` 直接打开 `index.html` 时，**外部** module 脚本（`<script type="module" src="...">`）会被 Chromium 的 CORS 策略**静默拦截且不触发 error 事件** -> 黑屏。
+
+构建期把所有 ES module 合并为**单个内联 `<script type="module">`**（无 `src`）嵌进 `index.html`。内联 module 无外部 fetch，浏览器不做来源检查，天然免疫 CORS 与 MIME 问题--这是「file:// 双击即玩」的根基。
+
+## 黑屏防御（构建模板已内置）
+
+- `#diag` 诊断条：HTML 阶段即生效，显示当前协议，游戏启动成功后自动隐藏--黑屏时能看到错误文本而非纯黑。
+- `window.onerror` 捕获（含脚本加载失败分支）写入诊断条。
+- 开发期若黑屏：先看诊断条错误文本 -> 再核对上方「构建后检查清单」-> 确认是否忘记构建。
+
+## 构建与测试的关系
+
+- 测试页 `test/test.html` 自身使用外部 module（动态 `import`），**仍需 http preview 端点打开**；只有游戏主页面 `index.html` 是 `file://` 可玩的。两者职责不同，不冲突。
+- 测试永远针对**源码 modules**；构建产物**不做测试入口**。
+- 构建只在发布/交付前执行；开发迭代验证走测试页或 preview。

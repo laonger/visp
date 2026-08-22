@@ -96,7 +96,7 @@ description: Use when the user has a completed design document and is ready to c
 - **源码约束检查**：游戏模块用真正的 ES module import（`js/main.js` import 所有模块），无循环依赖
 - **验收标准**：`file://` 打开 `index.html` 确认游戏可玩（无黑屏、可交互）
 
-详细构建规范见「游戏构建规范」章节。
+构建执行细节与构建后检查清单（boot 暴露、canvas id 一致）见 `building` 技能；交付验证流程见 `testing` 技能。
 
 ### 第 6 步：输出计划文档
 
@@ -134,12 +134,11 @@ description: Use when the user has a completed design document and is ready to c
 任务 B: 2a -> 2b              fixer 2（文件：path/B*）
 ...
 
-### Wave N+1：游戏构建（1 个任务，串行，集成测试通过后）
-任务 A: 用 run_esbuild 工具构建 index.html（entry=js/main.js, outfile=index.html）
+### Wave N+1：游戏构建（1 个任务，串行，实现完成后）
+任务 A: 按 `building` 技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
 
 ### Wave N+2：游戏验证（1 个任务，串行，构建完成后）
-任务 A: 浏览器打开 index.html 确认游戏可玩（无黑屏、可交互、文字/位置/操作正常）
-（**主 agent 验证以此为准**：打开 index.html + capture_game_preview 截图确认可玩，不强制运行集成测试。）
+任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩，不强制运行集成测试）
 
 ## 依赖关系总览
 （ASCII 依赖图，标注串行/并行边界）
@@ -163,7 +162,7 @@ description: Use when the user has a completed design document and is ready to c
 6. **任务自包含**：每个 fixer 任务描述必须完整（目标、文件、接口契约），无需读取其他任务。**描述精简**：只含实现所需的必要契约（导出签名、依赖、约束），不粘贴无关设计文档全文——fixer 调用前主 agent 上下文 5-6 万 tokens，精简描述可显著降低 LLM 消耗与延迟。
 7. **集成测试验证整体**：所有实现完成后，用集成测试验证整体功能，不写单元测试
 8. **最小可编译单元**：每个子步骤完成后的代码应该是可编译的
-9. **子 agent 不做验证**：fixer 写完代码即完成，不静态检查、不运行代码、不"自查"。验收标准 = 代码已就绪。
+9. **子 agent 不做业务验证**：fixer 写完代码即完成，可做语法级静态检查（如 `node --check`），但不运行被测代码、不做业务逻辑验证（与 AGENTS.md「子 agent 禁令」一致）。验收标准 = 代码已就绪。
 10. **浏览器验证不分配给子 agent**：涉及打开 visp-desktop 抽屉/浏览器 UI 的验证步骤，**不得**放入 fixer 任务；统一归主 agent 的最终验证环节（子 agent 无 UI 操作能力，会卡死）。
 11. **任务粒度控制（强制拆分，实测依据）**：fixer 单任务耗时与模块复杂度强相关——简单模块（types/config/levels/audio）<30s，复杂模块（规则引擎/游戏引擎/渲染/测试 harness）5-13 分钟。**拆分是强制规则**：预估实现耗时 >5 分钟的模块必须拆分为更小的子任务（如规则引擎拆成"核心交换/消除"+"特殊块逻辑"；测试 harness 拆成"runner"+"各模块测试组"）；**每个 fixer 任务 ≤2 个文件**；**核心逻辑模块（规则引擎/游戏引擎/渲染/测试 harness）必须拆分为子任务**，禁止单个 fixer 同时承担多个核心文件。拆分后每个子任务仍需满足**文件零重叠**（并行任务文件集合两两不相交）与**接口契约清晰**（任务描述含完整接口契约，fixer 无需读取其他任务）。
 
@@ -171,105 +170,10 @@ description: Use when the user has a completed design document and is ready to c
 
 ## 游戏构建规范
 
-### 根因
-
-浏览器以 `file://` 直接打开 `index.html` 时，**外部** module 脚本（`<script type="module" src="...">`）会被 Chromium 的 CORS 策略**静默拦截且不触发 error 事件** -> 黑屏。
-
-### 方案
-
-构建期把所有 ES module 合并为**单个内联 `<script type="module">`**（无 `src`）嵌进 `index.html`。内联 module 无外部 fetch，浏览器不做来源检查，天然免疫 CORS 与 MIME 问题--这是「file:// 双击即玩」的根基。
-
-### 构建方式
-
-通过内置 **`run_esbuild` 工具**调用 esbuild 独立二进制（不依赖 Node.js），把 ES modules 打包为单个自包含 JS 并注入 HTML 模板：
-
-1. **游戏模块必须用真正的 ES module import**：`js/main.js` 必须 `import` 所有游戏模块（如 `import { createUI } from './ui.js'`），各模块用 `export` 导出。esbuild 只打包从入口 `import` 可达的模块——**不得**依赖"合并后同作用域"的全局变量通信（那是旧 Python 方案的假设）。
-2. `run_esbuild`：参数 `entry`（如 `js/main.js`）、`outfile`（如 `index.html`）、可选 `title`、`minify`。工具内部调用 `esbuild <entry> --bundle --format=iife --tree-shaking=false`，剥离 import/export 生成自包含 JS，注入 HTML 模板（CSS、诊断条、错误捕获、`boot()` 调用），写入 `outfile`。
-3. 构建产物：单个自包含 `index.html`（内联 CSS + 内联 JS，含诊断条与错误捕获）。
-4. ⚠️ 修改 `js/**/*.js` 后**必须重跑构建**才能同步到 `index.html`--"编辑后忘记构建"是此方案典型坑。
-
-### 源码约束（违反则构建报错退出）
-
-- 游戏入口约定为 `js/main.js` 导出 `boot()`；构建后自动追加 `boot()` 调用
-- `boot()` 启动成功后须调用 `window.__gameReady()` 隐藏诊断条
-- 模块依赖不得成环（esbuild 会报错）
-- 各模块用 `import`/`export` 显式声明依赖（真正的 ES module）
-
-### 验收标准
-
-发布前必须用浏览器以 **`file://` 协议直接打开构建产物 `index.html`**，确认游戏可玩（无黑屏、可交互）。**不得跳过、不得用 http 预览替代**。
-
-### 黑屏防御（构建模板已内置）
-
-- `#diag` 诊断条：HTML 阶段即生效，显示当前协议，游戏启动成功后自动隐藏--黑屏时能看到错误文本而非纯黑
-- `window.onerror` 捕获（含脚本加载失败分支）写入诊断条
-- 开发期若黑屏：先看诊断条错误文本 -> 再确认是否忘记构建
-
-### 构建与测试的关系
-
-- 测试页 `test/test.html` 自身使用外部 module（动态 `import`），**仍需 http preview 端点打开**；只有游戏主页面 `index.html` 是 `file://` 可玩的。两者职责不同，不冲突。
-- 测试永远针对**源码 modules**；构建产物**不做测试入口**。
-- 构建只在发布/交付前执行；开发迭代验证走测试页或 preview。
+参见`building`技能
 
 ---
 
 ## 游戏验证规范
 
-### 不做单元测试
-
-开发过程中**不针对单个模块/函数写 `.test.js` 文件**，不写 `js/core/core.test.js` 这类与被测模块同目录的单元测试。
-
-### 只做集成测试
-
-所有实现完成后，在 `test/` 目录下写集成测试，验证多模块协作后的整体功能（而非单个函数行为）。集成测试必须检查：
-
-- **文字显示**：UI 文字（标题、分数、提示、操作说明等）正确显示，无乱码、无缺失、无溢出。
-- **元素位置**：UI 元素（按钮、面板、HUD 等）位置正确，无重叠、无错位、无超出画面。
-- **操作响应**：按键/鼠标/触控操作正常响应，游戏逻辑（移动、攻击、菜单等）按预期工作。
-
-### 测试运行器
-
-项目自带 `test/runner.js`（零依赖原生 runner，提供 `test`/`describe`/`assert` 子集），所有测试从它 import。
-
-### 测试页构建
-
-用 **`run_esbuild` 工具**（`test: true`）构建 `test/test.html`：`entry` 为测试入口（如 `test/test_main.js`，import 所有被测模块 + runner），`outfile` 为 `test/test.html`，`test: true` 生成测试页模板（`#results` 面板、`run()` 入口）。与游戏构建一致，不依赖 Python/Node。
-
-### 入口页
-
-`test/test.html` 即全部测试入口（深色页面，✓绿 ✗红，分组缩进），零安装、零网络。
-
-### 运行方式
-
-在 **visp-desktop 的预览抽屉中打开** `test/test.html`（通过 preview 端点，如 `GET /api/sessions/glm_5.2_ark_toC/preview/test/test.html`）--测试与游戏在同一浏览器引擎（WebView）环境中运行，行为一致；不依赖独立浏览器。
-
-### 测试结果上报协议（必须遵守）
-
-`get_test_results` 工具**不读取** `window.__testResults` / `window.__TEST_RESULTS__` / `#test-results` DOM / `document.title` 等猜测的全局变量。正确协议如下：
-
-- daemon 的 preview 路由在 `test/*.html` 中注入 `TEST_BRIDGE_SCRIPT`，定义 `window.__vispReportTestResults({passed, failed, details})`。
-- 测试页**必须调用** `window.__vispReportTestResults({ passed, failed, details })` 上报结果，由注入桥 `fetch` POST 到 `/api/sessions/{id}/test/results`。
-- 字段：`passed`（通过数）、`failed`（失败数）、`details`（失败详情数组，可选）。
-- 若测试页 10 秒内未上报，注入桥自动 POST `{timeout: true}`，`get_test_results` 会显示 `WARNING: Test timed out`。
-- **必须**：测试脚本在 IIFE 顶部设置 2s 兜底定时器调用上报函数，即使测试中途异常退出也能回传已收集结果。
-
-### 验证职责分离
-
-- **子 agent（fixer）**：只负责实现代码，不写测试。写完即完成，**不做任何验证**（不静态检查、不运行代码）。所有验证归主 agent。
-- **主 agent**：负责浏览器验证。所有子 agent Wave 完成后，**由主 agent 打开 `index.html` 确认游戏可玩**（在 visp-desktop 预览抽屉打开，用 `capture_game_preview` 截图确认棋盘渲染、HUD、交互正常）。
-- **浏览器集成测试（test/test.html）默认跳过**：`test/test.html` 的集成测试环节**默认不执行**（耗时且易超时）。主 agent 验证以"打开 index.html + 截图确认可玩"为准，**不强制**运行 `get_test_results`。仅当用户明确要求时才运行集成测试。
-- **主 agent 验证测试页统一走 `get_test_results`**：当运行集成测试时，测试结果获取**必须**使用 `get_test_results` 工具，**禁止**用 python 像素采样分析测试页截图获取结果（截图仅用于确认页面渲染/布局正常，不用于读取通过/失败数）。
-- **测试页必须保留 2s 兜底上报**：测试脚本在 IIFE 顶部设置兜底定时器调用上报函数（`window.__vispReportTestResults`），即使测试中途异常退出也能回传已收集结果。
-- **浏览器验证不是子 agent 的步骤**：work-plan 拆分时，子 agent 步骤的验收不含"打开抽屉验证"；该步骤归主 agent 的最终验证环节。
-
-### 严禁创建任何 node/其他运行时测试入口
-
-- ❌ 不得新建 `test/run-tests.mjs`、`test/n.mjs` 或任何 `.mjs`/`.js` node 测试入口脚本。
-- ❌ 不得在 `package.json` 添加 `test` 脚本（如 `node --test`、`node test/...`）。
-- ❌ 不得在测试文件或注释中引用/指示 `node test/...` 运行方式。
-- ❌ 不得用 node API（`node:test`/`node:assert`/`process`）或第三方测试库。
-- ✅ 唯一的测试入口是 `test/test.html`（浏览器打开）。
-
-### 发现违禁入口立即清理
-
-若发现项目里存在 node 测试入口或 `node test` 引用，**必须删除**并改为浏览器测试页，不得保留或继续使用。
+参见`testing`技能
