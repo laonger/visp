@@ -37,7 +37,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 - ❌ 禁止 `read_file` 读取图片文件（工具会直接报错拒绝；模型无法从二进制图片判断画面）
 - ✅ 图片的唯一有效验证方式是 `vision` 工具
 
-**黑屏排查顺序**：先看 `#diag` 诊断条错误文本 -> 核对 `building` 技能的构建后检查清单（boot 暴露/canvas id/忘记构建）-> 修复后重建并重新走本流程。
+**黑屏排查顺序**：先调用 `get_browser_errors` 获取页面真实 JS 错误（含 stack，错误桥独立上报，页面崩溃也不丢）-> 再核对 `building` 技能的构建后检查清单（boot 暴露/canvas id/忘记构建）-> 修复后重建并重新走本流程。**禁止**用 vision 猜测黑屏原因（vision 对空白小图误判率高）。
 
 ## 集成测试流程（设计内容驱动，非空即跑）
 
@@ -76,7 +76,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 2. **打开测试页**：在 visp-desktop 预览抽屉中打开 `test/test.html`（preview 端点）--测试与游戏在同一浏览器引擎环境中运行，行为一致；不依赖独立浏览器。
 3. **获取结果（自动等待）**：打开测试页后**直接调用 `get_test_results`**——该工具**内部自动轮询等待最多 20s**（runner 2s 上报 + TEST_BRIDGE 10s 兜底），**无需手动 sleep**、无需反复重试。期间**不得切换预览页面**（切换会重建 iframe，清除 TEST_BRIDGE 的兜底定时器，导致结果永不回传）。
 4. **禁止用 vision 判断测试页**：测试页截图是 **300x150 黑色 canvas 属正常**（测试页不渲染游戏画面，canvas 无尺寸设置时默认 300x150）--**不得**用 vision 截图判断测试页是否加载/测试是否通过，也不得用像素采样分析测试页截图；测试页状态**只能用 `get_test_results` 判断**。
-5. **无结果处理（强制）**：若 `get_test_results` 等待满 20s 仍返回 "No test results available"，**如实报告测试失败**（TODO 标记 `[~] 测试未跑通（原因）`），**禁止**：反复重试、创建替代测试页（如 minimal.html）、改用其他文件名绕道、将未跑通的测试标 `[x]`。
+5. **无结果处理（强制）**：若 `get_test_results` 等待满 20s 仍返回 "No test results available"（工具会自动附带已捕获的浏览器 JS 错误，若无错误可再调 `get_browser_errors` 确认），**如实报告测试失败**（TODO 标记 `[~] 测试未跑通（原因）`），**禁止**：反复重试、创建替代测试页（如 minimal.html）、改用其他文件名绕道、将未跑通的测试标 `[x]`。
 6. **失败处理**：测试**跑通但**有失败用例时，按「失败裁决规则」定性后修复，重建测试页并重新获取结果，受「修复迭代上限」约束。
 
 ### 测试结果上报协议（测试页必须遵守）
