@@ -19,6 +19,7 @@ tokio-stream.workspace = true
 similar = "2"
 monty-pool = "0.0.21"
 monty-types = "0.0.21"
+regex = "1"
 
 [dev-dependencies]
 tempfile = "3"

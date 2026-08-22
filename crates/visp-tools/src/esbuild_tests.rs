@@ -56,3 +56,38 @@ fn truncate_short_and_long() {
     assert!(out.contains("truncated"));
     assert!(out.len() < 200);
 }
+
+#[test]
+fn dom_contract_detects_dangling_getelementbyid() {
+    let bundle = "document.getElementById('gameCanvas');";
+    let html = build_html(bundle, "Game", false);
+    let dangling = check_dom_contract(&html, bundle);
+    assert!(dangling.iter().any(|id| id == "gameCanvas"));
+}
+
+#[test]
+fn dom_contract_no_warning_for_existing_id() {
+    let bundle = "document.getElementById('game');";
+    let html = build_html(bundle, "Game", false);
+    assert!(check_dom_contract(&html, bundle).is_empty());
+}
+
+#[test]
+fn dom_contract_dynamic_created_id_not_reported() {
+    let bundle =
+        "var el = document.createElement('div'); el.id = 'hud'; document.getElementById('hud');";
+    let html = build_html(bundle, "Game", false);
+    assert!(check_dom_contract(&html, bundle).is_empty());
+}
+
+#[test]
+fn dom_contract_query_selector() {
+    let html = build_html("document.querySelector('#game');", "Game", false);
+    assert!(check_dom_contract(&html, "document.querySelector('#game');").is_empty());
+    let html = build_html("document.querySelector('#missing');", "Game", false);
+    assert!(
+        check_dom_contract(&html, "document.querySelector('#missing');")
+            .iter()
+            .any(|id| id == "missing")
+    );
+}

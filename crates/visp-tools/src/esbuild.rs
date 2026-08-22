@@ -1,5 +1,7 @@
 use async_trait::async_trait;
+use regex::Regex;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -169,17 +171,24 @@ impl Tool for RunEsbuildTool {
                 parent.display()
             ));
         }
-        if let Err(e) = std::fs::write(&out_path, html) {
+        if let Err(e) = std::fs::write(&out_path, &html) {
             return ToolResult::error(format!("failed to write {}: {e}", out_path.display()));
         }
 
         let size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
-        ToolResult::success(format!(
+        let mut msg = format!(
             "written: {} ({} bytes, {} modules bundled)",
             out_path.display(),
             size,
             bundle.lines().count()
-        ))
+        );
+        // 静态校验产物 HTML 的 DOM id 悬空引用（不执行代码），追加警告但不阻断构建
+        for id in check_dom_contract(&html, &bundle) {
+            msg.push_str(&format!(
+                "\n⚠ DOM 契约警告: 代码引用了产物中不存在的元素 id \"{id}\"（运行时将得到 null，可能引发 TypeError 黑屏）。模板提供的 canvas id 是 \"game\"，请修正代码中的 id 引用。"
+            ));
+        }
+        ToolResult::success(msg)
     }
 }
 
@@ -295,6 +304,66 @@ fn build_html(bundle: &str, title: &str, is_test: bool) -> String {
 </html>
 "#
     )
+}
+
+/// 静态校验产物 HTML 中的 DOM id 悬空引用（不执行代码）。
+///
+/// 「存在的 id」= HTML 静态 `id="..."` 属性 ∪ bundle 中 JS 动态创建的 id
+/// （`id: 'x'`、`.id = 'x'`、`id = 'x'`、`setAttribute('id', 'x')`）；
+/// 「引用的 id」= `getElementById('x')` / `querySelector('#x')`（复合选择器取首个 # 后的 token）。
+/// 返回悬空 id 列表（引用集合 − 存在集合）。校验失败（正则编译异常）时返回空列表，
+/// 静默跳过校验，不阻断构建。
+fn check_dom_contract(html: &str, bundle: &str) -> Vec<String> {
+    let Some(existing) = collect_existing_ids(html, bundle) else {
+        return Vec::new();
+    };
+    let Some(referenced) = collect_referenced_ids(html) else {
+        return Vec::new();
+    };
+    referenced.difference(&existing).cloned().collect()
+}
+
+/// 用正则提取所有捕获组 1；正则编译失败返回 None（调用方静默跳过校验）。
+fn extract_ids(pattern: &str, text: &str) -> Option<Vec<String>> {
+    let re = Regex::new(pattern).ok()?;
+    Some(re.captures_iter(text).map(|c| c[1].to_string()).collect())
+}
+
+/// 收集产物中「存在的 id」：HTML 静态属性 + bundle 中 JS 动态创建。
+fn collect_existing_ids(html: &str, bundle: &str) -> Option<BTreeSet<String>> {
+    let mut set = BTreeSet::new();
+    // HTML 静态属性形式
+    for pat in [r#"id="([^"]+)""#, r#"id='([^']+)'"#] {
+        for id in extract_ids(pat, html)? {
+            set.insert(id);
+        }
+    }
+    // JS 动态创建：对象字面量 / 赋值 / setAttribute
+    for pat in [
+        r#"id:\s*['"]([^'"]+)['"]"#,
+        r#"\.id\s*=\s*['"]([^'"]+)['"]"#,
+        r#"id\s*=\s*['"]([^'"]+)['"]"#,
+        r#"setAttribute\(\s*['"]id['"]\s*,\s*['"]([^'"]+)['"]\s*\)"#,
+    ] {
+        for id in extract_ids(pat, bundle)? {
+            set.insert(id);
+        }
+    }
+    Some(set)
+}
+
+/// 收集产物中「引用的 id」：getElementById / querySelector(#id)。
+fn collect_referenced_ids(html: &str) -> Option<BTreeSet<String>> {
+    let mut set = BTreeSet::new();
+    for pat in [
+        r#"getElementById\(\s*['"]([^'"]+)['"]\s*\)"#,
+        r#"querySelector\(\s*['"]#([a-zA-Z0-9_-]+)['"]\s*\)"#,
+    ] {
+        for id in extract_ids(pat, html)? {
+            set.insert(id);
+        }
+    }
+    Some(set)
 }
 
 #[cfg(test)]
