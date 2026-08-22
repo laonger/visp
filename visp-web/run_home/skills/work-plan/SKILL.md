@@ -75,6 +75,7 @@ description: Use when the user has a completed design document and is ready to c
 - **依赖基础类型/接口的先行 Wave**：先完成共享类型/接口定义（通常 1 个任务），后续 Wave 才能并行
 - 标注每个 Wave 的并行任务数量与**每个任务的 fixer 分配**（任务 A -> fixer 1，任务 B -> fixer 2 ...）
 - **写冲突检查**：并行启动前必须再次确认各 fixer 任务的文件集合不相交
+- **集成测试必须入 Wave**：若第 4 步测试场景清单非空，Wave 结构**必须**包含"集成测试"步骤（位于构建 Wave 之后、交付验证 Wave 之前，串行，主 agent 执行）--禁止只规划清单不规划执行步骤
 
 ### 第 4 步：规划集成测试场景
 
@@ -133,8 +134,11 @@ description: Use when the user has a completed design document and is ready to c
 ### Wave N+1：游戏构建（1 个任务，串行，实现完成后）
 任务 A: 按 `building` 技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
 
-### Wave N+2：游戏验证（1 个任务，串行，构建完成后）
-任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）；若「测试场景规划」清单非空，先运行集成测试（get_test_results）再交付验证
+### Wave N+2：集成测试（测试场景清单非空时必做，串行，构建完成后）
+任务 A: 按 `testing` 技能构建 test/test.html 并运行集成测试（get_test_results），断言「测试场景规划」清单全部通过；失败按 testing 技能「失败裁决规则」修复，受「修复迭代上限」约束
+
+### Wave N+3：交付验证（1 个任务，串行，集成测试通过后）
+任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）
 
 ## 依赖关系总览
 （ASCII 依赖图，标注串行/并行边界）
