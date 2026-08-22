@@ -218,8 +218,8 @@ const TEST_BRIDGE_SCRIPT: &str = "<script>
     reported = true;
     var fallback = readFallbackResults();
     var payload = fallback
-      ? { timeout: false, errors: errors, bodyText: document.body ? document.body.innerText.substring(0, 5000) : '' }
-      : { timeout: true, errors: errors, bodyText: document.body ? document.body.innerText.substring(0, 5000) : '' };
+      ? { timeout: false, errors: errors, body_text: document.body ? document.body.innerText.substring(0, 5000) : '' }
+      : { timeout: true, errors: errors, body_text: document.body ? document.body.innerText.substring(0, 5000) : '' };
     if (fallback) {
       if (fallback.passed !== undefined) payload.passed = fallback.passed;
       if (fallback.failed !== undefined) payload.failed = fallback.failed;
