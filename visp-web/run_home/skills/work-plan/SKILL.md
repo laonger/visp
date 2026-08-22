@@ -93,7 +93,14 @@ description: Use when the user has a completed design document and is ready to c
 
 ### 第 5 步：规划游戏构建
 
-所有实现和集成测试完成后，执行游戏构建。构建执行细节与构建后检查清单（boot 暴露、canvas id 一致）见 `building` 技能；交付验证流程见 `testing` 技能。
+所有实现和集成测试完成后，执行游戏构建。规划阶段需确认（**摘要，详细规范见 `building` 技能**）：
+
+- **构建方式**：通过 `run_esbuild` 工具调用 esbuild 独立二进制（不依赖 Node.js）
+- **构建产物**：单个自包含 `index.html`（内联 CSS + JS），`file://` 双击即玩
+- **源码约束检查**：游戏模块用真正的 ES module import（`js/main.js` import 所有模块），无循环依赖
+- **验收标准**：`file://` 打开 `index.html` 确认游戏可玩（无黑屏、可交互）
+
+构建后检查清单（boot 暴露、canvas id 一致）与详细执行细节见 `building` 技能；交付验证流程见 `testing` 技能。
 
 ### 第 6 步：输出计划文档
 
