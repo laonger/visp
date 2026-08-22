@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""build_inline.py — 沙箱纯计算版：将 files 字典（path -> content）中的
+"""⚠️ 已废弃（DEPRECATED）：本脚本是旧版 Python 合并打包方案，已被 `run_esbuild` 工具（esbuild IIFE 打包）取代。
+
+- 构建一律使用 `run_esbuild` 工具（见 `building` 技能），不要使用本脚本。
+- 本文件仅保留供 `crates/visp-tools` 的 `test_build_inline_end_to_end` 测试引用（验证 run_python 沙箱能力），不作为构建路径。
+- 与新版方案的差异：本脚本产出 `<script type="module">` 内联（需 `window.boot = boot` 暴露），esbuild 方案为 IIFE 内联（模板自动追加 boot() 调用）。
+
+build_inline.py — 沙箱纯计算版：将 files 字典（path -> content）中的
 ES module 按依赖拓扑序合并为一个内联 <script type="module"> 的 index.html。
 
 由 visp 的 run_python 工具执行（files 参数注入为沙箱内 `files` 字典）：

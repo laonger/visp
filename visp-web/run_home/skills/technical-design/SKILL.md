@@ -1,6 +1,6 @@
 ---
 name: technical-design
-description: Use when the user discusses requirements, designs a feature, or performs technical design - especially medium-to-complex work involving multiple modules, architectural decisions, or new package creation. Triggers include "设计一个...", "讨论一下...", "我们讨论下...", "开始设计", "怎么实现...", "需求讨论". Guides a structured workflow: understand current state -> write design doc (no code) -> multi-round systematic reflection -> self-resolve issues -> USER_QUERY for unresolvable -> finalize design. NOT for simple single-file changes or bug fixes. This skill is self-contained - no external rules needed.
+description: Use when the user discusses requirements, designs a feature, or performs technical design - especially medium-to-complex work involving multiple modules, architectural decisions, or new package creation. Triggers include "设计一个...", "讨论一下...", "我们讨论下...", "开始设计", "怎么实现...", "需求讨论". Guides a structured workflow: understand current state -> write design doc (no code) -> multi-round systematic reflection -> self-resolve issues -> USER_QUERY for unresolvable -> finalize design. NOT for simple single-file changes or bug fixes. Cross-cutting rules (sub-agent bans, verification bans) live in AGENTS.md.
 ---
 
 # Technical Design & Discussion Workflow
@@ -15,7 +15,7 @@ description: Use when the user discusses requirements, designs a feature, or per
 
 **应该包含**：架构概览、数据流/流程图、模块职责、依赖关系、技术选型理由、关键设计决策、输入输出规范、边界情况处理策略、影响范围分析。
 
-**不应该包含**：具体代码实现、函数签名、SQL 语句、配置文件示例、详细 API 参数列表（接口规范文档除外）。
+**不应该包含**：具体代码实现、函数签名、数据库查询语句、配置文件示例、详细 API 参数列表（接口规范文档除外）。
 
 **例外**：接口规范文档的输入输出格式、技术调研的库用法、设计模式的伪代码可包含**说明性示例**，而非实现性代码。
 
@@ -43,10 +43,10 @@ description: Use when the user discusses requirements, designs a feature, or per
 
 视觉品质与功能正确性同等重要。设计文档必须定义以下美术规格，作为渲染/UI 模块的实现依据：
 
-1. **配色板**：背景色、棋盘底色、每种宝石/元素的具体颜色（hex 值）、强调色（选中/连击高亮）、文字颜色。颜色须在深色背景上有足够对比度与辨识度。
+1. **配色板**：背景色、主场景底色、每种游戏元素的具体颜色（hex 值）、强调色（选中/连击高亮）、文字颜色。颜色须在深色背景上有足够对比度与辨识度。
 2. **元素造型**：每种游戏元素（宝石/方块/角色）的绘制风格描述：径向渐变主体（亮心暗边）、高光位置（左上椭圆）、边缘暗部、描边与外发光。禁止纯色扁平几何图形。
 3. **UI 风格**：HUD/面板/按钮的视觉处理（半透明面板、圆角、发光强调、字体层级），整体风格统一。
-4. **特效风格**：消除/得分/连击的反馈视觉（粒子颜色与形态、飘字动画、屏幕反馈）。
+4. **特效风格**：消除/命中/得分/连击的反馈视觉（粒子颜色与形态、飘字动画、屏幕反馈）。
 5. **参考图**：若用户提供了参考图（截图/照片），必须先用 `vision` 工具分析参考图（prompt 附带 `<image: 路径>` 标记），提取其配色、造型、光影特征后落成上述规格，而非凭空想象。
 
 ### 可测性架构契约（设计文档必含，测试可行的前提）
@@ -149,10 +149,10 @@ description: Use when the user discusses requirements, designs a feature, or per
 
 **交互边界**：
 - 模块 A 调用模块 B 时的接口是否明确？
-- 并发模型是否清晰（锁、share、ownership）？
+- 并发/共享状态模型是否清晰？
 
 **错误路径**：
-- 异常情况如何处理（目录不存在、网络断开、用户取消）？
+- 异常情况如何处理（资源不存在、网络断开、用户取消）？
 - 错误类型是否覆盖所有场景？
 
 **实现可行性**：
@@ -248,16 +248,25 @@ description: Use when the user discusses requirements, designs a feature, or per
 ## N+1. 美术规格
 （配色板 hex 值、元素造型风格、UI 风格、特效风格；有参考图时为提取结果）
 
-## N+2. 依赖关系
+## N+2. 可测性架构契约
+（随机源注入方式、update(dt) 同步步进接口、状态暴露方式、动画步进方式）
+
+## N+3. 规则不变式与交互声明
+（每条不变式：布尔谓词 + 状态变量 + "违反时玩家看到什么"；交互声明：操作 + 预期状态变化）
+
+## N+4. 动画时序规格
+（每个动画：时长上限/响应预算、同步组、状态机迁移）
+
+## N+5. 依赖关系
 （模块间依赖图，必须是单向 DAG）
 
-## N+3. 核心数据流
+## N+6. 核心数据流
 （流程图 + 说明）
 
-## N+4. 并行开发规划
+## N+7. 并行开发规划
 （哪些模块可并行、哪些必须串行、依赖基础类型的先后顺序）
 
-## N+5. 不做什么
+## N+8. 不做什么
 
-## N+6. 验收标准
+## N+9. 验收标准
 ```

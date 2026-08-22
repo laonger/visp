@@ -1,6 +1,6 @@
 ---
 name: work-plan
-description: Use when the user has a completed design document and is ready to create an implementation work plan. Triggers include "写工作计划", "创建实施计划", "进入实施阶段", "开始执行", "怎么拆分任务". Converts design docs into wave-parallelized implementation steps with integration test cases. Each wave task is assigned to one fixer agent; tasks within a wave are file-disjoint and self-contained so multiple fixers can code in parallel. Self-contained - no external rules needed.
+description: Use when the user has a completed design document and is ready to create an implementation work plan. Triggers include "写工作计划", "创建实施计划", "进入实施阶段", "开始执行", "怎么拆分任务". Converts design docs into wave-parallelized implementation steps with integration test cases. Each wave task is assigned to one fixer agent; tasks within a wave are file-disjoint and self-contained so multiple fixers can code in parallel. Cross-cutting rules (sub-agent bans, verification bans) live in AGENTS.md.
 ---
 
 # Work Plan & Implementation Workflow
@@ -54,7 +54,7 @@ description: Use when the user has a completed design document and is ready to c
 
 将实现工作拆解为步骤（Steps）和子步骤（Sub-steps）：
 
-1. 每个子步骤对应一个独立的实现步骤（不写单元测试）
+1. 每个子步骤对应一个独立的实现步骤（开发期不写伴随测试，测试在实现完成后统一编写）
 2. 按依赖关系排序：
    - 基础类型/接口定义 在最前（后续模块依赖它们）
    - 独立模块可以并行
@@ -92,14 +92,7 @@ description: Use when the user has a completed design document and is ready to c
 
 ### 第 5 步：规划游戏构建
 
-所有实现和集成测试完成后，执行游戏构建。规划阶段需确认：
-
-- **构建方式**：通过 `run_esbuild` 工具调用 esbuild 独立二进制（不依赖 Node.js）
-- **构建产物**：单个自包含 `index.html`（内联 CSS + JS）
-- **源码约束检查**：游戏模块用真正的 ES module import（`js/main.js` import 所有模块），无循环依赖
-- **验收标准**：`file://` 打开 `index.html` 确认游戏可玩（无黑屏、可交互）
-
-构建执行细节与构建后检查清单（boot 暴露、canvas id 一致）见 `building` 技能；交付验证流程见 `testing` 技能。
+所有实现和集成测试完成后，执行游戏构建。构建执行细节与构建后检查清单（boot 暴露、canvas id 一致）见 `building` 技能；交付验证流程见 `testing` 技能。
 
 ### 第 6 步：输出计划文档
 
@@ -141,7 +134,7 @@ description: Use when the user has a completed design document and is ready to c
 任务 A: 按 `building` 技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
 
 ### Wave N+2：游戏验证（1 个任务，串行，构建完成后）
-任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）；若第 4 步测试场景清单非空，先运行集成测试（get_test_results）再交付验证
+任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）；若「测试场景规划」清单非空，先运行集成测试（get_test_results）再交付验证
 
 ## 依赖关系总览
 （ASCII 依赖图，标注串行/并行边界）
@@ -163,20 +156,8 @@ description: Use when the user has a completed design document and is ready to c
 4. **独立模块并行**：不同包或不同文件的独立模块可在同一个 Wave 中并行，**每个任务分配一个 fixer**
 5. **文件零重叠**：并行 fixer 任务的文件/目录集合必须两两不相交--冲突任务要么合并、要么改派到串行 Wave
 6. **任务自包含**：每个 fixer 任务描述必须完整（目标、文件、接口契约），无需读取其他任务。**描述精简**：只含实现所需的必要契约（导出签名、依赖、约束），不粘贴无关设计文档全文——fixer 调用前主 agent 上下文 5-6 万 tokens，精简描述可显著降低 LLM 消耗与延迟。
-7. **集成测试验证整体**：所有实现完成后，用集成测试验证整体功能，不写单元测试
+7. **集成测试验证整体**：所有实现完成后，在 `test/` 目录统一写集成测试验证整体功能（开发期不写伴随测试）
 8. **最小可编译单元**：每个子步骤完成后的代码应该是可编译的
-9. **子 agent 不做业务验证**：fixer 写完代码即完成，可做语法级静态检查（如 `node --check`），但不运行被测代码、不做业务逻辑验证（与 AGENTS.md「子 agent 禁令」一致）。验收标准 = 代码已就绪。
+9. **子 agent 不做业务验证**：fixer 写完代码即完成，可做语法级静态检查（如 `node --check`），但不运行被测代码、不做业务逻辑验证（规则见 AGENTS.md「子 agent 禁令」）。验收标准 = 代码已就绪。
 10. **浏览器验证不分配给子 agent**：涉及打开 visp-desktop 抽屉/浏览器 UI 的验证步骤，**不得**放入 fixer 任务；统一归主 agent 的最终验证环节（子 agent 无 UI 操作能力，会卡死）。
 11. **任务粒度控制（强制拆分，实测依据）**：fixer 单任务耗时与模块复杂度强相关——简单模块（types/config/levels/audio）<30s，复杂模块（规则引擎/游戏引擎/渲染/测试 harness）5-13 分钟。**拆分是强制规则**：预估实现耗时 >5 分钟的模块必须拆分为更小的子任务（如规则引擎拆成"核心交换/消除"+"特殊块逻辑"；测试 harness 拆成"runner"+"各模块测试组"）；**每个 fixer 任务 ≤2 个文件**；**核心逻辑模块（规则引擎/游戏引擎/渲染/测试 harness）必须拆分为子任务**，禁止单个 fixer 同时承担多个核心文件。拆分后每个子任务仍需满足**文件零重叠**（并行任务文件集合两两不相交）与**接口契约清晰**（任务描述含完整接口契约，fixer 无需读取其他任务）。
-
----
-
-## 游戏构建规范
-
-参见`building`技能
-
----
-
-## 游戏验证规范
-
-参见`testing`技能

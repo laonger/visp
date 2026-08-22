@@ -1,6 +1,6 @@
 ---
 name: building
-description: 游戏构建与打包工作流。Use when all modules are coded and ready to build the deliverable index.html, after modifying js files and needing a rebuild, when build fails, or when the built page is black-screen. Triggers include "构建", "打包", "重新构建", "交付", "run_esbuild", "esbuild", "黑屏", "file://". Covers build steps, post-build checklist (boot exposure, canvas id), and black-screen defense. Self-contained - no external rules needed.
+description: 游戏构建与打包工作流。Use when all modules are coded and ready to build the deliverable index.html, after modifying js files and needing a rebuild, when build fails, or when the built page is black-screen. Triggers include "构建", "打包", "重新构建", "交付", "run_esbuild", "esbuild", "黑屏", "file://". Covers build steps, post-build checklist (boot exposure, canvas id), and black-screen defense. Cross-cutting rules (sub-agent bans, verification bans) live in AGENTS.md.
 ---
 
 # 游戏构建工作流
@@ -95,6 +95,6 @@ description: 游戏构建与打包工作流。Use when all modules are coded and
 
 ## 构建与测试的关系
 
-- 测试页 `test/test.html` 自身使用外部 module（动态 `import`），**仍需 http preview 端点打开**；只有游戏主页面 `index.html` 是 `file://` 可玩的。两者职责不同，不冲突。
-- 测试永远针对**源码 modules**；构建产物**不做测试入口**。
+- 测试页 `test/test.html` 由 `run_esbuild`（`test: true`）打包为**内联 IIFE**（与游戏页同机制），需经 http preview 端点打开的原因是测试结果桥（TEST_BRIDGE 注入与回传）依赖 daemon 的 preview 路由，而非 CORS。
+- 测试永远针对**源码 modules**；游戏构建产物 `index.html` 不做测试入口。
 - 构建只在发布/交付前执行；开发迭代验证走测试页或 preview。

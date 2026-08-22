@@ -1,6 +1,6 @@
 ---
 name: testing
-description: 游戏测试与验证工作流。Use when verifying game playability before delivery, taking screenshots to confirm rendering, investigating black-screen or visual issues reported by the user, or running integration tests and reading test results. Triggers include "测试", "验证", "验收", "黑屏", "截图", "vision", "get_test_results", "集成测试", "test.html". Covers the delivery verification flow (vision + real interaction), integration test protocol, and test page rules. Self-contained - no external rules needed.
+description: 游戏测试与验证工作流。Use when verifying game playability before delivery, taking screenshots to confirm rendering, investigating black-screen or visual issues reported by the user, or running integration tests and reading test results. Triggers include "测试", "验证", "验收", "黑屏", "截图", "vision", "get_test_results", "集成测试", "test.html". Covers the delivery verification flow (vision + real interaction), integration test protocol, and test page rules. Cross-cutting rules (sub-agent bans, verification bans) live in AGENTS.md.
 ---
 
 # 游戏测试与验证工作流
@@ -9,7 +9,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 
 - 交付前验证游戏可玩（主流程，每个项目必走）
 - 用户反馈黑屏/显示异常/交互失灵时排查验证
-- 用户明确要求运行集成测试并获取结果
+- 测试场景清单非空时运行集成测试（见「集成测试流程」）
 
 **前置条件**：构建已完成（`index.html` 已产出，见 `building` 技能）。
 
@@ -41,14 +41,14 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 
 ## 集成测试流程（设计内容驱动，非空即跑）
 
-**启用策略**：work-plan 第 4 步生成的测试场景清单（来自设计文档的「规则不变式」+「交互声明」）**非空即必跑**--含动画/交互声明的项目天然非空；纯静态项目清单自然为空。启用与否在用户审批计划时可见。**不再"默认跳过"**。
+**启用策略**：work-plan「测试场景规划」生成的测试场景清单（来自设计文档的「规则不变式」+「交互声明」）**非空即必跑**--含动画/交互声明的项目天然非空；纯静态项目清单自然为空。启用与否在用户审批计划时可见。
 
 **测试场景来源**：设计文档「规则不变式」每条映射一个时序/状态断言测试；「交互声明」每个操作映射一个交互测试。测试场景清单由 work-plan 规划时生成。
 
 ### 时序测试（同步步进，禁止真实等待）
 
 - 直接 import 被测模块（引擎/状态机），**同步调用 `update(dt)` 步进**（如 600 帧循环），在多个时刻断言「规则不变式」的每一条。
-- **禁止真实等待**（`setTimeout`/`sleep` 等）--同步步进 <1s 完成，不依赖真实时间，这是测试"快"的根基。
+- **测试代码内禁止用真实等待推进游戏时间或等待断言成立**（`setTimeout`/`sleep` 等）--同步步进 `update(dt)` 模拟时间流逝，<1s 完成，不依赖真实时间，这是测试"快"的根基。上报兜底定时器（见「测试结果上报协议」）不在此列。
 - 断言动画在声明时长内完成状态迁移（卡顿/死循环检测）：步进超过时长上限后，状态必须离开过渡态。
 - 随机路径用种子 rng（可测性契约），断言确定性。
 
@@ -74,7 +74,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 
 1. **测试页构建**：用 `run_esbuild` 工具（`test: true`）构建 `test/test.html`：`entry` 为测试入口（如 `test/test.js`，import 所有被测模块 + runner），`outfile` 为 `test/test.html`，`test: true` 生成测试页模板（`#results` 面板、`run()` 入口）。
 2. **打开测试页**：在 visp-desktop 预览抽屉中打开 `test/test.html`（preview 端点）--测试与游戏在同一浏览器引擎环境中运行，行为一致；不依赖独立浏览器。
-3. **获取结果**：等待约 12s 后调用 `get_test_results` 工具获取结果。**结果获取必须走 `get_test_results`**，禁止用像素采样分析测试页截图获取结果（截图仅用于确认页面渲染/布局）。
+3. **获取结果**：等待约 12s 后调用 `get_test_results` 工具获取结果（真实等待：测试页在浏览器中真实执行所需时间，与测试代码内禁止真实等待是两回事）。**结果获取必须走 `get_test_results`**，禁止用像素采样分析测试页截图获取结果（截图仅用于确认页面渲染/布局）。
 4. **失败处理**：按「失败裁决规则」定性后修复，重建测试页并重新获取结果，受「修复迭代上限」约束。
 
 ### 测试结果上报协议（测试页必须遵守）
@@ -96,13 +96,13 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 
 ## 测试编写规范
 
-### 不做单元测试
+### 不做开发期伴随测试
 
-开发过程中**不针对单个模块/函数写 `.test.js` 文件**（如 `js/core/core.test.js` 这类与被测模块同目录的单元测试）。
+开发过程中**不写伴随式测试**：`js/` 源码目录下不出现 `.test.js` 文件，fixer 任务不含任何测试编写。所有测试在实现完成后由主 agent 在 `test/` 目录统一编写。
 
 ### 只做集成测试
 
-所有实现完成后，在 `test/` 目录下写集成测试，验证多模块协作后的整体功能（而非单个函数行为）。集成测试必须覆盖：
+所有实现完成后，在 `test/` 目录下写集成测试，验证多模块协作后的整体功能。**粒度按验证需要定**：可 import 单个模块做同步步进断言（时序测试），也可组合多模块验证协作（交互测试）--不做的是"开发期伴随测试"，不是"模块级断言"。集成测试必须覆盖：
 
 - **文字显示**：UI 文字（标题、分数、提示、操作说明等）正确显示，无乱码、无缺失、无溢出。
 - **元素位置**：UI 元素（按钮、面板、HUD 等）位置正确，无重叠、无错位、无超出画面。
