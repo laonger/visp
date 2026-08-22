@@ -104,6 +104,30 @@ pub async fn children(
 }
 
 /// GET /sessions/:id/images/:filename - serve image files from the session's
+/// 解析图片文件路径：先查 `{project}/.visp/images/{filename}`，不存在则回退
+/// `{project}/{filename}`（项目根，兼容主 agent 复制截图到项目根的场景）。
+/// 返回可安全服务的文件路径；两处都不存在或存在路径穿越风险时返回 None。
+fn resolve_image_path(
+    project_path: &std::path::Path,
+    filename: &str,
+) -> Option<std::path::PathBuf> {
+    let project_canon = project_path.canonicalize().ok()?;
+
+    let safe_within = |candidate: std::path::PathBuf| -> Option<std::path::PathBuf> {
+        if !candidate.exists() {
+            return None;
+        }
+        let canonical = candidate.canonicalize().ok()?;
+        if !canonical.starts_with(&project_canon) {
+            return None; // path traversal denied
+        }
+        Some(canonical)
+    };
+
+    let in_images = project_path.join(".visp").join("images").join(filename);
+    safe_within(in_images).or_else(|| safe_within(project_path.join(filename)))
+}
+
 /// project `.visp/images/` directory. Used by the web frontend to display
 /// LLM-generated images (base64-decoded and saved by the provider).
 pub async fn image(
@@ -117,32 +141,12 @@ pub async fn image(
         .get(&id)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
 
-    let image_path = session
-        .project_path
-        .join(".visp")
-        .join("images")
-        .join(&filename);
-
-    if !image_path.exists() {
+    let Some(canonical) = resolve_image_path(&session.project_path, &filename) else {
         return Err((
             StatusCode::NOT_FOUND,
             format!("image not found: {filename}"),
         ));
-    }
-
-    // Prevent path traversal
-    let canonical = image_path
-        .canonicalize()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let images_dir = session
-        .project_path
-        .join(".visp")
-        .join("images")
-        .canonicalize()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if !canonical.starts_with(&images_dir) {
-        return Err((StatusCode::FORBIDDEN, "path traversal denied".into()));
-    }
+    };
 
     let bytes = std::fs::read(&canonical)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -419,5 +423,53 @@ mod tests {
         // serde skip_serializing_if：序列化后 JSON 不含 images_json 字段
         let json = serde_json::to_string(&dto).unwrap();
         assert!(!json.contains("images_json"));
+    }
+
+    #[test]
+    fn test_resolve_image_path_in_images_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let images_dir = project.join(".visp").join("images");
+        std::fs::create_dir_all(&images_dir).unwrap();
+        std::fs::write(images_dir.join("shot.png"), b"png").unwrap();
+
+        let resolved = resolve_image_path(project, "shot.png");
+        let p = resolved.expect("should resolve from .visp/images");
+        assert_eq!(p.file_name().unwrap(), "shot.png");
+        assert!(p.starts_with(&images_dir.canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn test_resolve_image_path_falls_back_to_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        // 项目根有 screenshot.png（主 agent 复制场景），.visp/images 为空
+        std::fs::write(project.join("screenshot.png"), b"png").unwrap();
+
+        let resolved = resolve_image_path(project, "screenshot.png");
+        let p = resolved.expect("should fall back to project root");
+        assert_eq!(p.file_name().unwrap(), "screenshot.png");
+        assert_eq!(p, project.join("screenshot.png").canonicalize().unwrap());
+    }
+
+    #[test]
+    fn test_resolve_image_path_missing_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        std::fs::create_dir_all(project.join(".visp").join("images")).unwrap();
+
+        assert!(resolve_image_path(project, "nope.png").is_none());
+    }
+
+    #[test]
+    fn test_resolve_image_path_traversal_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        std::fs::create_dir_all(project.join(".visp").join("images")).unwrap();
+        // 在项目外创建文件，尝试用 ../ 穿越
+        let outside = dir.path().parent().unwrap().join("outside_secret.png");
+        std::fs::write(&outside, b"secret").unwrap();
+
+        assert!(resolve_image_path(project, "../outside_secret.png").is_none());
     }
 }
