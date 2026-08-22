@@ -139,13 +139,15 @@ description: Use when the user has a completed design document and is ready to c
 ...
 
 ### Wave N+1：游戏构建（1 个任务，串行，实现完成后）
-任务 A: 按 `building` 技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
+任务 A: **先调用 `building` skill**，再按该技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
 
 ### Wave N+2：集成测试（测试场景清单非空时必做，串行，构建完成后）
-任务 A: 按 `testing` 技能构建 test/test.html 并运行集成测试（get_test_results），断言「测试场景规划」清单全部通过；失败按 testing 技能「失败裁决规则」修复，受「修复迭代上限」约束
+任务 A: **先调用 `testing` skill**，再按该技能构建 test/test.html 并运行集成测试（get_test_results），断言「测试场景规划」清单全部通过；失败按 testing 技能「失败裁决规则」修复，受「修复迭代上限」约束
 
 ### Wave N+3：交付验证（1 个任务，串行，集成测试通过后）
 任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）
+
+> **执行要求**：每个 Wave 执行前，若该 Wave 标注了技能（`building`/`testing`），必须先调用对应 `skill` 工具加载再执行，不得凭记忆跳过。
 
 ## 依赖关系总览
 （ASCII 依赖图，标注串行/并行边界）

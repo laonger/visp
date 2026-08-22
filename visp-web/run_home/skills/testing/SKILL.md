@@ -72,7 +72,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 
 ### 测试页构建与结果获取
 
-1. **测试页构建**：用 `run_esbuild` 工具（`test: true`）构建 `test/test.html`：`entry` 为测试入口（如 `test/test.js`，import 所有被测模块 + runner），`outfile` 为 `test/test.html`，`test: true` 生成测试页模板（`#results` 面板、`run()` 入口）。
+1. **测试页构建**：用 `run_esbuild` 工具（`test: true`）构建 `test/test.html`：`entry` 为测试入口（如 `test/test.js`，import 所有被测模块 + runner），`outfile` 为 `test/test.html`，`test: true` 生成测试页模板（`#results` 面板、`run()` 入口）。**构建前确认测试入口已暴露 `window.run = run`**（模板末尾自动调用 `run()`，IIFE 打包后 `run` 不在全局作用域会报 `ReferenceError: Can't find variable: run` 崩溃）。
 2. **打开测试页**：在 visp-desktop 预览抽屉中打开 `test/test.html`（preview 端点）--测试与游戏在同一浏览器引擎环境中运行，行为一致；不依赖独立浏览器。
 3. **等待纪律（强制）**：打开测试页后**必须 `sleep 12` 等待测试运行与上报**，期间**不得切换预览页面**（切换会重建 iframe，清除 TEST_BRIDGE 的 10s 兜底定时器，导致结果永不回传）。
 4. **获取结果**：等待满 12s 后调用 `get_test_results` 工具获取结果（真实等待：测试页在浏览器中真实执行所需时间，与测试代码内禁止真实等待是两回事）。**结果获取必须走 `get_test_results`**。

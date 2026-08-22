@@ -76,6 +76,7 @@ description: 游戏构建与打包工作流。Use when all modules are coded and
 2. **boot 逻辑完整**：`boot()` 内部必须完成 canvas 获取（`getElementById('game')`）与游戏装配（创建游戏实例、绑定输入、启动主循环），并调用 `window.__gameReady()` 隐藏诊断条。boot 逻辑缺失/错误同样导致白屏（历史案例：f28 白屏根因即 boot 内部未正确装配）。
 3. **canvas id 一致**：代码中 `getElementById(...)` 引用的 id 必须与构建模板 HTML 中的 canvas id 完全一致（历史案例：`gameCanvas` vs `game`、`game-canvas` vs `game`，均导致黑屏）。
 4. **确认已重新构建**：如果刚修改过 `js/**/*.js`，确认产物包含最新代码。
+5. **测试页入口暴露（构建 test.html 时）**：测试页模板末尾自动调用 `run()`，esbuild 打包为 IIFE 后 `run` 不在外部作用域——必须在测试入口文件（如 `test/test.js`）末尾写 `window.run = run;`，否则报 `ReferenceError: Can't find variable: run` 导致测试页 JS 崩溃、结果永不回传（历史案例：f34 测试页 5 次超时的根因）。
 
 ## 交付验收
 
