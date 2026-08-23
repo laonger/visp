@@ -77,17 +77,20 @@ description: Use when the user has a completed design document and is ready to c
 - **写冲突检查**：并行启动前必须再次确认各 fixer 任务的文件集合不相交
 - **集成测试必须入 Wave**：若第 4 步测试场景清单非空，Wave 结构**必须**包含"集成测试"步骤（位于构建 Wave 之后、交付验证 Wave 之前，串行，主 agent 执行）--禁止只规划清单不规划执行步骤
 
-### 第 4 步：规划集成测试场景
+### 第 4 步：规划测试基础设施（Wave 0 生成）
 
-所有实现完成后统一写集成测试（在 `test/` 目录下），验证整体功能。**测试场景清单 = 设计文档「规则不变式」映射 + 「交互声明」映射**（来源见 `technical-design` 技能），规划阶段需列出：
+**测试前置到 Wave 0**——test.js 是"测试即契约"：把设计文档的「规则不变式」+「交互声明」+接口契约固化为**机器可验证的期望**，fixer 实现时以此为验收参照，实现完成后立即跑测试验证。
 
-- 每个「规则不变式」映射一个时序/状态断言测试（同步步进 `update(dt)` 断言）
-- 每个「交互声明」操作映射一个交互测试（合成事件断言状态变化）
-- 关键功能路径（happy path）：游戏核心循环能跑通
-- 文字显示检查：UI 文字正确显示，无乱码、无缺失、无溢出
-- 元素位置检查：UI 元素位置正确，无重叠、无错位
-- 边界情况：异常输入/状态不崩溃
-- 用表格列出：| # | 测试场景 | 来源（不变式 # / 交互 #） | 简明描述 |
+**Wave 0 的测试基础设施产出**（与基础类型小并行）：
+- `test/runner.js`（零依赖测试运行器，describe/test/assert）
+- `test/test.js`（集成测试——基于设计文档契约：每个「规则不变式」映射一个时序/状态断言测试（同步步进 `update(dt)`）；每个「交互声明」操作映射一个交互测试（合成事件断言状态变化）；另含 happy path/边界情况）
+- `test/test_entry.js`（import 全部被测模块 + runner）
+- **不构建 test.html**（模块未实现，构建延迟到 Wave N+1）
+
+**生成要求**：
+- test.js 断言**完全来自设计文档**（规则不变式 → 用例，机械转换），不依赖实现细节
+- 覆盖：规则不变式全部条目 + 交互声明全部操作 + 关键功能路径 + 边界情况
+- 表格列出：| # | 测试场景 | 来源（不变式 # / 交互 #） | 简明描述 |
 
 **启用策略**：本清单**非空即必跑**（含动画/交互声明的项目天然非空）；纯静态项目清单自然为空。测试执行细节见 `testing` 技能。
 
@@ -130,8 +133,10 @@ description: Use when the user has a completed design document and is ready to c
 
 ## Wave 并行策略（多 fixer 并行）
 
-### Wave 0：基础类型/接口（1 个任务，串行）
-任务 A: 0a -> 0b（共享类型/接口先行，后续 Wave 依赖）
+### Wave 0：基础类型 + 测试基础设施（小并行，串行完成）
+任务 A: 基础类型/接口（config/types/rng，共享类型先行，后续 Wave 依赖）
+任务 B: 测试基础设施——`test/runner.js` + `test/test.js`（基于设计文档契约，见第 4 步）+ `test/test_entry.js`
+（任务 B 不构建 test.html，构建延迟到 Wave N+1；测试即契约，fixer 实现参照）
 
 ### Wave 1：<名称>（N 个并行任务，并行启动 N 个 fixer）
 任务 A: 1a -> 1b -> 1c        fixer 1（文件：path/A*）
@@ -142,7 +147,7 @@ description: Use when the user has a completed design document and is ready to c
 任务 A: **先调用 `building` skill**，再按该技能执行构建与构建后检查（run_esbuild、boot 暴露、canvas id 一致）
 
 ### Wave N+2：集成测试（测试场景清单非空时必做，串行，构建完成后）
-任务 A: **先调用 `testing` skill**，再按该技能构建 test/test.html 并运行集成测试（get_test_results），断言「测试场景规划」清单全部通过；失败按 testing 技能「失败裁决规则」修复，受「修复迭代上限」约束
+任务 A: **先调用 `testing` skill**，再按该技能构建 test/test.html（入口为 Wave 0 生成的 test/test_entry.js）并运行集成测试（get_test_results），断言第 4 步测试清单全部通过；失败按 testing 技能「失败裁决规则」修复，受「修复迭代上限」约束
 
 ### Wave N+3：交付验证（1 个任务，串行，集成测试通过后）
 任务 A: 按 `testing` 技能执行交付验证（打开 index.html + capture_game_preview 截图 + vision 确认可玩）
