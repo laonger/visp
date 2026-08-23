@@ -193,6 +193,11 @@ impl Tool for RunEsbuildTool {
             for w in check_test_contract(&bundle) {
                 msg.push_str(&format!("\n⚠ 测试契约警告: {w}"));
             }
+        } else {
+            // 游戏页专项校验：boot 全局暴露（f21/f49 教训：esbuild IIFE 打包后 boot 不在全局 → 模板调用报 ReferenceError 黑屏）
+            for w in check_boot_contract(&bundle) {
+                msg.push_str(&format!("\n⚠ 构建契约警告: {w}"));
+            }
         }
         ToolResult::success(msg)
     }
@@ -335,6 +340,23 @@ fn check_test_contract(bundle: &str) -> Vec<String> {
         );
     }
     warnings
+}
+
+/// 静态校验游戏页 bundle 的 boot 契约（不执行代码）：
+/// 必须暴露 `window.boot`（esbuild IIFE 打包后 `boot` 不在全局作用域，模板末尾调用 `boot()` 会报
+/// `ReferenceError: Can't find variable: boot` 黑屏——f21/f49 教训）。主入口（js/main.js）末尾应写 `window.boot = boot`。
+/// 返回警告列表（缺失项），校验正常返回空。
+fn check_boot_contract(bundle: &str) -> Vec<String> {
+    if bundle.contains("window.boot") {
+        Vec::new()
+    } else {
+        vec![
+            "游戏页 bundle 缺少 `window.boot` 暴露：esbuild IIFE 打包后 `boot` 不在全局作用域，模板末尾调用 `boot()` \
+             会报 `ReferenceError: Can't find variable: boot` 导致黑屏。请在 js/main.js 末尾写 `window.boot = boot;` \
+             （同时确认 `window.__gameReady` 已调用隐藏诊断条）"
+                .to_string(),
+        ]
+    }
 }
 
 /// 静态校验产物 HTML 中的 DOM id 悬空引用（不执行代码）。

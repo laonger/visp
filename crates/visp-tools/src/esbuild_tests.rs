@@ -137,3 +137,28 @@ fn test_contract_both_missing_warns_twice() {
     let warns = check_test_contract(bundle);
     assert_eq!(warns.len(), 2, "应报上报协议 + run 暴露两条警告: {warns:?}");
 }
+
+#[test]
+fn test_boot_contract_exposed_passes() {
+    // 暴露了 window.boot → 无警告
+    let bundle = "function boot() { window.__gameReady(); } window.boot = boot;";
+    assert!(check_boot_contract(bundle).is_empty());
+}
+
+#[test]
+fn test_boot_contract_missing_warns() {
+    // 未暴露 window.boot（f21/f49 教训）→ 警告含 boot
+    let bundle = "function boot() { initGame(); }";
+    let warns = check_boot_contract(bundle);
+    assert_eq!(warns.len(), 1);
+    assert!(
+        warns[0].contains("window.boot"),
+        "警告应提及 window.boot: {}",
+        warns[0]
+    );
+    assert!(
+        warns[0].contains("boot"),
+        "警告应提及 boot 崩溃: {}",
+        warns[0]
+    );
+}
