@@ -83,9 +83,15 @@ description: Use when the user has a completed design document and is ready to c
 
 **Wave 0 的测试基础设施产出**（与基础类型小并行）：
 - `test/runner.js`（零依赖测试运行器，describe/test/assert）
-- `test/test.js`（集成测试——基于设计文档契约：每个「规则不变式」映射一个时序/状态断言测试（同步步进 `update(dt)`）；每个「交互声明」操作映射一个交互测试（合成事件断言状态变化）；另含 happy path/边界情况）
+- `test/test.js`（集成测试——基于设计文档契约：每个「规则不变式」映射一个时序/状态断言测试（同步步进 `update(dt)`）；每个「交互声明」操作映射一个交互测试（合成事件断言状态变化）；另含 happy path/边界情况；**渲染测试组 R1-R4**（见下））
 - `test/test_entry.js`（import 全部被测模块 + runner）
 - **不构建 test.html**（模块未实现，构建延迟到 Wave N+1）
+
+**渲染测试组（R1-R4，基于「渲染可测性契约」，拦截重影/残留/错位类渲染 bug——f38/f40 教训）**：
+- **R1 状态残留**：动画状态机结束（进入 idle）后动画状态无残留（falling/removal 清空）——逻辑可测（步进 update 断言）
+- **R2 清屏约定**：两帧绘制测试——第二帧只画一个元素，断言其余区域无上次帧残留（离屏 canvas + getImageData 区域对比，容差处理）
+- **R3 坐标一致**：渲染坐标与逻辑坐标换算正确（如格中心 = board 坐标 × 格宽 + 偏移）
+- **R4 边界不崩溃**：对空 snapshot/边界 snapshot（空棋盘、动画中间态）调用渲染不抛异常
 
 **生成要求**：
 - test.js 断言**完全来自设计文档**（规则不变式 → 用例，机械转换），不依赖实现细节
