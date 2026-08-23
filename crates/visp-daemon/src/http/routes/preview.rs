@@ -101,7 +101,7 @@ pub async fn preview_file(
 /// The parent page (Tauri) and the preview iframe are cross-origin, so the
 /// game page listens for a `postMessage` request of type `visp-capture` and
 /// replies with the data URL of the largest canvas (or a fallback snapshot).
-const CAPTURE_BRIDGE_SCRIPT: &str = "<script>
+const CAPTURE_BRIDGE_SCRIPT: &str = r#"<script>
 (function() {
   // visp 截图桥：父页面（可能跨域）通过 postMessage 请求截图。
   window.addEventListener('message', function(e) {
@@ -113,26 +113,85 @@ const CAPTURE_BRIDGE_SCRIPT: &str = "<script>
         canvases.sort(function(a, b) { return b.width * b.height - a.width * a.height; });
         result.dataUrl = canvases[0].toDataURL('image/png');
       } else {
-        // 无 canvas：把 body 画到离屏 canvas
-        var w = Math.max(document.documentElement.clientWidth, document.body ? document.body.scrollWidth : 0);
-        var h = Math.max(document.documentElement.clientHeight, document.body ? document.body.scrollHeight : 0);
-        var c = document.createElement('canvas');
-        c.width = Math.min(w, 1280); c.height = Math.min(h, 720);
-        var ctx = c.getContext('2d');
-        ctx.fillStyle = '#1a1a2e'; ctx.fillRect(0, 0, c.width, c.height);
-        // 基础文本快照（简化）
-        ctx.fillStyle = '#eee'; ctx.font = '16px sans-serif';
-        var text = (document.title || 'game').slice(0, 40);
-        ctx.fillText(text, 16, 32);
-        result.dataUrl = c.toDataURL('image/png');
+        // 无 canvas：整页快照（真实渲染，含文字/布局/错误条），而非假图。
+        // 等待 DOM 就绪（最多 3s），避免在加载中截到空白。
+        var deadline = Date.now() + 3000;
+        (function waitReady() {
+          if (document.readyState === 'complete' || Date.now() >= deadline) {
+            capturePageSnapshot(result);
+          } else {
+            setTimeout(waitReady, 100);
+          }
+        })();
+        return; // 快照完成后再 postMessage
       }
     } catch (err) {
       result.error = String(err && err.message || err);
     }
     if (e.source && e.source.postMessage) e.source.postMessage(result, '*');
   });
+
+  function capturePageSnapshot(result) {
+    try {
+      var w = Math.max(document.documentElement.clientWidth, document.body ? document.body.scrollWidth : 0, 640);
+      var h = Math.max(document.documentElement.clientHeight, document.body ? document.body.scrollHeight : 0, 400);
+      w = Math.min(w, 1280); h = Math.min(h, 720);
+      var c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      var ctx = c.getContext('2d');
+      // 底色按页面实际背景（从 body/computed style 取，失败回退深色）
+      var bg = '#000';
+      try {
+        var bs = getComputedStyle(document.body);
+        if (bs.backgroundColor && bs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bs.backgroundColor !== 'transparent') bg = bs.backgroundColor;
+      } catch (_) {}
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+      // SVG foreignObject 渲染整页 DOM（dom-to-image 技巧，无第三方库）。
+      // 跨域 iframe 内容会留空，但本页文字/布局/背景/诊断条可截到。
+      try {
+        var xml = new XMLSerializer().serializeToString(document);
+        var data = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
+          '<foreignObject width="100%" height="100%">' + xml + '</foreignObject></svg>'
+        );
+        var img = new Image();
+        img.onload = function() { ctx.drawImage(img, 0, 0, w, h); result.dataUrl = c.toDataURL('image/png'); post(); };
+        img.onerror = function() { textSnapshot(result, c, ctx); };
+        img.src = data;
+        return;
+      } catch (_) { textSnapshot(result, c, ctx); return; }
+    } catch (err) {
+      result.error = String(err && err.message || err);
+      post();
+    }
+  }
+
+  // 文本兜底：SVG 渲染不可用时，把页面可见文本（标题/诊断条/错误信息）画出来
+  function textSnapshot(result, c, ctx) {
+    try {
+      ctx.fillStyle = '#eee'; ctx.font = '16px sans-serif';
+      var text = (document.title || 'page').slice(0, 60);
+      ctx.fillText(text, 16, 32);
+      var bodyText = (document.body && document.body.innerText || '').slice(0, 2000);
+      if (bodyText) {
+        var lines = bodyText.split('\n').slice(0, 20);
+        for (var i = 0; i < lines.length; i++) {
+          ctx.fillText(lines[i].slice(0, 100), 16, 60 + i * 20);
+        }
+      }
+      result.dataUrl = c.toDataURL('image/png');
+    } catch (err) {
+      result.error = String(err && err.message || err);
+    }
+    post();
+  }
+
+  function post() {
+    try { if (e.source && e.source.postMessage) e.source.postMessage(result, '*'); } catch (_) {}
+  }
 })();
-</script>";
+</script>"#;
 
 /// JS injected into all preview pages to capture runtime JS errors and POST
 /// them to the daemon independently of test-result reporting.
@@ -526,6 +585,53 @@ mod tests {
         let out = inject_capture_bridge("<html><body>hi</body></html>");
         assert!(out.contains("catch"));
         assert!(out.contains("error"));
+    }
+
+    #[test]
+    fn capture_bridge_fallback_renders_full_page_snapshot() {
+        // 无 canvas 时：应使用 SVG foreignObject 整页快照（而非旧版纯色假图）
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(
+            out.contains("foreignObject"),
+            "fallback 应用 SVG foreignObject 渲染整页"
+        );
+        assert!(
+            out.contains("XMLSerializer"),
+            "序列化 DOM 需要 XMLSerializer"
+        );
+        assert!(out.contains("serializeToString(document)"));
+        assert!(
+            !out.contains("ctx.fillStyle = '#1a1a2e'"),
+            "旧版深蓝假图应移除"
+        );
+    }
+
+    #[test]
+    fn capture_bridge_fallback_has_text_snapshot() {
+        // SVG 渲染失败时：文本兜底（标题 + innerText），让 vision 至少能看到文字/错误条
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("textSnapshot"));
+        assert!(
+            out.contains("innerText"),
+            "文本兜底应读 body.innerText（含诊断条文字）"
+        );
+        assert!(out.contains("document.title"));
+    }
+
+    #[test]
+    fn capture_bridge_fallback_waits_for_dom_ready() {
+        // 收到截图请求时若 DOM 未就绪，应等待 readyState complete（最多 3s）再快照
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("readyState"), "应检查 DOM 就绪状态");
+        assert!(out.contains("waitReady"));
+        assert!(out.contains("3000"), "最多等待 3s");
+    }
+
+    #[test]
+    fn capture_bridge_fallback_reads_real_background() {
+        // 底色取自页面实际背景（getComputedStyle），而非硬编码
+        let out = inject_capture_bridge("<html><body>hi</body></html>");
+        assert!(out.contains("getComputedStyle(document.body)"));
     }
 
     #[test]
