@@ -69,7 +69,7 @@
 
 子 agent（fixer/explorer 等）**不做业务逻辑验证**，写完代码即完成：
 
-1. **写完即完成**：实现代码后即完成，可做**语法级静态检查**（如 `node --check <file>` 校验语法、esbuild 构建校验），但不得运行被测代码、不得做业务逻辑验证。
+1. **写完即完成**：实现代码后即完成，可做**语法级静态检查**（如 `node --check <file>` 若未被 daemon 黑名单禁用、esbuild 构建校验），但不得运行被测代码、不得做业务逻辑验证。
 2. **严禁运行被测代码**：不得用 node/python 运行或导入被测模块（如 `node -e`、`node /tmp/x.mjs`、`python3` 模拟运行），不得绕道 `/tmp`、stdin 等方式规避。
 3. **所有验证归主 agent**：逻辑正确性由主 agent 按 `testing` skill 的验证流程执行，子 agent 不承担。
 4. **浏览器验证不分配给子 agent**：涉及打开 visp-desktop 预览抽屉/浏览器 UI 的验证步骤，**不得**放入 fixer 任务（子 agent 无 UI 操作能力，会卡死）；统一归主 agent 的最终验证环节。
@@ -108,3 +108,4 @@
 - 没有明确设计目的就不要添加系统。
 - 保持子代理提示词聚焦且自包含。
 - 不需要使用 git，不需要提交代码。
+- **汇报/返回格式统一**：子 agent 返回和主 agent 汇报一律使用 `<summary>...</summary>` + `<changes>...</changes>` 结构，**禁止任何变体标记**（如 `｜DSML｜` 前缀、`<DSML>` 等——f41 实测主 agent 输出漂移成 `<｜DSML｜summary>` 导致格式不被识别）。

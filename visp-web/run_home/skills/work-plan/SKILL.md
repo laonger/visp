@@ -87,6 +87,8 @@ description: Use when the user has a completed design document and is ready to c
 - `test/test_entry.js`（import 全部被测模块 + runner）
 - **不构建 test.html**（模块未实现，构建延迟到 Wave N+1）
 
+**测试文件由主 agent 统一生成（强制，f41 教训）**：`runner.js` + `test.js` + `test_entry.js` **全部由主 agent 在 Wave 0 一次性生成**（一个 test.js 聚合全部测试组），**禁止**拆分成多个测试文件分派给多个 fixer（f41 实测：并行 fixer 各写各的 → 碎片化成 8 个文件 + 多次重写）。fixer 任务描述引用 test.js 对应测试组为验收参照即可，不承担测试文件编写。
+
 **渲染测试组（R1-R4，基于「渲染可测性契约」，拦截重影/残留/错位类渲染 bug——f38/f40 教训）**：
 - **R1 状态残留**：动画状态机结束（进入 idle）后动画状态无残留（falling/removal 清空）——逻辑可测（步进 update 断言）
 - **R2 清屏约定**：两帧绘制测试——第二帧只画一个元素，断言其余区域无上次帧残留（离屏 canvas + getImageData 区域对比，容差处理）
