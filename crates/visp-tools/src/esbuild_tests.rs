@@ -91,3 +91,49 @@ fn dom_contract_query_selector() {
             .any(|id| id == "missing")
     );
 }
+
+#[test]
+fn test_contract_full_runner_passes() {
+    // 标准模板 runner（含上报协议 + window.run）→ 无警告
+    let bundle = "window.__vispReportTestResults({passed:1,failed:0}); window.run = runTests;";
+    assert!(check_test_contract(bundle).is_empty());
+}
+
+#[test]
+fn test_contract_missing_report_warns() {
+    // 自写 runner 漏上报协议（f46/f48 教训）→ 报上报协议警告
+    let bundle =
+        "export function runTests() { return {passed:1,failed:0}; } window.run = runTests;";
+    let warns = check_test_contract(bundle);
+    assert!(
+        warns.iter().any(|w| w.contains("__vispReportTestResults")),
+        "应警告缺少上报协议: {warns:?}"
+    );
+    assert!(
+        !warns.iter().any(|w| w.contains("window.run")),
+        "run 已暴露不应警告"
+    );
+}
+
+#[test]
+fn test_contract_missing_run_warns() {
+    // 缺 window.run 暴露（f34/f46 教训）→ 报 run 暴露警告
+    let bundle = "function run() { window.__vispReportTestResults({passed:0,failed:0}); }";
+    let warns = check_test_contract(bundle);
+    assert!(
+        warns.iter().any(|w| w.contains("window.run")),
+        "应警告缺 window.run: {warns:?}"
+    );
+    assert!(
+        !warns.iter().any(|w| w.contains("__vispReportTestResults")),
+        "上报协议已有不应警告"
+    );
+}
+
+#[test]
+fn test_contract_both_missing_warns_twice() {
+    // 完全自写的 runner（无上报 + 无 run 暴露）→ 两条警告
+    let bundle = "export function runTests() { return {passed:1,failed:0}; }";
+    let warns = check_test_contract(bundle);
+    assert_eq!(warns.len(), 2, "应报上报协议 + run 暴露两条警告: {warns:?}");
+}

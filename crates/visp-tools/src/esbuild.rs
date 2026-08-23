@@ -188,6 +188,12 @@ impl Tool for RunEsbuildTool {
                 "\n⚠ DOM 契约警告: 代码引用了产物中不存在的元素 id \"{id}\"（运行时将得到 null，可能引发 TypeError 黑屏）。模板提供的 canvas id 是 \"game\"，请修正代码中的 id 引用。"
             ));
         }
+        // 测试页专项校验：上报协议 + window.run 暴露（f46/f48 教训：runner 自写漏上报 → 测试结果永远拿不到）
+        if is_test {
+            for w in check_test_contract(&bundle) {
+                msg.push_str(&format!("\n⚠ 测试契约警告: {w}"));
+            }
+        }
         ToolResult::success(msg)
     }
 }
@@ -304,6 +310,31 @@ fn build_html(bundle: &str, title: &str, is_test: bool) -> String {
 </html>
 "#
     )
+}
+
+/// 静态校验测试页 bundle 的关键契约（不执行代码）：
+/// 1. **上报协议**：必须调用 `window.__vispReportTestResults`（runner 跑完测试后上报结果；
+///    缺失则 get_test_results 永远无结果/超时——f46/f48 教训：主 agent 自写 runner 漏上报，16 次 timeout）
+/// 2. **run 暴露**：必须暴露 `window.run`（测试模板末尾调用 `run()`；缺失报 `run is not defined` 崩溃——f34/f46 教训）
+///
+/// 返回警告列表（缺失项），校验正常返回空。
+fn check_test_contract(bundle: &str) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !bundle.contains("__vispReportTestResults") {
+        warnings.push(
+            "测试页 bundle 缺少上报协议：未调用 `window.__vispReportTestResults`（runner 应复制标准模板 \
+             run_home/tools/test-runner.js，跑完测试后上报 passed/failed，否则 get_test_results 永远超时）"
+                .to_string(),
+        );
+    }
+    if !bundle.contains("window.run") {
+        warnings.push(
+            "测试页 bundle 缺少 `window.run` 暴露：测试模板末尾调用 `run()`，IIFE 打包后 `run` 不在全局 \
+             作用域会报 `ReferenceError: Can't find variable: run` 崩溃（runner 应暴露 `window.run = runTests`）"
+                .to_string(),
+        );
+    }
+    warnings
 }
 
 /// 静态校验产物 HTML 中的 DOM id 悬空引用（不执行代码）。

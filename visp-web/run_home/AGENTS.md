@@ -82,7 +82,7 @@
 2. **禁止 read_file 读图片**：不得用 `read_file` 读取图片文件来"验证"渲染（工具会直接报错拒绝），图片验证只能用 `vision` 工具。
 3. **vision 调用必须带图**：调用 `vision` 工具时，prompt 中必须附带 `<image: 截图文件路径>` 标记（截图路径来自 `capture_game_preview` 的返回），否则 vision 子代理看不到图。
 4. **必须真实验证**：用 `vision` 工具查看截图确认画面渲染正确，并打开 `index.html` 实际交互确认游戏可玩。
-5. **集成测试断言**：测试清单非空时（见 `work-plan`「测试基础设施」），必须运行集成测试（`get_test_results`）验证时序/交互正确性，不得跳过。
+5. **集成测试断言**：测试清单非空时（见 `work-plan`「测试基础设施」），必须运行集成测试（`get_test_results`）验证时序/交互正确性，不得跳过。**测试运行器（test/runner.js）必须逐字复制标准模板 `run_home/tools/test-runner.js`（含上报协议 `__vispReportTestResults` + `window.run` 暴露 + 2s 兜底），禁止自写**（f46/f48 教训：自写 runner 漏上报 → 测试 16 次 timeout；run_esbuild 构建测试页会自动校验并警告）。
 6. **禁止复刻被测逻辑验证**：不得用 `run_python`/本机运行时**复刻游戏逻辑**（如用 Python 重写 `findMatches`/`mulberry32` 模拟验证算法）来"验证"被测代码——复刻版本与真实 JS 实现不一致，验证结果不可信，且浪费大量时间（f40 实测 22 次、~15 分钟）。算法/逻辑验证一律走**测试页集成测试**（test.js 直接 import 被测模块）。
 7. **交付声明一致**：交付/验收声明必须与验证结果一致；未实际验证通过不得声称"已验收/已交付"。
 
