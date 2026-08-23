@@ -60,7 +60,7 @@
 ## 任务编排
 
 - **同一 Wave 内的独立任务必须并行启动**：在**单条 assistant 消息**中一次性发出该 Wave 的全部 fixer 调用（一条消息含多个 `fixer` tool_call），并行执行。
-- **禁止逐个串行分发**：不得先发 1 个 fixer、等它完成后思考再发下一个（实测教训：f35 逐个发导致 fixer 串行执行，总时长 = 各 fixer 时长之和）。
+- **禁止逐个串行分发**：不得先发 1 个 fixer、等它完成后思考再发下一个（实测教训：逐个发导致 fixer 串行执行，总时长 = 各 fixer 时长之和）。
 - Wave 之间串行（后一个 Wave 依赖前一个 Wave 的输出）。
 - 优先并行：Wave 内任务互不依赖、文件零重叠、任务描述自包含。
 - 拆分粒度、自包含描述等详细规则见 `work-plan` skill。
@@ -82,8 +82,8 @@
 2. **禁止 read_file 读图片**：不得用 `read_file` 读取图片文件来"验证"渲染（工具会直接报错拒绝），图片验证只能用 `vision` 工具。
 3. **vision 调用必须带图**：调用 `vision` 工具时，prompt 中必须附带 `<image: 截图文件路径>` 标记（截图路径来自 `capture_game_preview` 的返回），否则 vision 子代理看不到图。
 4. **必须真实验证**：用 `vision` 工具查看截图确认画面渲染正确，并打开 `index.html` 实际交互确认游戏可玩。
-5. **集成测试断言**：测试清单非空时（见 `work-plan`「测试基础设施」），必须运行集成测试（`get_test_results`）验证时序/交互正确性，不得跳过。**测试运行器（test/runner.js）必须逐字复制标准模板 `run_home/tools/test-runner.js`（含上报协议 `__vispReportTestResults` + `window.run` 暴露 + 2s 兜底），禁止自写**（f46/f48 教训：自写 runner 漏上报 → 测试 16 次 timeout；run_esbuild 构建测试页会自动校验并警告）。
-6. **禁止复刻被测逻辑验证**：不得用 `run_python`/本机运行时**复刻游戏逻辑**（如用 Python 重写 `findMatches`/`mulberry32` 模拟验证算法）来"验证"被测代码——复刻版本与真实 JS 实现不一致，验证结果不可信，且浪费大量时间（f40 实测 22 次、~15 分钟）。算法/逻辑验证一律走**测试页集成测试**（test.js 直接 import 被测模块）。
+5. **集成测试断言**：测试清单非空时（见 `work-plan`「测试基础设施」），必须运行集成测试（`get_test_results`）验证时序/交互正确性，不得跳过。**测试运行器（test/runner.js）必须逐字复制标准模板 `run_home/tools/test-runner.js`（含上报协议 `__vispReportTestResults` + `window.run` 暴露 + 2s 兜底），禁止自写**（历史教训：自写 runner 漏上报 → 测试多次超时；run_esbuild 构建测试页会自动校验并警告）。
+6. **禁止复刻被测逻辑验证**：不得用 `run_python`/本机运行时**复刻游戏逻辑**（如用 Python 重写 `findMatches`/`mulberry32` 模拟验证算法）来"验证"被测代码——复刻版本与真实 JS 实现不一致，验证结果不可信，且浪费大量时间（历史上实测 22 次、浪费 ~15 分钟）。算法/逻辑验证一律走**测试页集成测试**（test.js 直接 import 被测模块）。
 7. **交付声明一致**：交付/验收声明必须与验证结果一致；未实际验证通过不得声称"已验收/已交付"。
 
 ## TODO 进度管理（强制）
@@ -108,4 +108,4 @@
 - 没有明确设计目的就不要添加系统。
 - 保持子代理提示词聚焦且自包含。
 - 不需要使用 git，不需要提交代码。
-- **汇报/返回格式统一**：子 agent 返回和主 agent 汇报一律使用 `<summary>...</summary>` + `<changes>...</changes>` 结构，**禁止任何变体标记**（如 `｜DSML｜` 前缀、`<DSML>` 等——f41 实测主 agent 输出漂移成 `<｜DSML｜summary>` 导致格式不被识别）。
+- **汇报/返回格式统一**：子 agent 返回和主 agent 汇报一律使用 `<summary>...</summary>` + `<changes>...</changes>` 结构，**禁止任何变体标记**（如 `｜DSML｜` 前缀、`<DSML>` 等变体——会导致格式不被识别）。

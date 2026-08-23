@@ -2,7 +2,7 @@
  * visp 标准测试运行器模板（run_home/tools/test-runner.js）
  *
  * Wave 0 生成 test/runner.js 时**直接复制本文件**，不要重写——历史教训：主 agent 重写 runner
- * 常漏掉「测试结果上报协议」（f46：16 次 Test timed out，因 runTests 未调 __vispReportTestResults）。
+ * 常漏掉「测试结果上报协议」（历史上 runner 跑完测试未调 __vispReportTestResults）。
  *
  * 协议（testing 技能「测试结果上报协议」）：
  * - 测试页必须调用 window.__vispReportTestResults({passed, failed, details}) 上报结果
@@ -59,7 +59,7 @@ export function runTests() {
   return { passed: results.passed, failed: results.failed, details: results.details };
 }
 
-// 全局暴露：模板末尾调用 run()，故必须暴露 window.run（f34/f46 教训：run 未定义 → 页面崩溃）
+// 全局暴露：模板末尾调用 run()，故必须暴露 window.run（否则 run 未定义 → 测试页崩溃，结果永不回传）
 if (typeof window !== 'undefined') {
   window.run = runTests;
   // 2s 兜底上报：即使异常退出也能回传已收集结果（幂等）
