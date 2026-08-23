@@ -1,4 +1,5 @@
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -9,6 +10,7 @@ use crate::http::AppState;
 /// POST /api/sessions/{id}/js-errors
 ///
 /// 接收 ERROR_BRIDGE 从页面独立上报的 JS 错误（与测试结果上报解耦，页面崩溃也能上报）。
+/// 用 Bytes + 手动 serde 解析：容错任意 Content-Type（sendBeacon 曾发 text/plain 被 Json extractor 拒 415）。
 #[derive(Deserialize)]
 pub struct JsErrorReport {
     /// 发生错误的页面（如 /api/sessions/xxx/preview/test/test.html）
@@ -21,8 +23,14 @@ pub struct JsErrorReport {
 pub async fn submit(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    Json(report): Json<JsErrorReport>,
+    body: Bytes,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    let report: JsErrorReport = serde_json::from_slice(&body).map_err(|e| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("invalid js-errors payload: {e}"),
+        )
+    })?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

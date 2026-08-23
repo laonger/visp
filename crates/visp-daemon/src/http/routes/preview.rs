@@ -219,7 +219,9 @@ const ERROR_BRIDGE_SCRIPT: &str = r#"<script>
     try {
       var body = JSON.stringify({ page_url: pageUrl, errors: batch });
       if (navigator.sendBeacon) {
-        navigator.sendBeacon('/api/sessions/' + sessionId + '/js-errors', body);
+        // Blob 带 type：sendBeacon 默认 Content-Type 是 text/plain，
+        // 后端 axum Json extractor 要求 application/json，否则 415 拒绝（历史 bug：错误上报一直静默失败）
+        navigator.sendBeacon('/api/sessions/' + sessionId + '/js-errors', new Blob([body], { type: 'application/json' }));
       } else {
         fetch('/api/sessions/' + sessionId + '/js-errors', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
