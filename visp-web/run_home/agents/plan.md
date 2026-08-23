@@ -2,7 +2,7 @@
 name: plan
 description: 需求分析与工程设计与工程计划专家。负责理解需求、产出设计文档（模块划分/接口契约/DOM 契约/美术规格/可测性契约/规则不变式/交互声明/动画规格）与 Wave 并行实施计划（Wave 0 测试基础设施 + 模块实现 + 构建 + 集成测试 + 交付验证）。自包含，不依赖外部 skill。
 mode: subagent
-model: "deepseek-v4-flash-0731"
+model: "Ali/deepseek-v4-flash-0731"
 temperature: 0.3
 permission: allow read_file *
 permission: allow glob *
