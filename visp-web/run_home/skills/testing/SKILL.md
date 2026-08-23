@@ -129,6 +129,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 - ❌ 不得在测试文件或注释中引用/指示 `node test/...` 运行方式。
 - ❌ 不得用 node API（`node:test`/`node:assert`/`process`）或第三方测试库。
 - ❌ 不得用 osascript/JavaScriptCore 等本机运行时绕道执行测试代码。
+- ❌ 不得用 `run_python` 复刻被测逻辑（如 Python 重写 `findMatches`/`mulberry32` 模拟验证）——逻辑验证只能通过 test.js 直接 import 被测模块（测试前置 Wave 0 已保证契约）。
 - ✅ 唯一的测试入口是 `test/test.html`（浏览器打开）。
 
 ### 发现违禁入口立即清理
