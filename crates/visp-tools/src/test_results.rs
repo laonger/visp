@@ -103,10 +103,11 @@ impl Tool for GetTestResultsTool {
                 let browser_errors = visp_core::js_errors::get_errors(&self.js_errors, session_id);
                 if browser_errors.is_empty() {
                     return ToolResult::error(
-                        "No test results available yet (waited up to 20s). The test page (test/test.html) must be opened \
-                         in the preview drawer and its injected JS auto-reports results. If it still doesn't appear, the \
-                         test page may have a JS error — call get_browser_errors, do NOT switch the preview to another \
-                         page while waiting, and do NOT create alternative test pages.",
+                        "No test results available yet (waited up to 20s). Check the ORDER: you must FIRST build \
+                         test/test.html (run_esbuild test:true), THEN open it in the preview drawer, THEN call this \
+                         tool — calling it before opening the test page (or after opening an OLD build) waits in vain \
+                         (f47: 12 calls all 'No test results' due to wrong order). Also do NOT switch the preview \
+                         while waiting, and do NOT create alternative test pages.",
                     );
                 }
                 let mut output = String::from(
