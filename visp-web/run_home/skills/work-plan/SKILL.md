@@ -82,7 +82,7 @@ description: Use when the user has a completed design document and is ready to c
 **测试前置到 Wave 0**——test.js 是"测试即契约"：把设计文档的「规则不变式」+「交互声明」+接口契约固化为**机器可验证的期望**，fixer 实现时以此为验收参照，实现完成后立即跑测试验证。
 
 **Wave 0 的测试基础设施产出**（与基础类型小并行）：
-- `test/runner.js`（零依赖测试运行器，describe/test/assert）
+- `test/runner.js`（零依赖测试运行器，describe/test/assert）——**直接复制标准模板 `run_home/tools/test-runner.js`**（含上报协议 + `window.run` 暴露 + 2s 兜底），**禁止重写**（历史教训：主 agent 重写 runner 漏上报协议 → f46 测试 16 次 timeout）
 - `test/test.js`（集成测试——基于设计文档契约：每个「规则不变式」映射一个时序/状态断言测试（同步步进 `update(dt)`）；每个「交互声明」操作映射一个交互测试（合成事件断言状态变化）；另含 happy path/边界情况；**渲染测试组 R1-R4**（见下））
 - `test/test_entry.js`（import 全部被测模块 + runner）
 - **不构建 test.html**（模块未实现，构建延迟到 Wave N+1）

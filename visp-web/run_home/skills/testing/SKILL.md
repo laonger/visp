@@ -119,7 +119,7 @@ description: 游戏测试与验证工作流。Use when verifying game playabilit
 
 ### 测试运行器
 
-项目自带 `test/runner.js`（零依赖原生 runner，提供 `test`/`describe`/`assert` 子集），所有测试从它 import。
+项目自带 `test/runner.js`（零依赖原生 runner，提供 `test`/`describe`/`assert` 子集），所有测试从它 import。**runner.js 必须直接复制标准模板 `run_home/tools/test-runner.js`**（含上报协议 `__vispReportTestResults`、`window.run` 暴露、2s 兜底）——禁止重写，避免漏掉上报协议（f46 教训：重写 runner 漏上报 → 测试 16 次 timeout）。
 
 ### 入口页
 
