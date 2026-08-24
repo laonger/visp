@@ -19,7 +19,10 @@ fn command_for_host<'a>(unix: &'a str, windows: &'a str) -> &'a str {
 
 fn read_file_command(path: &str) -> String {
     if cfg!(windows) {
-        format!("Get-Content -Raw -LiteralPath '{}'", path.replace('\'', "''"))
+        format!(
+            "Get-Content -Raw -LiteralPath '{}'",
+            path.replace('\'', "''")
+        )
     } else {
         format!("cat {}", path)
     }
@@ -109,7 +112,11 @@ async fn test_bash_current_dir() {
         .strip_prefix(r"\\?\")
         .map(|p| p.to_string())
         .unwrap_or_else(|| canonical.to_string_lossy().into_owned());
-    assert_eq!(pwd_output, expected.as_str(), "pwd should match working_dir");
+    assert_eq!(
+        pwd_output,
+        expected.as_str(),
+        "pwd should match working_dir"
+    );
 }
 
 // ── is_destructive_command 测试 ───────────────────────────────────────

@@ -178,8 +178,7 @@ fn parse_esbuild_bin() -> Option<String> {
 /// uses taskkill for the Windows close path.
 #[cfg(unix)]
 async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("SIGINT received, stopping server");

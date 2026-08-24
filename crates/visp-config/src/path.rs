@@ -41,11 +41,7 @@ fn normalize_windows_env_path(value: std::ffi::OsString) -> PathBuf {
 
     // Git Bash/MSYS commonly exports paths such as `/c/Users/name`.
     // Convert those to native drive paths before passing them to Win32 APIs.
-    if bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b'/'
-    {
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b'/' {
         let drive = bytes[1] as char;
         let rest = text[3..].replace('/', "\\");
         return PathBuf::from(format!("{drive}:\\{rest}"));
