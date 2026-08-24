@@ -139,7 +139,6 @@ fn copy_missing_files(source: &Path, destination: &Path) -> std::io::Result<()> 
 /// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
 /// - Windows: the binary is `monty.exe` (build.rs names it with `.exe`)
 pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
-    let name = if cfg!(windows) { "monty.exe" } else { "monty" };
     if cfg!(debug_assertions) {
         // Dev mode: build.rs ensures the monty binary lives in binaries/.
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

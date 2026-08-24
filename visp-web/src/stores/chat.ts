@@ -536,6 +536,8 @@ function applySubagentEvent(
       break
     case 'error':
       sub.status = 'error'
+      sub.result = ev.message
+      sub.isError = true
       sub.messages.push({
         id: nextMessageId++,
         type: 'error',
@@ -557,6 +559,12 @@ function applySubagentEvent(
           timestamp: Date.now(),
         })
         sub.streamingText = ''
+      }
+      sub.status = 'done'
+      sub.isError = false
+      if (!sub.result) {
+        const lastAssistant = [...sub.messages].reverse().find((message) => message.type === 'assistant')
+        sub.result = lastAssistant?.content ?? null
       }
       break
     case 'usage_info':
@@ -590,6 +598,27 @@ function applySubagentEvent(
         id: nextMessageId++,
         type: 'error',
         content: `[图片加载失败: ${ev.reason}]`,
+        timestamp: Date.now(),
+      })
+      break
+    case 'user_query':
+      // Tool approvals raised inside a sub-agent must be surfaced to the
+      // main composer. Ignoring this event leaves the sub-agent waiting
+      // forever with no approval controls visible to the user.
+      runtime.pendingQuery = {
+        queryId: ev.query_id,
+        message: ev.message,
+        options: ev.options,
+        allowOther: ev.allow_other,
+      }
+      sub.messages.push({
+        id: nextMessageId++,
+        type: 'user_query',
+        content: ev.message,
+        queryId: ev.query_id,
+        options: ev.options,
+        allowOther: ev.allow_other,
+        answered: false,
         timestamp: Date.now(),
       })
       break
