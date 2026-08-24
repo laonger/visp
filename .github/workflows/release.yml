@@ -51,8 +51,61 @@ jobs:
           name: visp-${{ matrix.target }}
           path: visp-${{ matrix.target }}.tar.gz
 
+  # Windows desktop client: Tauri NSIS installer. build.rs (via cargo tauri
+  # build) auto-provisions the bundled resources: copies visp-daemon from
+  # target/release, installs monty-runtime, downloads esbuild, mirrors
+  # visp-web/run_home.
+  build-windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: x86_64-pc-windows-msvc
+
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: visp-web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: visp-web
+        run: npm ci
+
+      - name: Build daemon
+        run: cargo build -p visp-daemon --release
+
+      - name: Build frontend
+        working-directory: visp-web
+        run: npm run build
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build NSIS installer
+        working-directory: crates/visp-desktop
+        run: cargo tauri build --bundles nsis
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v5
+        with:
+          name: visp-windows-installer
+          path: target/release/bundle/nsis/*.exe
+
   release:
-    needs: build
+    needs: [build, build-windows]
     runs-on: ubuntu-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

@@ -1,9 +1,10 @@
 name: Windows Desktop
 
+# Manual verification of the Windows Tauri/NSIS build. Tag-triggered release
+# builds live in release.yml (build-windows job) to keep a single release
+# entry point; this workflow stays dispatch-only to avoid duplicate builds.
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
