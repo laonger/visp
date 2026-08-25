@@ -67,10 +67,16 @@ describe('UserQueryPanel', () => {
     expect(respondToQuery).toHaveBeenCalledWith('q1', -1, 'custom reply')
   })
 
-  it('allowOther=false 时不显示 textarea', () => {
-    const wrapper = mount(UserQueryPanel, { props: { msg: makeQueryMsg({ allowOther: false }) } })
+  it('工具审批（options 空）时不显示 textarea', () => {
+    const wrapper = mount(UserQueryPanel, { props: { msg: makeQueryMsg({ options: [] }) } })
 
     expect(wrapper.find('textarea').exists()).toBe(false)
+  })
+
+  it('普通问题（options 非空）即使 allowOther=false 也显示 textarea', () => {
+    const wrapper = mount(UserQueryPanel, { props: { msg: makeQueryMsg({ allowOther: false }) } })
+
+    expect(wrapper.find('textarea').exists()).toBe(true)
   })
 
   it('已答态：选中项高亮 + "已选择"标注，其他项不高亮', () => {
@@ -140,13 +146,13 @@ describe('UserQueryPanel', () => {
     expect(respondToQuery).toHaveBeenCalledWith('q2', 1)
   })
 
-  it('pendingQuery 模式 allowOther → textarea + Submit，提交调 respondToQuery(-1, text)', async () => {
+  it('pendingQuery 模式普通问题（options 非空）→ textarea + Submit，提交调 respondToQuery(-1, text)', async () => {
     const store = useChatStore()
     store.pendingQuery = {
       queryId: 'q3',
       message: 'Any notes?',
-      options: [],
-      allowOther: true,
+      options: ['Option A'],
+      allowOther: false,
     }
 
     const wrapper = mount(UserQueryPanel)
@@ -160,6 +166,20 @@ describe('UserQueryPanel', () => {
     await submitBtn!.trigger('click')
 
     expect(respondToQuery).toHaveBeenCalledWith('q3', -1, 'my answer')
+  })
+
+  it('pendingQuery 模式工具审批（options 空）→ 不显示 textarea', () => {
+    const store = useChatStore()
+    store.pendingQuery = {
+      queryId: 'q4',
+      message: 'Allow tool?',
+      options: [],
+      allowOther: true,
+    }
+
+    const wrapper = mount(UserQueryPanel)
+
+    expect(wrapper.find('textarea').exists()).toBe(false)
   })
 
   it('pendingQuery 为 null 且无 msg → 不渲染任何内容', () => {

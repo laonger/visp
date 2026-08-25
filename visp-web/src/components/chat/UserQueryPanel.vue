@@ -48,6 +48,13 @@ const displayOptions = computed<string[]>(() =>
   active.value && active.value.options.length > 0 ? active.value.options : TOOL_APPROVAL_OPTIONS,
 )
 
+// 是否显示自由输入（Other）：
+// - 普通问题（options 非空）→ 总是显示，与提示词"Other 总是可用"一致
+// - 工具审批（options 空）→ 不显示，只允许 Allow/Deny/Always allow
+const showOther = computed<boolean>(
+  () => !!active.value && active.value.options.length > 0,
+)
+
 // 切换问题时重置本地编辑状态
 watch(
   () => active.value?.queryId,
@@ -92,7 +99,7 @@ function submitCustom(): void {
           </button>
         </div>
 
-        <div v-if="active.allowOther" class="mt-3">
+        <div v-if="showOther" class="mt-3">
           <textarea
             v-model="customText"
             rows="2"
