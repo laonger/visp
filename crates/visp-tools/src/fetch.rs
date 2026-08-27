@@ -43,6 +43,7 @@ impl WebFetch {
 
         Self {
             client: reqwest::Client::builder()
+                .no_proxy()
                 .timeout(std::time::Duration::from_secs(timeout_secs))
                 .build()
                 .unwrap_or_default(),

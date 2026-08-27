@@ -349,12 +349,16 @@ async fn test_execute_ftp_url() {
 #[tokio::test]
 async fn test_execute_per_call_timeout_applied() {
     // 起一个接受连接但永不返回 HTTP 响应的本地服务器
+    // 关键：必须保持 TcpStream 存活（不 drop），否则客户端会立即收到连接重置而非超时
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        // 接受连接后挂起，不写任何响应
-        let _ = listener.accept().await;
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let (stream, _) = listener.accept().await.unwrap();
+        // 保持 stream 存活（不 drop），让客户端等待响应直到超时
+        let _stream = Box::new(stream);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
     });
 
     let wf = test_webfetch();
