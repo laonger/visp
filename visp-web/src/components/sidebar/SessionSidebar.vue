@@ -19,6 +19,31 @@ const fileBrowserStore = useFileBrowserStore()
 
 const showDirPicker = ref(false)
 
+// ── Session context menu (native, Tauri 2) ───────────────────────────
+// Right-clicking a session pops up a system-native context menu via
+// @tauri-apps/api/menu. A fresh menu is created per right-click so the
+// "copy session id" action always captures the right-clicked session.
+async function openContextMenu(_event: MouseEvent, session: SessionDto) {
+  // Pure-browser dev mode: no native menu available, just ignore.
+  if (!window.__TAURI_INTERNALS__) {
+    console.info('context menu is only available in the Tauri app')
+    return
+  }
+  const { Menu, MenuItem } = await import('@tauri-apps/api/menu')
+  const item = await MenuItem.new({
+    id: 'copy-session-id',
+    text: '复制会话 id',
+    action: () => {
+      // Same pattern as markdown.ts: flash feedback regardless of outcome.
+      navigator.clipboard.writeText(session.session_id).catch((e) => {
+        console.error('copy session id failed:', e)
+      })
+    },
+  })
+  const menu = await Menu.new({ items: [item] })
+  await menu.popup()
+}
+
 // Keep the session-list titles in sync: when a user message is sent, the
 // session's last_user_message (shown as the title) changes, but the query
 // result stays stale until refetched. Refresh when the user-message count
@@ -84,7 +109,11 @@ function handleSelectPath(path: string) {
         No sessions yet
       </div>
       <ul v-else class="space-y-1">
-        <li v-for="session in sessions" :key="session.session_id">
+        <li
+          v-for="session in sessions"
+          :key="session.session_id"
+          @contextmenu.prevent="openContextMenu($event, session)"
+        >
           <SessionItem
             :session="session"
             :active="isActive(session)"
