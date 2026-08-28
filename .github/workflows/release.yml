@@ -75,6 +75,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # daemon.toml is NOT checked into git (it carries API keys). Inject it
+      # from the DAEMON_TOML repo secret so the bundled run_home ships with a
+      # full config. Skipped when the secret is unset (daemon falls back to
+      # its default config).
+      - name: Write daemon.toml from secret
+        if: env.DAEMON_TOML != ''
+        env:
+          DAEMON_TOML: ${{ secrets.DAEMON_TOML }}
+        shell: bash
+        run: |
+          mkdir -p visp-web/run_home
+          printf '%s' "$DAEMON_TOML" > visp-web/run_home/daemon.toml
+          echo "daemon.toml written: $(wc -c < visp-web/run_home/daemon.toml) bytes"
+
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
