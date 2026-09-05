@@ -591,10 +591,7 @@ mod tests {
             .unwrap();
 
         // 独占目录 skills（唯一应加载的内容）
-        let exclusive_skill = exclusive_dir
-            .path()
-            .join("skills")
-            .join("exclusive-skill");
+        let exclusive_skill = exclusive_dir.path().join("skills").join("exclusive-skill");
         std::fs::create_dir_all(&exclusive_skill).unwrap();
         let mut f = std::fs::File::create(exclusive_skill.join("SKILL.md")).unwrap();
         f.write_all(b"---\ndescription: Exclusive skill\n---\n\nExclusive content.\n")

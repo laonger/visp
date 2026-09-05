@@ -132,7 +132,11 @@ pub fn build_openai_request_with_profile(
     // extra 配置 `cache_control = "true"` 时，为最后一条 system 和最后一条 user
     // 消息添加 `cache_control: {"type": "ephemeral"}` 标记，缓存公共前缀
     // （系统提示词 + 对话历史），降低后续请求的输入计费与延迟。
-    if config.extra.get("cache_control").is_some_and(|v| v == "true") {
+    if config
+        .extra
+        .get("cache_control")
+        .is_some_and(|v| v == "true")
+    {
         apply_cache_control(&mut openai_messages);
     }
 

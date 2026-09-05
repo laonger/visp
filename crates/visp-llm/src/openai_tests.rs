@@ -626,11 +626,13 @@ fn test_cache_control_skips_multimodal_user() {
     // 多模态 user 保持原有数组结构，不被改写（无 cache_control）
     let usr = &msgs_json[1];
     assert!(usr["content"].is_array());
-    assert!(usr["content"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|b| b.get("cache_control").is_none()));
+    assert!(
+        usr["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b.get("cache_control").is_none())
+    );
 }
 
 // --- enable_thinking 透传测试 ---

@@ -12,12 +12,10 @@ use std::path::{Path, PathBuf};
 use visp_core::tool::{Tool, ToolContext, ToolResult, ToolType};
 
 /// read_file 命中 run_esbuild 构建产物时的提示行
-const READ_FILE_BUILT_HINT: &str =
-    "ℹ️ 这是 run_esbuild 的构建产物（bundle 内联，改动会在下次构建时被覆盖）。要修 bug 请改源码（js/ 或 test/ 下的源文件），然后 run_esbuild 重新构建。";
+const READ_FILE_BUILT_HINT: &str = "ℹ️ 这是 run_esbuild 的构建产物（bundle 内联，改动会在下次构建时被覆盖）。要修 bug 请改源码（js/ 或 test/ 下的源文件），然后 run_esbuild 重新构建。";
 
 /// grep 结果包含本会话构建产物时的提示行
-const GREP_BUILT_HINT: &str =
-    "ℹ️ 以上结果包含 run_esbuild 的构建产物文件（改动会被下次构建覆盖）。要修 bug 请改源码（js/ 或 test/ 下的源文件），然后 run_esbuild 重新构建。";
+const GREP_BUILT_HINT: &str = "ℹ️ 以上结果包含 run_esbuild 的构建产物文件（改动会被下次构建覆盖）。要修 bug 请改源码（js/ 或 test/ 下的源文件），然后 run_esbuild 重新构建。";
 
 /// 将路径规范化为绝对路径（词法层面：拼接 working_dir、去除 "."、解析 ".."）。
 /// 不做文件系统 canonicalize，避免文件不存在时失败。
@@ -176,7 +174,13 @@ impl Tool for ArtifactAwareReadFile {
         let paths = extract_read_paths(&arguments);
         let hits: Vec<&String> = paths
             .iter()
-            .filter(|p| is_built_outfile(context.session_id.as_deref(), &context.working_dir, Path::new(p)))
+            .filter(|p| {
+                is_built_outfile(
+                    context.session_id.as_deref(),
+                    &context.working_dir,
+                    Path::new(p),
+                )
+            })
             .collect();
         if hits.is_empty() {
             return result;
@@ -285,13 +289,22 @@ mod tests {
     #[test]
     fn normalize_abs_path_variants() {
         let wd = Path::new("/tmp/proj");
-        assert_eq!(normalize_abs_path(Path::new("a/b.html"), wd), PathBuf::from("/tmp/proj/a/b.html"));
-        assert_eq!(normalize_abs_path(Path::new("./a"), wd), PathBuf::from("/tmp/proj/a"));
+        assert_eq!(
+            normalize_abs_path(Path::new("a/b.html"), wd),
+            PathBuf::from("/tmp/proj/a/b.html")
+        );
+        assert_eq!(
+            normalize_abs_path(Path::new("./a"), wd),
+            PathBuf::from("/tmp/proj/a")
+        );
         assert_eq!(
             normalize_abs_path(Path::new("/tmp/proj/x/../a"), wd),
             PathBuf::from("/tmp/proj/a")
         );
-        assert_eq!(normalize_abs_path(Path::new("/abs/a"), wd), PathBuf::from("/abs/a"));
+        assert_eq!(
+            normalize_abs_path(Path::new("/abs/a"), wd),
+            PathBuf::from("/abs/a")
+        );
     }
 
     #[test]
@@ -328,7 +341,10 @@ mod tests {
 
         // 其他 session 无提示
         let r = tool
-            .execute(serde_json::json!({"path": "index.html"}), &ctx_for(&tmp, Some("other")))
+            .execute(
+                serde_json::json!({"path": "index.html"}),
+                &ctx_for(&tmp, Some("other")),
+            )
             .await;
         assert!(!r.content.contains(READ_FILE_BUILT_HINT));
     }
@@ -363,7 +379,11 @@ mod tests {
         let sid = "decorator-read-multi";
         visp_core::session_state::global().record_built_outfile(
             sid,
-            &tmp.path().join("test").join("test.html").display().to_string(),
+            &tmp.path()
+                .join("test")
+                .join("test.html")
+                .display()
+                .to_string(),
         );
 
         let tool = ArtifactAwareReadFile::new(ReadFile::default());
@@ -376,7 +396,8 @@ mod tests {
             .await;
         assert!(!r.is_error, "got: {}", r.content);
         assert!(
-            r.content.contains("test/test.html 是 run_esbuild 的构建产物"),
+            r.content
+                .contains("test/test.html 是 run_esbuild 的构建产物"),
             "expected per-file hint, got: {}",
             r.content
         );
@@ -394,11 +415,12 @@ mod tests {
         let tool = ArtifactAwareReadFile::new(ReadFile::default());
         let ctx = ctx_for(&tmp, Some(sid));
 
-        for path in ["./index.html", "index.html", tmp.path().join("index.html").to_str().unwrap()]
-        {
-            let r = tool
-                .execute(serde_json::json!({"path": path}), &ctx)
-                .await;
+        for path in [
+            "./index.html",
+            "index.html",
+            tmp.path().join("index.html").to_str().unwrap(),
+        ] {
+            let r = tool.execute(serde_json::json!({"path": path}), &ctx).await;
             assert!(!r.is_error, "path {path}: {}", r.content);
             assert!(r.content.contains(READ_FILE_BUILT_HINT), "path {path}");
         }

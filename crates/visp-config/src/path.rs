@@ -775,10 +775,7 @@ mod tests {
         set_exclusive_config_dir(None);
         assert!(!is_exclusive_config_mode());
         assert_eq!(exclusive_config_dir(), None);
-        assert_eq!(
-            global_config_dir(),
-            Some(PathBuf::from("/env/config"))
-        );
+        assert_eq!(global_config_dir(), Some(PathBuf::from("/env/config")));
 
         unsafe { std::env::remove_var("VISP_CONFIG_DIR") };
     }

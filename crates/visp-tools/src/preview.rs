@@ -172,7 +172,9 @@ mod tests {
         };
 
         // 带 path：记录 test/test.html
-        let result = tool.execute(json!({ "path": "test/test.html" }), &ctx).await;
+        let result = tool
+            .execute(json!({ "path": "test/test.html" }), &ctx)
+            .await;
         assert!(
             !result.is_error,
             "expected success, got: {}",
