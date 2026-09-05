@@ -24,6 +24,7 @@ use visp_agent::orchestrator::{CancelSignal, Orchestrator};
 use visp_mcp::manager::McpManager;
 use visp_tools::{
     bash::Bash,
+    build_hint::{ArtifactAwareGrep, ArtifactAwareReadFile},
     codegraph::{
         CodeGraphContext, CodeGraphGetDetails, CodeGraphImpact, CodeGraphRebuild, CodeGraphSearch,
         CodeGraphTrace,
@@ -328,7 +329,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .register(Arc::new(Bash::from_toml(config.tool.get("bash"))))
         .map_err(|e| format!("register bash: {e}"))?;
     tool_registry
-        .register(Arc::new(ReadFile::from_toml(config.tool.get("read_file"))))
+        .register(Arc::new(ArtifactAwareReadFile::new(ReadFile::from_toml(
+            config.tool.get("read_file"),
+        ))))
         .map_err(|e| format!("register read_file: {e}"))?;
     tool_registry
         .register(Arc::new(WriteFile::from_toml(
@@ -339,7 +342,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .register(Arc::new(EditFile::from_toml(config.tool.get("edit_file"))))
         .map_err(|e| format!("register edit_file: {e}"))?;
     tool_registry
-        .register(Arc::new(Grep::from_toml(config.tool.get("grep"))))
+        .register(Arc::new(ArtifactAwareGrep::new(Grep::from_toml(
+            config.tool.get("grep"),
+        ))))
         .map_err(|e| format!("register grep: {e}"))?;
     tool_registry
         .register(Arc::new(Glob::from_toml(config.tool.get("glob"))))

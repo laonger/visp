@@ -401,63 +401,6 @@ async fn test_grep_max_matches_clamped() {
     );
 }
 
-#[tokio::test]
-async fn test_grep_built_outfile_hint() {
-    let dir = tempdir().unwrap();
-    fs::write(dir.path().join("index.html"), "hello built\n").unwrap();
-    fs::write(dir.path().join("main.js"), "hello source\n").unwrap();
-
-    let sid = "grep-built-hit-test";
-    visp_core::session_state::global()
-        .record_built_outfile(sid, &dir.path().join("index.html").display().to_string());
-
-    let grep = Grep::default();
-    let ctx = ToolContext {
-        working_dir: dir.path().to_path_buf(),
-        session_id: Some(sid.to_string()),
-        permission_rules: None,
-        global_tx: None,
-        visp_trace_id: None,
-        iter_span_w3c_id: None,
-    };
-    let result = grep
-        .execute(serde_json::json!({"pattern": "hello"}), &ctx)
-        .await;
-    assert!(!result.is_error, "got error: {}", result.content);
-    assert!(
-        result.content.contains("以上结果包含构建产物文件"),
-        "expected built hint, got: {}",
-        result.content
-    );
-}
-
-#[tokio::test]
-async fn test_grep_built_outfile_no_hint() {
-    let dir = tempdir().unwrap();
-    fs::write(dir.path().join("index.html"), "hello built\n").unwrap();
-    fs::write(dir.path().join("main.js"), "hello source\n").unwrap();
-
-    let sid = "grep-built-miss-test";
-    visp_core::session_state::global()
-        .record_built_outfile(sid, &dir.path().join("index.html").display().to_string());
-
-    let grep = Grep::default();
-    // 其他 session：不提示（session 隔离）
-    let ctx = ToolContext {
-        working_dir: dir.path().to_path_buf(),
-        session_id: Some("grep-built-miss-other-session".to_string()),
-        permission_rules: None,
-        global_tx: None,
-        visp_trace_id: None,
-        iter_span_w3c_id: None,
-    };
-    let result = grep
-        .execute(serde_json::json!({"pattern": "hello"}), &ctx)
-        .await;
-    assert!(!result.is_error, "got error: {}", result.content);
-    assert!(
-        !result.content.contains("以上结果包含构建产物文件"),
-        "unexpected hint: {}",
-        result.content
-    );
-}
+// ---- 构建产物提示 ----
+// 产物提示已迁移到 build_hint.rs 装饰器（ArtifactAwareReadFile / ArtifactAwareGrep），
+// 相关测试见 build_hint.rs 的 tests 模块。

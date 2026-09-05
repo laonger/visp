@@ -1,17 +1,13 @@
 use crate::path::validate_path;
 use crate::truncate::{DEFAULT_MAX_OUTPUT_BYTES, truncate_output};
 use async_trait::async_trait;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
 use visp_core::tool::{Tool, ToolContext, ToolResult};
 
 const GREP_TIMEOUT_SECS: u64 = 30;
-
-/// grep 结果命中 run_esbuild 构建产物时的提示行
-const GREP_BUILT_HINT: &str =
-    "ℹ️ 以上结果包含构建产物文件（run_esbuild 输出，勿直接修改）。请改对应源码后重新构建。";
 
 const EXCLUDE_DIRS: &[&str] = &[
     ".git",
@@ -198,48 +194,6 @@ async fn run_command(
     Ok((stdout, stderr))
 }
 
-/// 从 grep/rg 输出中提取每行开头的文件路径 token。
-/// rg 匹配行形如 `path:line:content`，上下文行形如 `path-line-content`；
-/// 取第一个后跟数字的 ':' 或 '-' 之前的片段作为路径，避免路径本身含 '-' 时误切。
-fn extract_path_tokens(output: &str) -> Vec<&str> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let bytes = line.as_bytes();
-            for (i, &b) in bytes.iter().enumerate() {
-                if (b == b':' || b == b'-') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    return Some(&line[..i]);
-                }
-            }
-            None
-        })
-        .collect()
-}
-
-/// 检查 grep 输出中是否包含本会话 run_esbuild 的构建产物文件路径。
-/// session_id 为 None（单测场景）时直接返回 false，完全走原逻辑。
-fn grep_output_hits_built_outfile(
-    output: &str,
-    session_id: Option<&str>,
-    working_dir: &Path,
-) -> bool {
-    let Some(sid) = session_id else {
-        return false;
-    };
-    let outfiles = visp_core::session_state::global().built_outfiles(sid);
-    if outfiles.is_empty() {
-        return false;
-    }
-    let built: Vec<PathBuf> = outfiles
-        .iter()
-        .map(|o| crate::file::normalize_abs_path(Path::new(o), working_dir))
-        .collect();
-    extract_path_tokens(output).iter().any(|tok| {
-        built.contains(&crate::file::normalize_abs_path(Path::new(tok), working_dir))
-    })
-}
-
 /// Grep 内容搜索，支持 per-tool 配置
 pub struct Grep {
     timeout_secs: u64,
@@ -410,20 +364,11 @@ impl Tool for Grep {
                 ""
             };
             let truncated = truncate_output(&stdout, DEFAULT_MAX_OUTPUT_BYTES);
-            let mut output = if warning.is_empty() {
+            let output = if warning.is_empty() {
                 truncated
             } else {
                 format!("{warning}{truncated}")
             };
-            // 结果中包含本会话构建产物时，在末尾追加提示（对完整 stdout 判断，避免截断漏检）
-            if grep_output_hits_built_outfile(
-                &stdout,
-                context.session_id.as_deref(),
-                &context.working_dir,
-            ) {
-                output.push('\n');
-                output.push_str(GREP_BUILT_HINT);
-            }
             ToolResult::success(output)
         } else {
             if !stderr.trim().is_empty() {

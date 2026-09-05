@@ -1,4 +1,5 @@
 pub mod bash;
+pub mod build_hint;
 pub mod capture;
 pub mod codegraph;
 pub mod esbuild;

@@ -10,47 +10,6 @@ const BINARY_SCAN_BYTES: usize = 8000;
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 
-/// read_file 命中 run_esbuild 构建产物时的提示行
-pub(crate) const READ_FILE_BUILT_HINT: &str =
-    "ℹ️ 这是 run_esbuild 的构建产物（bundle 内联，改动会在下次构建时被覆盖）。要修 bug 请改源码（js/ 或 test/ 下的源文件），然后 run_esbuild 重新构建。";
-
-/// 将路径规范化为绝对路径（词法层面：拼接 working_dir、去除 "."、解析 ".."）。
-/// 不做文件系统 canonicalize，避免文件不存在时失败。
-pub(crate) fn normalize_abs_path(path: &Path, working_dir: &Path) -> PathBuf {
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        working_dir.join(path)
-    };
-    let mut out = PathBuf::new();
-    for comp in joined.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// 判断路径是否命中本会话 run_esbuild 的构建产物。
-/// session_id 为 None（单测场景）时直接返回 false，完全走原逻辑。
-pub(crate) fn is_built_outfile(session_id: Option<&str>, working_dir: &Path, path: &Path) -> bool {
-    let Some(sid) = session_id else {
-        return false;
-    };
-    let outfiles = visp_core::session_state::global().built_outfiles(sid);
-    if outfiles.is_empty() {
-        return false;
-    }
-    let target = normalize_abs_path(path, working_dir);
-    outfiles
-        .iter()
-        .any(|o| normalize_abs_path(Path::new(o), working_dir) == target)
-}
-
 /// 读取文件
 pub struct ReadFile {
     max_file_size: u64,
@@ -238,15 +197,7 @@ impl Tool for ReadFile {
             return match self.read_single_file(path_str, &context.working_dir, start_line, end_line)
             {
                 Ok(content) => {
-                    let mut output = truncate_output(&content, DEFAULT_MAX_OUTPUT_BYTES);
-                    if is_built_outfile(
-                        context.session_id.as_deref(),
-                        &context.working_dir,
-                        Path::new(path_str),
-                    ) {
-                        output.push('\n');
-                        output.push_str(READ_FILE_BUILT_HINT);
-                    }
+                    let output = truncate_output(&content, DEFAULT_MAX_OUTPUT_BYTES);
                     ToolResult::success(output)
                 }
                 Err(e) => ToolResult::error(e),
@@ -261,7 +212,6 @@ impl Tool for ReadFile {
 
             let mut results: Vec<String> = Vec::new();
             let mut any_success = false;
-            let mut built_hits: Vec<String> = Vec::new();
 
             for path_val in paths {
                 let entry = match path_val.as_str() {
@@ -269,13 +219,6 @@ impl Tool for ReadFile {
                         match self.read_single_file(s, &context.working_dir, start_line, end_line) {
                             Ok(content) => {
                                 any_success = true;
-                                if is_built_outfile(
-                                    context.session_id.as_deref(),
-                                    &context.working_dir,
-                                    Path::new(s),
-                                ) {
-                                    built_hits.push(s.to_string());
-                                }
                                 format!("=== {} ===\n{}", s, content)
                             }
                             Err(e) => format!("=== {} ===\nError: {}", s, e),
@@ -287,21 +230,11 @@ impl Tool for ReadFile {
             }
 
             let joined = results.join("\n\n");
-            let mut output = if any_success {
+            let output = if any_success {
                 truncate_output(&joined, DEFAULT_MAX_OUTPUT_BYTES)
             } else {
                 joined
             };
-            // 多文件模式：每个命中的构建产物在输出末尾追加一行提示
-            if !built_hits.is_empty() {
-                for hit in &built_hits {
-                    output.push('\n');
-                    output.push_str(&format!(
-                        "ℹ️ {} 是 run_esbuild 的构建产物（bundle 内联，改动会在下次构建时被覆盖）。要修 bug 请改源码（js/ 或 test/ 下的源文件），然后 run_esbuild 重新构建。",
-                        hit
-                    ));
-                }
-            }
             if any_success {
                 ToolResult::success(output)
             } else {
