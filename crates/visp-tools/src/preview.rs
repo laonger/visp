@@ -56,6 +56,13 @@ impl Tool for OpenGamePreviewTool {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        // 记录预览抽屉状态：get_test_results / get_browser_errors 据此判断页面是否已打开。
+        // 页面路径与前端实际加载路径一致（无 path 参数时默认 index.html）。
+        if let Some(sid) = &context.session_id {
+            let opened_path = path.clone().unwrap_or_else(|| "index.html".to_string());
+            visp_core::session_state::global().mark_preview_open(sid, &opened_path);
+        }
+
         let envelope = Envelope {
             session_id: context.session_id.clone().unwrap_or_default(),
             message: AgentMessage::OpenGamePreview { path },
@@ -148,5 +155,44 @@ mod tests {
         let result = tool.execute(json!({}), &ctx).await;
         assert!(result.is_error);
         assert!(result.content.contains("global_tx"));
+    }
+
+    #[tokio::test]
+    async fn test_open_game_preview_records_preview_state() {
+        let (tx, _rx) = mpsc::channel(8);
+        let tool = OpenGamePreviewTool;
+        let sid = "sess-preview-record";
+        let ctx = ToolContext {
+            working_dir: std::path::PathBuf::from("/tmp"),
+            session_id: Some(sid.to_string()),
+            permission_rules: None,
+            global_tx: Some(tx),
+            visp_trace_id: None,
+            iter_span_w3c_id: None,
+        };
+
+        // 带 path：记录 test/test.html
+        let result = tool.execute(json!({ "path": "test/test.html" }), &ctx).await;
+        assert!(
+            !result.is_error,
+            "expected success, got: {}",
+            result.content
+        );
+        let p = visp_core::session_state::global()
+            .preview(sid)
+            .expect("预览状态应已记录");
+        assert_eq!(p.path, "test/test.html");
+
+        // 无 path：默认 index.html（覆盖式记录）
+        let result = tool.execute(json!({}), &ctx).await;
+        assert!(
+            !result.is_error,
+            "expected success, got: {}",
+            result.content
+        );
+        let p = visp_core::session_state::global()
+            .preview(sid)
+            .expect("预览状态应已覆盖");
+        assert_eq!(p.path, "index.html");
     }
 }

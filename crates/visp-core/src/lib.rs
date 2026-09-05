@@ -13,6 +13,7 @@ pub mod provider_metadata;
 pub mod rules;
 pub mod sanitize;
 pub mod session;
+pub mod session_state;
 pub mod skill;
 pub mod test_results;
 pub mod tool;

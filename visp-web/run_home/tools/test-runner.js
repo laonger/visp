@@ -47,7 +47,13 @@ export function assertNotEq(actual, expected, message = '') {
 }
 
 export function reportResults() {
-  const payload = { passed: results.passed, failed: results.failed, details: results.details };
+  // details 需为字符串数组（后端 TestResults.details: Option<Vec<String>>）；
+  // 对象元素格式化为 "group > test: error"，与 console.error 输出一致。
+  const payload = {
+    passed: results.passed,
+    failed: results.failed,
+    details: results.details.map(d => typeof d === 'string' ? d : `${d.group ?? ''} > ${d.test ?? ''}: ${d.error ?? ''}`),
+  };
   if (typeof window !== 'undefined' && typeof window.__vispReportTestResults === 'function') {
     window.__vispReportTestResults(payload);
   }

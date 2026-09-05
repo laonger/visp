@@ -30,9 +30,13 @@ fn is_test_outfile_detects_test_path() {
 
 #[test]
 fn build_html_escapes_title() {
-    let html = build_html("x", "A & B", false);
-    // title 直接插入，不转义（与 build_inline.py 行为一致）
-    assert!(html.contains("<title>A & B</title>"));
+    let html = build_html("x();", r#"</title><script>alert(1)</script>"#, false);
+    assert!(
+        !html.contains("</title><script>"),
+        "title 未转义导致 HTML 注入"
+    );
+    assert!(html.contains("&lt;script&gt;"), "应包含转义后的实体");
+    assert!(html.contains("<title>"), "应保留 <title> 标签本身");
 }
 
 #[test]
@@ -55,6 +59,20 @@ fn truncate_short_and_long() {
     let out = truncate(&long, 100);
     assert!(out.contains("truncated"));
     assert!(out.len() < 200);
+}
+
+#[test]
+fn truncate_respects_char_boundary() {
+    // 多字节 UTF-8 内容按字节截断不得 panic，且结果以截断标记结尾
+    let s = "构建失败：中文错误信息αβγ".repeat(1000);
+    let out = truncate(&s, 10);
+    assert!(out.ends_with("\n... [output truncated at 10 bytes]"));
+}
+
+#[test]
+fn truncate_ascii_short() {
+    // 基线：短字符串原样返回
+    assert_eq!(truncate("short", 100), "short");
 }
 
 #[test]

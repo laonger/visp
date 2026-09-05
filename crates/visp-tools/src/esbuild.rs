@@ -174,6 +174,11 @@ impl Tool for RunEsbuildTool {
         if let Err(e) = std::fs::write(&out_path, &html) {
             return ToolResult::error(format!("failed to write {}: {e}", out_path.display()));
         }
+        // 登记构建产物（供 read_file/grep 识别"这是构建产物"）
+        if let Some(sid) = context.session_id.as_deref() {
+            visp_core::session_state::global()
+                .record_built_outfile(sid, &out_path.display().to_string());
+        }
 
         let size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
         let mut msg = format!(
@@ -182,11 +187,34 @@ impl Tool for RunEsbuildTool {
             size,
             bundle.lines().count()
         );
-        // 静态校验产物 HTML 的 DOM id 悬空引用（不执行代码），追加警告但不阻断构建
-        for id in check_dom_contract(&html, &bundle) {
-            msg.push_str(&format!(
-                "\n⚠ DOM 契约警告: 代码引用了产物中不存在的元素 id \"{id}\"（运行时将得到 null，可能引发 TypeError 黑屏）。模板提供的 canvas id 是 \"game\"，请修正代码中的 id 引用。"
-            ));
+        // 静态校验产物 HTML 的 DOM id 悬空引用（不执行代码）。连续 3 次检测到违规则阻断构建
+        // （历史教训：警告通道被 agent 无视，连续 11 次警告后运行时 TypeError 黑屏）。
+        let dangling_ids = check_dom_contract(&html, &bundle);
+        if dangling_ids.is_empty() {
+            if let Some(sid) = context.session_id.as_deref() {
+                visp_core::session_state::global().reset_contract_streak(sid);
+            }
+        } else {
+            let streak = context
+                .session_id
+                .as_deref()
+                .map(|sid| visp_core::session_state::global().bump_contract_streak(sid))
+                .unwrap_or(1);
+            if streak >= 3 {
+                return ToolResult::error(format!(
+                    "DOM 契约违规已连续 {streak} 次构建检测到：代码引用了产物中不存在的元素 id {}（运行时将得到 null，可能引发 TypeError 黑屏）。请先修正源码中的 getElementById/querySelector 引用再重新构建，禁止继续预览/测试流程。",
+                    dangling_ids
+                        .iter()
+                        .map(|id| format!("\"{id}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            for id in &dangling_ids {
+                msg.push_str(&format!(
+                    "\n⚠ DOM 契约警告: 代码引用了产物中不存在的元素 id \"{id}\"（运行时将得到 null，可能引发 TypeError 黑屏）。模板提供的 canvas id 是 \"game\"，请修正代码中的 id 引用。（第 {streak} 次警告，连续 3 次将阻断构建流程）"
+                ));
+            }
         }
         // 测试页专项校验：上报协议 + window.run 暴露（f46/f48 教训：runner 自写漏上报 → 测试结果永远拿不到）
         if is_test {
@@ -218,10 +246,14 @@ fn resolve_project_path(working_dir: &std::path::Path, rel: &str) -> PathBuf {
     }
 }
 
-/// 截断超长输出。
+/// 截断超长输出（按 char 边界截断，避免多字节 UTF-8 字符处 panic）。
 fn truncate(content: &str, max_bytes: usize) -> String {
     if content.len() > max_bytes {
-        let truncated = &content[..max_bytes];
+        let mut end = max_bytes;
+        while !content.is_char_boundary(end) {
+            end -= 1;
+        }
+        let truncated = &content[..end];
         format!(
             "{}\n... [output truncated at {} bytes]",
             truncated, max_bytes
@@ -231,11 +263,21 @@ fn truncate(content: &str, max_bytes: usize) -> String {
     }
 }
 
+/// HTML 转义（顺序：先 & 再 < > " '）。
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 /// 生成完整 HTML：CSS + 诊断条 + 错误捕获 + 内联 bundle + 入口调用。
 ///
 /// `is_test` 为 true 时生成测试页模板（额外 `#results` 面板、`run()` 入口），
 /// 否则生成游戏页模板（`boot()` 入口）。
 fn build_html(bundle: &str, title: &str, is_test: bool) -> String {
+    let title = escape_html(title);
     let entry = if is_test { "run();" } else { "boot();" };
     let extra_css = if is_test {
         r#"    pre#results {

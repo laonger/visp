@@ -38,11 +38,21 @@ impl Tool for GetBrowserErrorsTool {
             None => return ToolResult::error("No session ID available"),
         };
 
+        // 前置检查：预览抽屉必须已打开（ERROR_BRIDGE 随页面注入，页面未打开则无从采集）。
+        let preview = visp_core::session_state::global().preview(session_id);
+        let Some(preview) = preview else {
+            return ToolResult::error(
+                "预览抽屉未打开，JS 错误采集不可用（ERROR_BRIDGE 随页面注入，页面未打开则无从采集）。先 open_game_preview 再调用。",
+            );
+        };
+
         let errors = visp_core::js_errors::get_errors(&self.errors, session_id);
         if errors.is_empty() {
-            return ToolResult::error(
-                "No browser JS errors recorded (page may not have loaded, or no JS error occurred).",
-            );
+            let elapsed = preview.opened_at.elapsed().as_secs();
+            return ToolResult::success(format!(
+                "已打开预览 {}（{} 秒），ERROR_BRIDGE 已注入该页面，期间未捕获到任何 JS 错误（window.onerror / console.error / unhandledrejection 均无）。注意：若刚切换过预览页面，切换前的错误不会保留。",
+                preview.path, elapsed
+            ));
         }
 
         let mut output = String::new();
@@ -103,6 +113,8 @@ mod tests {
     async fn test_get_browser_errors_formats() {
         let store = new_store();
         seed_error(&store, "s1");
+        // 预览抽屉已打开（全局单例，测试间用唯一 session_id 避免串扰）
+        visp_core::session_state::global().mark_preview_open("s1", "test/test.html");
         let tool = GetBrowserErrorsTool { errors: store };
         let ctx = make_context("s1");
         let result = tool.execute(serde_json::json!({}), &ctx).await;
@@ -117,12 +129,29 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_browser_errors_empty() {
+        // 预览已打开但无错误 → success（诚实说明采集状态，而非误导性 error）
+        let store = new_store();
+        visp_core::session_state::global().mark_preview_open("s2", "test/test.html");
+        let tool = GetBrowserErrorsTool { errors: store };
+        let ctx = make_context("s2");
+        let result = tool.execute(serde_json::json!({}), &ctx).await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("已打开预览 test/test.html"));
+        assert!(result.content.contains("ERROR_BRIDGE"));
+        assert!(result.content.contains("未捕获到任何 JS 错误"));
+    }
+
+    #[tokio::test]
+    async fn test_get_browser_errors_no_preview() {
+        // 预览抽屉未打开 → error，说明采集不可用
         let store = new_store();
         let tool = GetBrowserErrorsTool { errors: store };
-        let ctx = make_context("s1");
+        let ctx = make_context("s3");
         let result = tool.execute(serde_json::json!({}), &ctx).await;
 
         assert!(result.is_error);
-        assert!(result.content.contains("No browser JS errors"));
+        assert!(result.content.contains("预览抽屉未打开"));
+        assert!(result.content.contains("ERROR_BRIDGE"));
     }
 }
