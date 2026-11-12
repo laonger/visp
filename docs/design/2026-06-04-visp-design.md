@@ -16,6 +16,8 @@
 
 ### 1.3 非目标（MVP 不做）
 
+> **2026-11 更新**：以下前三项均已在后续迭代中实现（Agent 委派见 §11.1，TUI 见 §11.2，MCP 见 §3.9/§11.7），仅 VSCode/Web 前端仍为未来方向。
+
 - VSCode 插件前端
 - Agent 委派（多 specialist 调度）
 - Web UI
@@ -568,6 +570,120 @@ visp/
 - bash 工具在 Windows 上使用 PowerShell 或 WSL
 - 文件路径处理使用跨平台路径库
 - 文件监听使用 notify（已跨平台）
+
+---
+
+## 11. 设计演进：总纲之外的已实现能力（2026-11 补充）
+
+> 本总纲写于 2026-06-04（Phase 1 启动时）。此后 visp 经历 50+ 轮独立设计迭代，实际能力已远超本总纲范围。本章按领域汇总**已实现**的扩展能力，每项附对应设计文档（均在 `docs/design/` 下）。实现状态逐项核实结论见 `docs/review/2026-11-12-design-implementation-status.md`（58 份设计文档：33 完整 / 21 部分 / 3 未实现）。
+
+### 11.1 多 Agent 委派（原非目标，已实现）
+
+- **常驻 Orchestrator 模型**：取代总纲 §3.1 的"每会话一个 Agent"，daemon 启动常驻 orchestrator，父 Agent 通过 `AgentTool` 发送 `SpawnRequest` 委派子 Agent（`visp-agent` crate）
+- **Agent 定义体系**：`AgentDefinition`/`AgentRegistry`，支持内建 agent（default/explorer/fixer/painter/vision）+ `.visp/agents/*.md` 文件定义（frontmatter 含 model/permission/allowed_sub_agents）
+- **子 Agent 会话隔离**：独立 Session/history/权限，DB V3 迁移（agent_name/parent_id）
+- **并发控制**：`max_concurrent_subagents` + FIFO 排队；`max_depth` 递归深度限制
+- **级联取消**：父 Agent 取消递归取消全部子孙
+- **TUI 集成**：子 Agent 独立 tab、`[show in new tab]` 切换、恢复会话时子 tab 回放
+
+设计文档：`2026-06-15-visp-design-multi-agent.md`、`2026-07-13-visp-design-agent-tools.md`、`2026-08-15-subagent-concurrency-design.md`、`2026-06-18-visp-design-parallel-subagent-observability.md`、`2026-06-18-visp-design-cli-tabs.md`、`2026-06-20-visp-design-resume-subagent-tabs.md`
+
+### 11.2 TUI 前端体系（原设计仅 REPL/流式/批处理，已重构为全屏 TUI）
+
+- **全屏 ratatui TUI**：取代 REPL 方案；多 tab（主会话 + 子 Agent）、状态栏、消息折叠
+- **Block 抽象 + 渲染缓存**：消息块统一渲染层（`theme.rs`/`ui.rs`），增量渲染缓存
+- **交互能力**：拖拽选择复制、`USER_QUERY` 选择式确认栏、终端通知（OSC99/777/9/BEL）
+- **多模态**：粘贴/拖入图片渲染（ANSI 缩略图）、thinking delta 增量展示
+- **事件总线**：显示事件由 `EventBus` 直送 TUI，不经过 Orchestrator 转发
+
+设计文档：`2026-06-05-visp-design-tui.md`、`2026-06-05-visp-design-block-abstraction.md`、`2026-06-05-visp-design-render-cache.md`、`2026-07-27-ui.md`、`2026-06-09-visp-design-user-query-selection.md`、`2026-09-16-notification.md`、`2026-08-02-visp-design-multimodal-cli-image.md`、`2026-09-29-thinking-delta-and-double-loop-design.md`
+
+### 11.3 持久化与会话恢复（原 MVP 明确不做，已实现）
+
+- **SQLite 持久化**（`visp-db` crate）：会话/消息/子会话关系持久化，daemon 重启可恢复
+- **`-s <id|前缀>` 会话恢复**：支持 ID 前缀匹配，恢复后子 Agent tab 一并回放
+
+设计文档：`2026-06-13-visp-design-persistence.md`、`2026-06-13-visp-design-session-resume.md`
+
+### 11.4 上下文管理与循环防护
+
+- **visp-context crate**：token 估算 + 多级裁剪调用链（Phase 1/2）
+- **软/硬上限 + doom loop 检测**：soft limit 提示 LLM 收敛、hard limit 强制终止、重复调用检测
+
+设计文档：`2026-06-10-visp-design-context-management.md`（及 phase1/phase2）、`2026-06-12-visp-design-soft-loop-limit.md`
+
+### 11.5 CodeGraph 扩展（较总纲 §3.7 大幅增强）
+
+- **语言扩展**：7 种语言（Rust/TS/JS/TSX/Python/Go/…），超出总纲"仅 TypeScript/JavaScript"
+- **工具集**：`codegraph_search`（FTS5 + BM25 评分排序）、`codegraph_context`/`codegraph_trace`/`codegraph_impact`/`codegraph_get_details`（调用链追踪、影响分析、上下文聚合）
+
+设计文档：`2026-06-04-visp-design-phase5.md`、`2026-06-07-visp-design-codegraph-tools.md`、`2026-06-12-visp-design-codegraph-highlevel-tools.md`、`2026-06-13-visp-design-codegraph-search.md`
+
+### 11.6 工具生态扩展
+
+- **内置工具**（现共 14+）：总纲的 read/write/edit/bash/grep/glob 之外，新增 `webfetch`（HTML→Markdown、超时/大小限制、白名单）、`skill`（技能加载）、`painter`（文生图，openai/aliyun）、`vision`（图片输入）、`codegraph_*`（5 个）
+- **MCP**：`visp-mcp` crate 全链路（stdio/HTTP 传输、工具动态注册、断线重连）
+- **Hooks**：`visp-hooks` crate，13 类生命周期事件 + 外部 dispatcher（`assets/hooks/herdr.hook.sh`）
+- **文件边界**：`visp-fs` crate，AGENTS.md 向上边界探测
+
+设计文档：`2026-06-08-visp-design-webfetch.md`、`2026-06-09-visp-design-mcp.md`、`2026-08-03-visp-design-image-generation.md`、`2026-08-03-visp-design-vision-image-input.md`、`2026-09-27-visp-hooks-design.md`、`2026-09-25-fs-watcher-and-agents-bound-design.md`、`2026-09-27-herdr-integration-design.md`
+
+### 11.7 LLM Provider 与多模态
+
+- **Provider**：OpenAI + Anthropic 双实现，流式 SSE、重试/退避、tool call 截断防御
+- **多模态**：LLM 图片输出（文生图结果回注对话）、vision 图片输入、thinking delta
+
+设计文档：`2026-06-04-visp-design-phase2.md`、`2026-08-03-visp-design-llm-image-output.md`、`2026-08-03-llm-400-truncated-toolcall-fix-design.md`、`2026-06-14-model-field-bug-analysis.md`
+
+### 11.8 可观测性
+
+- **自观测**：tracing span 体系 + per-tool 观测（Wave 0–2）
+- **Langfuse OTel 兼容**：OTLP 导出、trace 字段映射（含 collector 配置示例）
+- **日志级别分离**：终端日志与 OTLP 导出独立级别控制
+
+设计文档：`2026-06-23-visp-design-self-observability.md`、`2026-07-01-visp-design-langfuse-otel-compatibility.md`、`2026-08-15-log-level-separation-design.md`
+
+### 11.9 配置与热重载
+
+- **visp-config crate**：类型安全配置加载/合并/校验 + `save_config` 原子持久化
+- **`/reload` 热重载**：filewatcher 监听配置/规则/agent 定义变更，TUI 自动重连
+
+设计文档：`2026-08-07-visp-config.md`、`2026-08-07-visp-config-persist.md`、`2026-09-24-reload-design.md`
+
+### 11.10 协议扩展
+
+- **ACP 适配器**（`visp-acp` crate）：M1 阶段完整（agent.rs/translate/approval/supervisor），支持 ACP 客户端接入
+- **proto 扩展**：取消协议（CancelSignal）、子会话 tab 事件等（原 §4.2 服务定义之外的 RPC 与事件）
+
+设计文档：`2026-06-04-visp-design-cancel-proto.md`、`2026-09-28-visp-design-acp.md`
+
+### 11.11 Crate 结构演进
+
+实际 crate 布局已超出总纲 §2.2/§7 的规划：
+
+```
+总纲规划的 8 个 crate  →  实际 18 个 crate：
+visp-core / visp-proto / visp-llm / visp-tools / visp-codegraph /
+visp-mcp / visp-daemon / visp-tui          （总纲原有）
++ visp-agent    （orchestrator / agent loop / agent loader）
++ visp-db       （SQLite 持久化）
++ visp-context  （上下文管理与裁剪）
++ visp-config   （配置系统）
++ visp-command  （斜杠命令 /init 等）
++ visp-fs       （文件边界 / watcher）
++ visp-hooks    （生命周期 hook）
++ visp-observability （OTel/Langfuse 导出）
++ visp-acp      （ACP 协议适配）
++ visp          （launcher 二进制，总纲中的 visp-tui REPL 已拆出）
+```
+
+### 11.12 未启动的方向
+
+截至 2026-11-12，设计已定稿但**尚无代码落地**的方向（详见 status 审计文档第四节）：
+
+- 容器化工具执行（`2026-07-31-visp-design-container.md`）
+- 复制溯源 copy-provenance（`2026-09-18-visp-design-copy-provenance.md`）
+- 工具调用 token 效率优化（`2026-10-05-tool-call-token-efficiency-design.md`）
 
 ---
 
