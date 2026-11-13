@@ -1092,6 +1092,74 @@ async fn collect_events_with_project_path(
         .await
 }
 
+/// 收集 ChatEvent 流到 Vec，并指定写入 OutputMetadata 的 protocol/provider。
+async fn collect_events_with_labels(
+    chunks: Vec<String>,
+    protocol: &str,
+    provider: &str,
+) -> Vec<ChatEvent> {
+    let byte_stream = futures::stream::iter(chunks.into_iter().map(|s| Ok(bytes::Bytes::from(s))));
+    let span = tracing::Span::current();
+    let event_stream = byte_stream_to_chat_events_with_profile(
+        byte_stream,
+        std::time::Instant::now(),
+        span,
+        "test-model".to_string(),
+        std::env::temp_dir().to_string_lossy().into_owned(),
+        false,
+        20000,
+        true,
+        Arc::new(profiles::OpenAiOfficialProfile),
+        reqwest::header::HeaderMap::new(),
+        protocol.to_string(),
+        provider.to_string(),
+    );
+    event_stream
+        .filter_map(|e| futures::future::ready(e.ok()))
+        .collect()
+        .await
+}
+
+/// D14：流式完成后 OutputMetadata 携带 protocol/provider 两个字段。
+#[tokio::test]
+async fn test_output_metadata_records_protocol_and_provider() {
+    let sse = format!(
+        "{}{}",
+        make_sse(&make_text_chunk("hi")),
+        sse_line("[DONE]"),
+    );
+    let events = collect_events_with_labels(vec![sse], "bigmodel", "Zhipu").await;
+    let meta = events
+        .iter()
+        .find_map(|e| match e {
+            ChatEvent::OutputMetadata(m) => Some(m),
+            _ => None,
+        })
+        .expect("should have OutputMetadata event");
+    assert_eq!(meta.protocol, "bigmodel");
+    assert_eq!(meta.provider, "Zhipu");
+}
+
+/// D14：provider 配置缺失时回落为 protocol。
+#[test]
+fn test_provider_metadata_falls_back_to_protocol() {
+    let provider = OpenAiProvider::with_base_url(
+        "k".into(),
+        "https://example.com".into(),
+        default_profile(),
+    )
+    .with_provider_metadata("deepseek", None);
+    assert_eq!(provider.metadata_labels(), ("deepseek", "deepseek"));
+}
+
+/// D14：provider 配置存在时原样记录。
+#[test]
+fn test_provider_metadata_records_configured_provider() {
+    let provider = OpenAiProvider::new("k".into(), default_profile())
+        .with_provider_metadata("openai", Some("Azure OpenAI".to_string()));
+    assert_eq!(provider.metadata_labels(), ("openai", "Azure OpenAI"));
+}
+
 /// OpenAI chunk 带图片 content 数组
 fn make_image_chunk(url: &str) -> serde_json::Value {
     serde_json::json!({

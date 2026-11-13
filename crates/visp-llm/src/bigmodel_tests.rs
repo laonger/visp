@@ -39,3 +39,18 @@ fn test_provider_with_custom_base_url() {
     );
     let _ = &p;
 }
+
+#[test]
+fn test_metadata_protocol_defaults_to_bigmodel() {
+    // 组合包装委托基类；未显式配置 provider 时回落 protocol。
+    let p = BigModelProvider::new("sk-test".to_string(), None);
+    assert_eq!(p.openai.metadata_labels(), ("bigmodel", "bigmodel"));
+}
+
+#[test]
+fn test_metadata_provider_from_config() {
+    // 工厂按 LlmModelConfig.provider 注入厂商名。
+    let p = BigModelProvider::new("sk-test".to_string(), None)
+        .with_provider_metadata("bigmodel", Some("Zhipu".to_string()));
+    assert_eq!(p.openai.metadata_labels(), ("bigmodel", "Zhipu"));
+}

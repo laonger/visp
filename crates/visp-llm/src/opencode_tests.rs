@@ -42,6 +42,20 @@ fn test_provider_declares_opencode_session_header() {
 }
 
 #[test]
+fn test_metadata_protocol_defaults_to_opencode() {
+    let p = OpencodeProvider::new("sk-test".to_string(), None);
+    assert_eq!(p.openai.metadata_labels(), ("opencode", "opencode"));
+}
+
+#[test]
+fn test_metadata_protocol_can_be_opencode_go() {
+    // 同一实现服务两个 protocol 字符串，工厂按配置覆盖。
+    let p = OpencodeProvider::new("sk-test".to_string(), None)
+        .with_provider_metadata("opencode-go", None);
+    assert_eq!(p.openai.metadata_labels(), ("opencode-go", "opencode-go"));
+}
+
+#[test]
 fn test_provider_uses_fill_missing_reasoning_policy() {
     // opencode zen 网关（Console Go）在 thinking 模式下要求历史中 assistant 消息的
     // reasoning_content 保持一致，因此 OpencodeProvider 必须使用 FillMissing 策略。

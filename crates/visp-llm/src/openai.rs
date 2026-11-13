@@ -750,6 +750,8 @@ fn byte_stream_to_chat_events(
         langfuse_redact_secrets,
         Arc::new(profiles::OpenAiOfficialProfile),
         reqwest::header::HeaderMap::new(),
+        "openai".to_string(),
+        "openai".to_string(),
     )
 }
 
@@ -774,6 +776,8 @@ fn byte_stream_to_chat_events_with_profile(
     langfuse_redact_secrets: bool,
     profile: Arc<dyn OpenAiCompatProfile>,
     response_headers: reqwest::header::HeaderMap,
+    protocol: String,
+    provider: String,
 ) -> Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>> {
     let usage = UsageAccumulator::new(profile.usage_semantics());
 
@@ -800,6 +804,10 @@ fn byte_stream_to_chat_events_with_profile(
         response_headers: reqwest::header::HeaderMap,
         /// usage 累加器（语义由 Profile 决定，D8）
         usage: UsageAccumulator,
+        /// 写入 OutputMetadata 的协议标识
+        protocol: String,
+        /// 写入 OutputMetadata 的厂商名
+        provider: String,
         /// 响应模型名称（从 chunk 顶层 model 字段提取）
         model: String,
         /// 请求时的模型名称（用于 response model 为空时的 fallback）
@@ -1010,6 +1018,8 @@ fn byte_stream_to_chat_events_with_profile(
         profile,
         response_headers,
         usage,
+        protocol,
+        provider,
         model: String::new(),
         request_model,
         finish_reason: String::new(),
@@ -1178,6 +1188,8 @@ fn byte_stream_to_chat_events_with_profile(
 
                         return Some((
                             Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
+                                protocol: state.protocol.clone(),
+                                provider: state.provider.clone(),
                                 model: effective_model.clone(),
                                 finish_reasons,
                                 input_tokens: totals.input_tokens as u32,
@@ -1275,6 +1287,10 @@ pub struct OpenAiProvider {
     client: reqwest::Client,
     /// 厂商差异扩展点（默认 = OpenAI 官方行为）。
     profile: Arc<dyn OpenAiCompatProfile>,
+    /// 写入 [`visp_core::ProviderMetadata::protocol`] 的协议标识。
+    protocol: String,
+    /// 写入 [`visp_core::ProviderMetadata::provider`] 的厂商名（缺省回落 protocol）。
+    provider: String,
 }
 
 impl OpenAiProvider {
@@ -1284,6 +1300,8 @@ impl OpenAiProvider {
             api_url: "https://api.openai.com".to_string(),
             client: build_client(),
             profile: Arc::from(profile),
+            protocol: "openai".to_string(),
+            provider: "openai".to_string(),
         }
     }
 
@@ -1297,7 +1315,29 @@ impl OpenAiProvider {
             api_url: base_url,
             client: build_client(),
             profile: Arc::from(profile),
+            protocol: "openai".to_string(),
+            provider: "openai".to_string(),
         }
+    }
+
+    /// 指定写入 [`visp_core::ProviderMetadata`] 的 protocol/provider 标签。
+    ///
+    /// `protocol` 来自 `LlmModelConfig.protocol`；`provider` 来自
+    /// `LlmModelConfig.provider`，缺省时回落为 protocol（与配置层一致）。
+    pub fn with_provider_metadata(
+        mut self,
+        protocol: impl Into<String>,
+        provider: Option<String>,
+    ) -> Self {
+        let protocol = protocol.into();
+        self.provider = provider.unwrap_or_else(|| protocol.clone());
+        self.protocol = protocol;
+        self
+    }
+
+    /// 本 provider 将写入 ProviderMetadata 的 `(protocol, provider)`（诊断/测试用）。
+    pub fn metadata_labels(&self) -> (&str, &str) {
+        (&self.protocol, &self.provider)
     }
 
     /// 当前 reasoning 回传策略（只读访问器）。
@@ -1569,6 +1609,8 @@ impl LlmProvider for OpenAiProvider {
                 config.langfuse_redact_secrets,
                 Arc::clone(&self.profile),
                 response_headers,
+                self.protocol.clone(),
+                self.provider.clone(),
             ))
         } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             span.in_scope(|| {

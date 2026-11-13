@@ -46,8 +46,15 @@ impl OpencodeGoProvider {
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
-            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeGoCompatProfile)),
+            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeGoCompatProfile))
+                .with_provider_metadata("opencode-go", None),
         }
+    }
+
+    /// 指定写入 `ProviderMetadata` 的 protocol/provider（工厂按配置注入）。
+    pub fn with_provider_metadata(mut self, protocol: &str, provider: Option<String>) -> Self {
+        self.openai = self.openai.with_provider_metadata(protocol, provider);
+        self
     }
 }
 

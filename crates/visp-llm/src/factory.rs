@@ -89,29 +89,37 @@ fn build_openai(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String>
         ),
         None => OpenAiProvider::new(api_key, Box::new(OpenAiOfficialProfile)),
     };
-    Ok(Arc::new(provider))
+    Ok(Arc::new(
+        provider.with_provider_metadata(&config.protocol, config.provider.clone()),
+    ))
 }
 
 fn build_bigmodel(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "BIGMODEL_API_KEY")?;
-    Ok(Arc::new(BigModelProvider::new(
-        api_key,
-        config.base_url.clone(),
-    )))
+    Ok(Arc::new(
+        BigModelProvider::new(api_key, config.base_url.clone())
+            .with_provider_metadata(&config.protocol, config.provider.clone()),
+    ))
 }
 
 fn build_opencode(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "OPENCODE_API_KEY")?;
     if let Some(base_url) = &config.base_url {
-        Ok(Arc::new(OpencodeProvider::new(
-            api_key,
-            Some(base_url.clone()),
-        )))
+        Ok(Arc::new(
+            OpencodeProvider::new(api_key, Some(base_url.clone()))
+                .with_provider_metadata(&config.protocol, config.provider.clone()),
+        ))
     } else if config.protocol == "opencode-go" {
         // "opencode-go" 默认指向 Go 通道 v1 端点
-        Ok(Arc::new(OpencodeGoProvider::new(api_key, None)))
+        Ok(Arc::new(
+            OpencodeGoProvider::new(api_key, None)
+                .with_provider_metadata(&config.protocol, config.provider.clone()),
+        ))
     } else {
-        Ok(Arc::new(OpencodeProvider::new(api_key, None)))
+        Ok(Arc::new(
+            OpencodeProvider::new(api_key, None)
+                .with_provider_metadata(&config.protocol, config.provider.clone()),
+        ))
     }
 }
 
@@ -121,7 +129,10 @@ fn build_aliyun(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String>
         .base_url
         .clone()
         .ok_or_else(|| "ALIYUN base_url not set (configure base_url in daemon.toml)".to_string())?;
-    Ok(Arc::new(AliyunProvider::new(api_key, base_url)))
+    Ok(Arc::new(
+        AliyunProvider::new(api_key, base_url)
+            .with_provider_metadata(&config.protocol, config.provider.clone()),
+    ))
 }
 
 fn build_anthropic(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
@@ -140,11 +151,10 @@ fn build_generic_vendor(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>,
     let env_var = format!("{}_API_KEY", config.protocol.to_uppercase());
     let api_key = require_api_key(config, &env_var)?;
     let base_url = require_base_url(config)?;
-    Ok(Arc::new(OpenAiProvider::with_base_url(
-        api_key,
-        base_url,
-        Box::new(GenericProfile),
-    )))
+    Ok(Arc::new(
+        OpenAiProvider::with_base_url(api_key, base_url, Box::new(GenericProfile))
+            .with_provider_metadata(&config.protocol, config.provider.clone()),
+    ))
 }
 
 #[cfg(test)]

@@ -51,12 +51,22 @@ impl OpencodeProvider {
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
-            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeCompatProfile)),
+            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeCompatProfile))
+                .with_provider_metadata("opencode", None),
         }
         // TODO(visp): opencode zen 会在响应头返回剩余额度信息
         // （x-opencode-allowance），当前未解析。待额度消费端
         // （展示/告警）有真实需求时，在 opencode profile 的
         // extract_cost 旁增加响应头额度提取（见设计文档 D10 扩展项）。
+    }
+
+    /// 指定写入 `ProviderMetadata` 的 protocol/provider（工厂按配置注入）。
+    ///
+    /// `OpencodeProvider` 同时服务 `opencode` 与 `opencode-go` 两个
+    /// protocol 字符串，故 protocol 由调用方传入。
+    pub fn with_provider_metadata(mut self, protocol: &str, provider: Option<String>) -> Self {
+        self.openai = self.openai.with_provider_metadata(protocol, provider);
+        self
     }
 }
 
