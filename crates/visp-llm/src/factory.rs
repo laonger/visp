@@ -7,10 +7,10 @@
 //! 注册表项为 `protocol → fn(&LlmModelConfig) -> Arc<dyn LlmProvider>`：
 //! 工厂对具体子类的 config 需求零知识，新增厂商只需注册一行。
 //!
-//! `ark` / `deepseek` / `kimi` / `generic` 的正式 Profile 在后续步骤创建，
-//! 当前暂映射到 [`GenericProfile`] 基类实例；除 `generic` 外均依据调研文档、
-//! **未实测**，行为异常时以实测修正为准。`aliyun` 因原生文生图端点保留
-//! 独立薄包装 provider。
+//! `ark` / `deepseek` / `kimi` 已注册各自 Profile（脚手架为全默认，
+//! 厂商差异由各 Profile 文件按调研文档落地）；除 `generic` 外均依据
+//! 调研文档、**未实测**，行为异常时以实测修正为准。`aliyun` 因原生
+//! 文生图端点保留独立薄包装 provider。
 
 use std::sync::Arc;
 
@@ -21,7 +21,10 @@ use crate::aliyun::AliyunProvider;
 use crate::anthropic::AnthropicProvider;
 use crate::bigmodel::BigModelProvider;
 use crate::openai::OpenAiProvider;
-use crate::openai::profiles::{GenericProfile, OpenAiOfficialProfile};
+use crate::openai::profile::OpenAiCompatProfile;
+use crate::openai::profiles::{
+    ArkProfile, DeepSeekProfile, GenericProfile, KimiProfile, OpenAiOfficialProfile,
+};
 use crate::opencode::OpencodeProvider;
 use crate::opencode_go::OpencodeGoProvider;
 
@@ -35,9 +38,9 @@ const REGISTRY: &[(&str, ProviderBuilder)] = &[
     ("opencode-go", build_opencode),
     ("aliyun", build_aliyun),
     ("anthropic", build_anthropic),
-    ("ark", build_generic_vendor),
-    ("deepseek", build_generic_vendor),
-    ("kimi", build_generic_vendor),
+    ("ark", build_ark),
+    ("deepseek", build_deepseek),
+    ("kimi", build_kimi),
     ("generic", build_generic_vendor),
 ];
 
@@ -144,17 +147,34 @@ fn build_anthropic(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, Stri
     Ok(Arc::new(provider))
 }
 
-/// `ark` / `deepseek` / `kimi` / `generic` 的临时构造：GenericProfile 基类。
-///
-/// 正式子类落地后，注册表条目替换为各自构造器即可，工厂与基类无需改动。
-fn build_generic_vendor(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+/// `ark` / `deepseek` / `kimi` / `generic` 的构造：各自 Profile。
+fn build_vendor_with_profile(
+    config: &LlmModelConfig,
+    profile: Box<dyn OpenAiCompatProfile>,
+) -> Result<Arc<dyn LlmProvider>, String> {
     let env_var = format!("{}_API_KEY", config.protocol.to_uppercase());
     let api_key = require_api_key(config, &env_var)?;
     let base_url = require_base_url(config)?;
     Ok(Arc::new(
-        OpenAiProvider::with_base_url(api_key, base_url, Box::new(GenericProfile))
+        OpenAiProvider::with_base_url(api_key, base_url, profile)
             .with_provider_metadata(&config.protocol, config.provider.clone()),
     ))
+}
+
+fn build_ark(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, Box::new(ArkProfile))
+}
+
+fn build_deepseek(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, Box::new(DeepSeekProfile))
+}
+
+fn build_kimi(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, Box::new(KimiProfile))
+}
+
+fn build_generic_vendor(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, Box::new(GenericProfile))
 }
 
 #[cfg(test)]
