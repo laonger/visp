@@ -1,18 +1,26 @@
 use super::*;
 use visp_core::message::ToolCallRequest;
 
+/// 测试辅助：默认 OpenAI 官方 Profile。
+fn default_profile() -> Box<dyn OpenAiCompatProfile> {
+    Box::new(profiles::OpenAiOfficialProfile)
+}
+
 // --- OpenAiProvider 构造测试 ---
 
 #[test]
 fn test_provider_with_base_url() {
-    let provider =
-        OpenAiProvider::with_base_url("test-key".into(), "https://custom.openai.com".into());
+    let provider = OpenAiProvider::with_base_url(
+        "test-key".into(),
+        "https://custom.openai.com".into(),
+        default_profile(),
+    );
     assert_eq!(provider.api_url, "https://custom.openai.com");
 }
 
 #[test]
 fn test_provider_default_url() {
-    let provider = OpenAiProvider::new("test-key".into());
+    let provider = OpenAiProvider::new("test-key".into(), default_profile());
     assert_eq!(provider.api_url, "https://api.openai.com");
 }
 
@@ -2703,53 +2711,138 @@ fn test_build_messages_empty_arguments_kept() {
     );
 }
 
+// --- extra_headers(config) per-session 测试（Profile 扩展点 8）---
+
+/// 测试 Profile：模拟 opencode 的 per-session 会话头。
+struct SessionHeaderProfile;
+
+impl OpenAiCompatProfile for SessionHeaderProfile {
+    fn extra_headers(&self, config: &LlmConfig) -> crate::openai::profile::ExtraHeaders {
+        config
+            .session_id
+            .as_ref()
+            .map(|sid| vec![("x-opencode-session".to_string(), sid.clone())])
+            .unwrap_or_default()
+    }
+}
+
+/// 测试 Profile：返回静态头。
+struct StaticHeaderProfile;
+
+impl OpenAiCompatProfile for StaticHeaderProfile {
+    fn extra_headers(&self, _config: &LlmConfig) -> crate::openai::profile::ExtraHeaders {
+        vec![("x-custom".to_string(), "static-value".to_string())]
+    }
+}
+
+/// 测试 Profile：返回非法头名（验证跳过而不 panic）。
+struct InvalidHeaderProfile;
+
+impl OpenAiCompatProfile for InvalidHeaderProfile {
+    fn extra_headers(&self, _config: &LlmConfig) -> crate::openai::profile::ExtraHeaders {
+        vec![("bad header\u{0}name".to_string(), "v".to_string())]
+    }
+}
+
 #[test]
-fn test_extra_headers_applied_with_session_placeholder() {
-    let provider = OpenAiProvider::with_base_url("k".into(), "https://example.com".into())
-        .with_extra_headers(vec![("x-opencode-session".into(), "{session}".into())]);
-    let mut headers = reqwest::header::HeaderMap::new();
+fn test_extra_headers_resolved_per_session() {
+    let provider = OpenAiProvider::with_base_url(
+        "k".into(),
+        "https://example.com".into(),
+        Box::new(SessionHeaderProfile),
+    );
     let config = LlmConfig {
         session_id: Some("sess-123".into()),
         ..Default::default()
     };
-    provider.apply_extra_headers(&mut headers, &config);
+    let headers = provider.build_request_headers(&config);
     assert_eq!(
         headers.get("x-opencode-session").unwrap(),
         "sess-123",
-        "placeholder {{session}} should be replaced with config.session_id"
+        "Profile.extra_headers(config) should resolve the per-session value"
     );
 }
 
 #[test]
+fn test_extra_headers_evaluated_per_request() {
+    let provider = OpenAiProvider::with_base_url(
+        "k".into(),
+        "https://example.com".into(),
+        Box::new(SessionHeaderProfile),
+    );
+    for sid in ["sess-a", "sess-b"] {
+        let config = LlmConfig {
+            session_id: Some(sid.into()),
+            ..Default::default()
+        };
+        let headers = provider.build_request_headers(&config);
+        assert_eq!(
+            headers.get("x-opencode-session").unwrap(),
+            sid,
+            "Profile.extra_headers must be called per request with that request's session_id"
+        );
+    }
+}
+
+#[test]
 fn test_extra_headers_skipped_without_session_id() {
-    let provider = OpenAiProvider::with_base_url("k".into(), "https://example.com".into())
-        .with_extra_headers(vec![("x-opencode-session".into(), "{session}".into())]);
-    let mut headers = reqwest::header::HeaderMap::new();
-    let config = LlmConfig::default();
-    provider.apply_extra_headers(&mut headers, &config);
+    let provider = OpenAiProvider::with_base_url(
+        "k".into(),
+        "https://example.com".into(),
+        Box::new(SessionHeaderProfile),
+    );
+    let headers = provider.build_request_headers(&LlmConfig::default());
     assert!(
         headers.get("x-opencode-session").is_none(),
-        "header with unresolved {{session}} placeholder should be skipped"
+        "session header should be skipped when config.session_id is absent"
     );
 }
 
 #[test]
 fn test_extra_headers_static_value_passes_through() {
-    let provider = OpenAiProvider::with_base_url("k".into(), "https://example.com".into())
-        .with_extra_headers(vec![("x-custom".into(), "static-value".into())]);
-    let mut headers = reqwest::header::HeaderMap::new();
-    provider.apply_extra_headers(&mut headers, &LlmConfig::default());
+    let provider = OpenAiProvider::with_base_url(
+        "k".into(),
+        "https://example.com".into(),
+        Box::new(StaticHeaderProfile),
+    );
+    let headers = provider.build_request_headers(&LlmConfig::default());
     assert_eq!(headers.get("x-custom").unwrap(), "static-value");
 }
 
 #[test]
 fn test_extra_headers_invalid_name_skipped() {
-    let provider = OpenAiProvider::with_base_url("k".into(), "https://example.com".into())
-        .with_extra_headers(vec![("bad header\u{0}name".into(), "v".into())]);
-    let mut headers = reqwest::header::HeaderMap::new();
-    provider.apply_extra_headers(&mut headers, &LlmConfig::default());
-    assert!(
-        headers.is_empty(),
-        "invalid header name should be skipped without panic"
+    let provider = OpenAiProvider::with_base_url(
+        "k".into(),
+        "https://example.com".into(),
+        Box::new(InvalidHeaderProfile),
+    );
+    let headers = provider.build_request_headers(&LlmConfig::default());
+    // 基础头（content-type/authorization/user-agent）仍在，非法头被跳过。
+    assert_eq!(headers.len(), 3, "invalid extra header should be skipped");
+}
+
+// --- D15：adjust_request_body 在 extra 透传之后生效，键冲突厂商赢 ---
+
+struct AdjustTopPProfile;
+
+impl OpenAiCompatProfile for AdjustTopPProfile {
+    fn adjust_request_body(&self, body: &mut serde_json::Value) {
+        body["top_p"] = serde_json::json!(1.0);
+    }
+}
+
+#[test]
+fn test_adjust_request_body_wins_over_extra() {
+    let config = LlmConfig {
+        model: "test-model".into(),
+        extra: [("top_p".to_string(), "0.5".to_string())]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let req = build_openai_request_with_profile(&[], &[], &config, &AdjustTopPProfile);
+    assert_eq!(
+        req["top_p"], 1.0,
+        "adjust_request_body must run after extra passthrough and win on conflicts"
     );
 }

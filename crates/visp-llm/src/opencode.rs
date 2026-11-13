@@ -14,11 +14,32 @@ use visp_core::error::LlmError;
 use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
+use crate::openai::profile::{ExtraHeaders, OpenAiCompatProfile};
 use crate::openai::{OpenAiProvider, ReasoningEchoPolicy};
 
 /// opencode zen 默认 base_url。
 /// 结尾非版本段（vN），OpenAiProvider 会自动拼接 `/v1/chat/completions`。
 pub const DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/go/";
+
+/// 临时兼容 Profile：保留重构前的 opencode 行为（FillMissing + 会话头）。
+///
+/// 完整 opencode Profile（Delta 语义 / None usage 参数 / cost 覆盖）在步骤 3
+/// 落地；本结构确保基类删除 `{session}` 占位符后行为不回归。
+pub(crate) struct OpencodeCompatProfile;
+
+impl OpenAiCompatProfile for OpencodeCompatProfile {
+    fn reasoning_echo_policy(&self) -> ReasoningEchoPolicy {
+        ReasoningEchoPolicy::FillMissing
+    }
+
+    fn extra_headers(&self, config: &LlmConfig) -> ExtraHeaders {
+        config
+            .session_id
+            .as_ref()
+            .map(|sid| vec![("x-opencode-session".to_string(), sid.clone())])
+            .unwrap_or_default()
+    }
+}
 
 /// Opencode Zen LLM 提供器。
 pub struct OpencodeProvider {
@@ -30,15 +51,12 @@ impl OpencodeProvider {
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
-            openai: OpenAiProvider::with_base_url(api_key, base)
-                .with_extra_headers(vec![(
-                    "x-opencode-session".to_string(),
-                    "{session}".to_string(),
-                )])
-                // opencode zen 网关（Console Go）在 thinking 模式下要求历史中
-                // assistant 消息的 reasoning_content 保持一致，否则间歇性 400。
-                .with_reasoning_policy(ReasoningEchoPolicy::FillMissing),
+            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeCompatProfile)),
         }
+        // TODO(visp): opencode zen 会在响应头返回剩余额度信息
+        // （x-opencode-allowance），当前未解析。待额度消费端
+        // （展示/告警）有真实需求时，在 opencode profile 的
+        // extract_cost 旁增加响应头额度提取（见设计文档 D10 扩展项）。
     }
 }
 

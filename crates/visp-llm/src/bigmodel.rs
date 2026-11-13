@@ -15,6 +15,7 @@ use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 use crate::openai::OpenAiProvider;
+use crate::openai::profiles::GenericProfile;
 
 /// 智谱 bigmodel 默认 base_url。
 pub const DEFAULT_BASE_URL: &str = "https://open.bigmodel.cn/api/paas/v4";
@@ -34,7 +35,7 @@ impl BigModelProvider {
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
-            openai: OpenAiProvider::with_base_url(api_key, base),
+            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(GenericProfile)),
         }
     }
 }

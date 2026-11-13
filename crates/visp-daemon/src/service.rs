@@ -104,9 +104,13 @@ fn create_llm_provider(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, 
                 Ok(Arc::new(visp_llm::openai::OpenAiProvider::with_base_url(
                     api_key,
                     base_url.clone(),
+                    Box::new(visp_llm::openai::profiles::OpenAiOfficialProfile),
                 )))
             } else {
-                Ok(Arc::new(visp_llm::openai::OpenAiProvider::new(api_key)))
+                Ok(Arc::new(visp_llm::openai::OpenAiProvider::new(
+                    api_key,
+                    Box::new(visp_llm::openai::profiles::OpenAiOfficialProfile),
+                )))
             }
         }
         "aliyun" => {

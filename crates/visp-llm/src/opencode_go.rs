@@ -18,9 +18,23 @@ use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 use crate::openai::OpenAiProvider;
+use crate::openai::profile::{ExtraHeaders, OpenAiCompatProfile};
 
 /// opencode Go 通道默认 base_url（models.dev: opencode-go.api）。
 pub const DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
+
+/// 临时兼容 Profile：保留重构前的会话头行为（步骤 3 收敛为正式 opencode Profile）。
+pub(crate) struct OpencodeGoCompatProfile;
+
+impl OpenAiCompatProfile for OpencodeGoCompatProfile {
+    fn extra_headers(&self, config: &LlmConfig) -> ExtraHeaders {
+        config
+            .session_id
+            .as_ref()
+            .map(|sid| vec![("x-opencode-session".to_string(), sid.clone())])
+            .unwrap_or_default()
+    }
+}
 
 /// OpenCode Go LLM 提供器。
 pub struct OpencodeGoProvider {
@@ -32,10 +46,7 @@ impl OpencodeGoProvider {
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
-            openai: OpenAiProvider::with_base_url(api_key, base).with_extra_headers(vec![(
-                "x-opencode-session".to_string(),
-                "{session}".to_string(),
-            )]),
+            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeGoCompatProfile)),
         }
     }
 }

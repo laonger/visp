@@ -22,6 +22,7 @@ use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 use crate::openai::OpenAiProvider;
+use crate::openai::profiles::GenericProfile;
 use crate::util::build_client;
 
 /// DashScope 文生图端点路径（追加在 base_url 之后）。
@@ -43,7 +44,11 @@ impl AliyunProvider {
     pub fn new(api_key: String, base_url: String) -> Self {
         let openai_base = format!("{}{}", base_url.trim_end_matches('/'), COMPATIBLE_CHAT_PATH);
         Self {
-            openai: OpenAiProvider::with_base_url(api_key.clone(), openai_base),
+            openai: OpenAiProvider::with_base_url(
+                api_key.clone(),
+                openai_base,
+                Box::new(GenericProfile),
+            ),
             api_key,
             base_url: base_url.trim_end_matches('/').to_string(),
             client: build_client(),

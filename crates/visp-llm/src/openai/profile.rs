@@ -49,7 +49,7 @@ pub type ExtraHeaders = Vec<(String, String)>;
 /// OpenAI 兼容 Provider 的厂商差异扩展点。
 ///
 /// 全部方法带默认实现，默认即 OpenAI 官方行为；子类（Profile）按需覆盖。
-pub trait OpenAiCompatProfile {
+pub trait OpenAiCompatProfile: Send + Sync {
     /// 请求侧 usage 参数形态（D9）。默认 `stream_options.include_usage=true`。
     fn usage_request_options(&self) -> UsageRequestOptions {
         UsageRequestOptions::StreamOptions

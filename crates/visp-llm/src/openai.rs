@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use futures::stream::{self, Stream, StreamExt};
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
+use std::sync::Arc;
 use tracing::Instrument;
 use tracing::field;
 use visp_config::LlmConfig;
@@ -11,9 +12,12 @@ use visp_core::provider::{ChatEvent, LlmProvider};
 use visp_observability::{LangfuseSpanConfig, init_span};
 
 use crate::image_util;
+use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
+use crate::openai::usage::{RawUsage, UsageAccumulator};
 use crate::util::{build_client, parse_retry_after};
 
 pub mod profile;
+pub mod profiles;
 pub mod usage;
 
 /// 检查 tool_call arguments 是否为合法 JSON（空字符串视为合法）。
@@ -23,61 +27,6 @@ fn is_valid_json_args(s: &str) -> bool {
         return true;
     }
     serde_json::from_str::<serde_json::Value>(s).is_ok()
-}
-
-/// 是否在请求体中携带 `stream_options.include_usage`（默认开启）。
-///
-/// provider 通过该字段在流末尾返回 token 用量；部分严格的网关/代理会因未知
-/// 字段返回 400（如 opencode zen 会插入非标准空 chunk），可通过 extra 关闭：
-/// `stream_options = "false"`。
-fn stream_include_usage(config: &LlmConfig) -> bool {
-    match config.extra.get("stream_options") {
-        None => true,
-        Some(v) if v.eq_ignore_ascii_case("true") => true,
-        Some(v) if v.eq_ignore_ascii_case("false") => false,
-        Some(v) => {
-            tracing::warn!(
-                value = %v,
-                "unknown extra `stream_options` value, falling back to true"
-            );
-            true
-        }
-    }
-}
-
-/// 流式 usage 的累加语义（extra `usage_mode`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UsageMode {
-    /// 每个 chunk 的 usage 是从请求开始累计的总量（OpenAI 规范），逐 chunk 差分。
-    Cumulative,
-    /// 每个 chunk 的 usage 是该 chunk 自身的增量，直接累加。
-    Delta,
-}
-
-/// 解析 extra `usage_mode`，缺省/未知值回退 `Cumulative`。
-fn parse_usage_mode(config: &LlmConfig) -> UsageMode {
-    match config.extra.get("usage_mode") {
-        None => UsageMode::Cumulative,
-        Some(v) if v.eq_ignore_ascii_case("cumulative") => UsageMode::Cumulative,
-        Some(v) if v.eq_ignore_ascii_case("delta") => UsageMode::Delta,
-        Some(v) => {
-            tracing::warn!(
-                value = %v,
-                "unknown extra `usage_mode` value, falling back to cumulative"
-            );
-            UsageMode::Cumulative
-        }
-    }
-}
-
-/// 解析 cost 字段：接受 JSON 数字或字符串形式的数字（opencode zen 用字符串）。
-fn parse_cost(v: Option<&serde_json::Value>) -> Option<f64> {
-    let parsed = match v? {
-        serde_json::Value::Number(n) => n.as_f64()?,
-        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
-        _ => return None,
-    };
-    parsed.is_finite().then_some(parsed)
 }
 
 /// 回传历史时的 reasoning 一致性策略。
@@ -138,26 +87,46 @@ fn fill_missing_reasoning(messages: &mut [serde_json::Value]) {
     }
 }
 
-/// 构建 OpenAI API 请求体
+/// 构建 OpenAI API 请求体（默认 OpenAI 官方 Profile）。
 pub fn build_openai_request(
     messages: &[Message],
     tools: &[ToolDefinition],
     config: &LlmConfig,
 ) -> serde_json::Value {
-    build_openai_request_with_policy(messages, tools, config, ReasoningEchoPolicy::Passthrough)
+    build_openai_request_with_profile(messages, tools, config, &profiles::OpenAiOfficialProfile)
 }
 
 /// 按 reasoning 回传策略构建 OpenAI API 请求体。
 ///
-/// 等价于 [`build_openai_request`] + [`build_openai_messages_with_policy`]，
-/// 其余字段（model/tools/stream/stream_options/temperature/max_tokens 等）不受策略影响。
+/// 兼容入口：等价于使用一个仅覆盖 [`OpenAiCompatProfile::reasoning_echo_policy`]
+/// 的 Profile 调用 [`build_openai_request_with_profile`]。
 pub fn build_openai_request_with_policy(
     messages: &[Message],
     tools: &[ToolDefinition],
     config: &LlmConfig,
     policy: ReasoningEchoPolicy,
 ) -> serde_json::Value {
-    let openai_messages = build_openai_messages_with_policy(messages, policy);
+    struct PolicyProfile(ReasoningEchoPolicy);
+    impl OpenAiCompatProfile for PolicyProfile {
+        fn reasoning_echo_policy(&self) -> ReasoningEchoPolicy {
+            self.0
+        }
+    }
+    build_openai_request_with_profile(messages, tools, config, &PolicyProfile(policy))
+}
+
+/// 按 Profile 构建 OpenAI API 请求体。
+///
+/// 顺序（D15）：extra 用户参数透传在前，`adjust_request_body()` 在后，
+/// 键冲突时厂商赢。
+pub fn build_openai_request_with_profile(
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    config: &LlmConfig,
+    profile: &dyn OpenAiCompatProfile,
+) -> serde_json::Value {
+    let openai_messages =
+        build_openai_messages_with_policy(messages, profile.reasoning_echo_policy());
 
     let mut request = serde_json::json!({
         "model": config.model,
@@ -167,9 +136,15 @@ pub fn build_openai_request_with_policy(
         "stream": true,
     });
 
-    // stream_options.include_usage：让 provider 在流末尾返回 token 用量
-    if stream_include_usage(config) {
-        request["stream_options"] = serde_json::json!({"include_usage": true});
+    // usage 请求参数由 Profile 决定（D9），不再解析 extra `stream_options`。
+    match profile.usage_request_options() {
+        UsageRequestOptions::StreamOptions => {
+            request["stream_options"] = serde_json::json!({"include_usage": true});
+        }
+        UsageRequestOptions::ChunkIncludeUsage => {
+            request["chunk_include_usage"] = serde_json::json!(true);
+        }
+        UsageRequestOptions::None => {}
     }
 
     // 添加工具定义（use_tool = false 时不携带）
@@ -273,6 +248,9 @@ pub fn build_openai_request_with_policy(
             }
         }
     }
+
+    // D15：厂商修正作用于 extra 透传完成的 body，键冲突时厂商赢。
+    profile.adjust_request_body(&mut request);
 
     request
 }
@@ -524,7 +502,21 @@ pub(crate) enum OpenAiStreamEvent {
 /// data: {"id":"...","object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":""}}]},"index":0}]}
 /// data: [DONE]
 /// ```
+#[cfg(test)]
 pub(crate) fn parse_openai_sse_data(data: &str) -> Result<Vec<OpenAiStreamEvent>, LlmError> {
+    parse_openai_sse_data_with_profile(
+        data,
+        &profiles::OpenAiOfficialProfile,
+        &reqwest::header::HeaderMap::new(),
+    )
+}
+
+/// 按 Profile 解析单行 OpenAI SSE data。
+pub(crate) fn parse_openai_sse_data_with_profile(
+    data: &str,
+    profile: &dyn OpenAiCompatProfile,
+    response_headers: &reqwest::header::HeaderMap,
+) -> Result<Vec<OpenAiStreamEvent>, LlmError> {
     if data == "[DONE]" {
         return Ok(vec![OpenAiStreamEvent::StreamEnd]);
     }
@@ -535,60 +527,31 @@ pub(crate) fn parse_openai_sse_data(data: &str) -> Result<Vec<OpenAiStreamEvent>
     let v: serde_json::Value = serde_json::from_str(data)
         .map_err(|e| LlmError::Stream(format!("parse openai data: {e}")))?;
 
-    // usage 解析：token 用量在 `usage` 对象内（OpenAI 规范），cost 可能出现在
-    // usage 对象内，也可能以**帧顶层** `cost` 字段出现在非标准帧中
-    // （opencode zen 会在流末尾追加 `{"choices":[],"cost":"0"}`）。
-    // 注意：OpenAI 官方约定只有最后一个 chunk 带 usage 且 choices 为空，但部分
-    // 兼容网关（如 opencode zen）在每个 chunk 都附带 usage。因此这里先解析
-    // 暂存，不让 usage 分支拦截同 chunk 中 delta 内容的解析。
-    // 注意 2：usage 的累加语义（累计总量 / 单 chunk 增量）由 `extra.usage_mode`
-    // 决定，在状态机中处理，这里只做字段提取。
+    // usage 解析：提取走 Profile 扩展点（D8），cost 单独走 extract_cost（D10），
+    // cache 由 map_cache_fields 统一填写（D7）。逐块提取、次数不限。
+    // 注意：usage 分支不拦截同 chunk 中 delta 内容的解析。
     let mut usage_events: Vec<OpenAiStreamEvent> = Vec::new();
-    let mut cost = parse_cost(v.get("cost"));
-    if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
-        let input_tokens = usage["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-        let output_tokens = usage["completion_tokens"].as_u64().unwrap_or(0) as u32;
-        // Try Anthropic-style cache fields first (some OpenAI-compatible providers use them)
-        let cache_creation = usage
-            .get("cache_creation_input_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
-        // OpenAI standard: usage.prompt_tokens_details.cached_tokens
-        let cache_read = usage
-            .get("prompt_tokens_details")
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
-        // Also try Anthropic-style field as fallback
-        let cache_read = if cache_read == 0 {
-            usage
-                .get("cache_read_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32
-        } else {
-            cache_read
-        };
-        if cost.is_none() {
-            cost = parse_cost(usage.get("cost"));
-        }
-        if input_tokens > 0 || output_tokens > 0 || cost.is_some() {
+    let cost = profile.extract_cost(&v, response_headers);
+    let extracted = profile.extract_chunk_usage(&v).or_else(|| {
+        // 自定义 Profile 未在 extract_chunk_usage 内处理 cost-only 帧时兜底。
+        cost.map(|cost| RawUsage {
+            cost: Some(cost),
+            ..RawUsage::default()
+        })
+    });
+    if let Some(mut raw) = extracted {
+        // cost 以带响应头的 extract_cost 结果为准（默认实现与 Profile 内一致）。
+        raw.cost = cost;
+        if raw.input_tokens > 0 || raw.output_tokens > 0 || raw.cost.is_some() {
+            let (cache_read, cache_creation) = profile.map_cache_fields(&raw.raw_usage);
             usage_events.push(OpenAiStreamEvent::Usage {
-                input_tokens,
-                output_tokens,
-                cache_creation_input_tokens: cache_creation,
-                cache_read_input_tokens: cache_read,
-                cost,
+                input_tokens: raw.input_tokens as u32,
+                output_tokens: raw.output_tokens as u32,
+                cache_creation_input_tokens: cache_creation as u32,
+                cache_read_input_tokens: cache_read as u32,
+                cost: raw.cost,
             });
         }
-    } else if let Some(c) = cost {
-        // 非标准尾帧：只有顶层 cost，没有 usage 对象
-        usage_events.push(OpenAiStreamEvent::Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: 0,
-            cost: Some(c),
-        });
     }
 
     // 解析 choices
@@ -761,10 +724,9 @@ fn truncate_for_log(s: &str, max_chars: usize) -> &str {
     }
 }
 
-/// 将 OpenAI SSE 字节流转换为 ChatEvent 流（默认 usage 累计语义）
+/// 将 OpenAI SSE 字节流转换为 ChatEvent 流（默认 OpenAI 官方 Profile）
 ///
-/// 仅供测试使用的便捷入口；生产路径请调用 [`byte_stream_to_chat_events_with_mode`]，
-/// 由 `extra.usage_mode` 决定 usage 累加语义。
+/// 仅供测试使用的便捷入口；生产路径请调用 [`byte_stream_to_chat_events_with_profile`]。
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn byte_stream_to_chat_events(
@@ -777,7 +739,7 @@ fn byte_stream_to_chat_events(
     langfuse_capture_max_chars: usize,
     langfuse_redact_secrets: bool,
 ) -> Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>> {
-    byte_stream_to_chat_events_with_mode(
+    byte_stream_to_chat_events_with_profile(
         byte_stream,
         start_time,
         span,
@@ -786,7 +748,8 @@ fn byte_stream_to_chat_events(
         langfuse_capture_output,
         langfuse_capture_max_chars,
         langfuse_redact_secrets,
-        UsageMode::Cumulative,
+        Arc::new(profiles::OpenAiOfficialProfile),
+        reqwest::header::HeaderMap::new(),
     )
 }
 
@@ -797,9 +760,10 @@ fn byte_stream_to_chat_events(
 /// - 流结束标记为 `data: [DONE]`
 /// - 每个 data 行可能包含 usage、choices 中的 text delta 或 tool calls delta
 ///
-/// `usage_mode` 决定 chunk 内 usage 的解释方式（累计总量 vs 单 chunk 增量）。
+/// usage 的提取/语义由 `profile` 决定；`response_headers` 供 `extract_cost`
+/// 读取厂商响应头（如额度信息）。
 #[allow(clippy::too_many_arguments)]
-fn byte_stream_to_chat_events_with_mode(
+fn byte_stream_to_chat_events_with_profile(
     byte_stream: impl Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
     start_time: std::time::Instant,
     span: tracing::Span,
@@ -808,8 +772,11 @@ fn byte_stream_to_chat_events_with_mode(
     langfuse_capture_output: bool,
     langfuse_capture_max_chars: usize,
     langfuse_redact_secrets: bool,
-    usage_mode: UsageMode,
+    profile: Arc<dyn OpenAiCompatProfile>,
+    response_headers: reqwest::header::HeaderMap,
 ) -> Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>> {
+    let usage = UsageAccumulator::new(profile.usage_semantics());
+
     struct StreamState {
         stream: Pin<Box<dyn Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>>,
         buf: String,
@@ -827,14 +794,12 @@ fn byte_stream_to_chat_events_with_mode(
         tool_call_count: u32,
         /// 累积的推理/思考内容（来自 reasoning_content / reasoning 字段）
         reasoning_text: String,
-        input_tokens: u32,
-        output_tokens: u32,
-        cache_creation_input_tokens: u32,
-        cache_read_input_tokens: u32,
-        /// usage 累加语义（累计总量 / 单 chunk 增量），来自 `extra.usage_mode`
-        usage_mode: UsageMode,
-        /// 累积成本（provider 提供时才有值，如 opencode zen 的 cost 字段）
-        cost: Option<f64>,
+        /// usage 提取/语义/映射扩展点
+        profile: Arc<dyn OpenAiCompatProfile>,
+        /// 响应头（供 Profile 的 cost/额度提取使用）
+        response_headers: reqwest::header::HeaderMap,
+        /// usage 累加器（语义由 Profile 决定，D8）
+        usage: UsageAccumulator,
         /// 响应模型名称（从 chunk 顶层 model 字段提取）
         model: String,
         /// 请求时的模型名称（用于 response model 为空时的 fallback）
@@ -1001,73 +966,27 @@ fn byte_stream_to_chat_events_with_mode(
                 cache_read_input_tokens,
                 cost,
             } => {
-                // 依 usage_mode 解释本次 usage：cumulative 模式下是「从请求开始的
-                // 累计总量」，需与上一轮求差分；delta 模式下本身就是增量。
-                let (delta_in, delta_out, delta_cc, delta_cr) = match state.usage_mode {
-                    UsageMode::Cumulative => {
-                        let d = (
-                            input_tokens.saturating_sub(state.input_tokens),
-                            output_tokens.saturating_sub(state.output_tokens),
-                            cache_creation_input_tokens
-                                .saturating_sub(state.cache_creation_input_tokens),
-                            cache_read_input_tokens.saturating_sub(state.cache_read_input_tokens),
-                        );
-                        // 状态里保存累计值（可回退的场景也只在增大时覆盖）
-                        if input_tokens > 0 {
-                            state.input_tokens = input_tokens;
-                        }
-                        if output_tokens > 0 {
-                            state.output_tokens = output_tokens;
-                        }
-                        if cache_creation_input_tokens > 0 {
-                            state.cache_creation_input_tokens = cache_creation_input_tokens;
-                        }
-                        if cache_read_input_tokens > 0 {
-                            state.cache_read_input_tokens = cache_read_input_tokens;
-                        }
-                        d
-                    }
-                    UsageMode::Delta => {
-                        // 增量语义：累加到总量（修复此前「后值覆盖前值」导致
-                        // 增量型网关总量偏小的 bug）
-                        state.input_tokens = state.input_tokens.saturating_add(input_tokens);
-                        state.output_tokens = state.output_tokens.saturating_add(output_tokens);
-                        state.cache_creation_input_tokens = state
-                            .cache_creation_input_tokens
-                            .saturating_add(cache_creation_input_tokens);
-                        state.cache_read_input_tokens = state
-                            .cache_read_input_tokens
-                            .saturating_add(cache_read_input_tokens);
-                        (
-                            input_tokens,
-                            output_tokens,
-                            cache_creation_input_tokens,
-                            cache_read_input_tokens,
-                        )
-                    }
+                // 累加语义由 Profile 决定（Cumulative 差分 / Delta 直加）。
+                let raw = RawUsage {
+                    input_tokens: u64::from(input_tokens),
+                    output_tokens: u64::from(output_tokens),
+                    cache_creation_input_tokens: u64::from(cache_creation_input_tokens),
+                    cache_read_input_tokens: u64::from(cache_read_input_tokens),
+                    cost,
+                    raw_usage: serde_json::Value::Null,
                 };
-
-                if let Some(c) = cost {
-                    state.cost = Some(match (state.usage_mode, state.cost) {
-                        // 累计语义：后到的值就是新的累计值
-                        (UsageMode::Cumulative, _) => c,
-                        // 增量语义：逐次累加
-                        (UsageMode::Delta, Some(prev)) => prev + c,
-                        (UsageMode::Delta, None) => c,
-                    });
-                }
+                let Some(delta) = state.usage.push(&raw) else {
+                    return None;
+                };
 
                 // 逐 chunk 上报增量（供 CLI 实时速率显示；最终总量仍以流末
                 // UsageInfo 为准，因此调用方不应把它累加进结算统计）
-                if delta_in > 0 || delta_out > 0 || delta_cc > 0 || delta_cr > 0 {
-                    return Some(ChatEvent::UsageDelta {
-                        input_tokens: delta_in,
-                        output_tokens: delta_out,
-                        cache_creation_input_tokens: delta_cc,
-                        cache_read_input_tokens: delta_cr,
-                    });
-                }
-                None
+                Some(ChatEvent::UsageDelta {
+                    input_tokens: delta.input_tokens as u32,
+                    output_tokens: delta.output_tokens as u32,
+                    cache_creation_input_tokens: delta.cache_creation_input_tokens as u32,
+                    cache_read_input_tokens: delta.cache_read_input_tokens as u32,
+                })
             }
             OpenAiStreamEvent::Skip => None,
             OpenAiStreamEvent::StreamEnd => {
@@ -1088,12 +1007,9 @@ fn byte_stream_to_chat_events_with_mode(
         project_path,
         tool_call_count: 0,
         reasoning_text: String::new(),
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_creation_input_tokens: 0,
-        cache_read_input_tokens: 0,
-        usage_mode,
-        cost: None,
+        profile,
+        response_headers,
+        usage,
         model: String::new(),
         request_model,
         finish_reason: String::new(),
@@ -1144,7 +1060,11 @@ fn byte_stream_to_chat_events_with_mode(
                                 state.model = m.to_string();
                             }
                             // 解析为事件列表；多个事件缓存到 pending_events 逐条发射
-                            match parse_openai_sse_data(data) {
+                            match parse_openai_sse_data_with_profile(
+                                data,
+                                state.profile.as_ref(),
+                                &state.response_headers,
+                            ) {
                                 Ok(events) => {
                                     state.pending_events.extend(events);
                                 }
@@ -1190,14 +1110,16 @@ fn byte_stream_to_chat_events_with_mode(
                 if state.stream_ended {
                     if !state.usage_emitted {
                         state.usage_emitted = true;
+                        let totals = state.usage.totals();
                         return Some((
                             Ok(ChatEvent::UsageInfo {
-                                input_tokens: state.input_tokens,
-                                output_tokens: state.output_tokens,
+                                input_tokens: totals.input_tokens as u32,
+                                output_tokens: totals.output_tokens as u32,
                                 tool_calls: state.tool_call_count,
-                                cache_creation_input_tokens: state.cache_creation_input_tokens,
-                                cache_read_input_tokens: state.cache_read_input_tokens,
-                                cost: state.cost,
+                                cache_creation_input_tokens: totals.cache_creation_input_tokens
+                                    as u32,
+                                cache_read_input_tokens: totals.cache_read_input_tokens as u32,
+                                cost: state.usage.cost(),
                             }),
                             state,
                         ));
@@ -1212,16 +1134,17 @@ fn byte_stream_to_chat_events_with_mode(
                         };
 
                         // 在 span 上 record usage / model / finish_reasons / cost
-                        // Cast u32 → i64: tracing-opentelemetry's Visit impl only handles
+                        // Cast u64 → i64: tracing-opentelemetry's Visit impl only handles
                         // record_i64 (not record_u64), so u32/u64 values would fall through
                         // to record_debug and be exported as String("100") instead of I64(100).
+                        let totals = state.usage.totals();
                         state
                             .span
-                            .record("gen_ai.usage.input_tokens", state.input_tokens as i64);
+                            .record("gen_ai.usage.input_tokens", totals.input_tokens as i64);
                         state
                             .span
-                            .record("gen_ai.usage.output_tokens", state.output_tokens as i64);
-                        if let Some(cost) = state.cost {
+                            .record("gen_ai.usage.output_tokens", totals.output_tokens as i64);
+                        if let Some(cost) = state.usage.cost() {
                             state.span.record("gen_ai.usage.cost", cost);
                         }
                         // OpenAI 不写 cache 字段
@@ -1257,17 +1180,17 @@ fn byte_stream_to_chat_events_with_mode(
                             Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
                                 model: effective_model.clone(),
                                 finish_reasons,
-                                input_tokens: state.input_tokens,
-                                output_tokens: state.output_tokens,
-                                cache_read_input_tokens: if state.cache_read_input_tokens > 0 {
-                                    Some(state.cache_read_input_tokens)
+                                input_tokens: totals.input_tokens as u32,
+                                output_tokens: totals.output_tokens as u32,
+                                cache_read_input_tokens: if totals.cache_read_input_tokens > 0 {
+                                    Some(totals.cache_read_input_tokens as u32)
                                 } else {
                                     None
                                 },
-                                cache_creation_input_tokens: if state.cache_creation_input_tokens
+                                cache_creation_input_tokens: if totals.cache_creation_input_tokens
                                     > 0
                                 {
-                                    Some(state.cache_creation_input_tokens)
+                                    Some(totals.cache_creation_input_tokens as u32)
                                 } else {
                                     None
                                 },
@@ -1279,10 +1202,11 @@ fn byte_stream_to_chat_events_with_mode(
                     }
                     if !state.done_emitted {
                         state.done_emitted = true;
+                        let totals = state.usage.totals();
                         tracing::debug!(
                             target: "gen_ai.client.completed",
-                            input_tokens = state.input_tokens,
-                            output_tokens = state.output_tokens,
+                            input_tokens = totals.input_tokens,
+                            output_tokens = totals.output_tokens,
                             model = %state.model,
                             "LLM request completed"
                         );
@@ -1342,73 +1266,54 @@ fn is_versioned_base_url(url: &str) -> bool {
 }
 
 /// OpenAI API 提供器
+///
+/// 基类持有 [`OpenAiCompatProfile`]，厂商差异（usage 参数/提取/语义/映射、
+/// reasoning 策略、请求体修正、额外头）全部通过 Profile 扩展点接入。
 pub struct OpenAiProvider {
     api_key: String,
     api_url: String,
     client: reqwest::Client,
-    /// 附加请求头（如 opencode 网关的 x-opencode-session），随每个请求发送。
-    /// 值中的 {session} 占位符会被 LlmConfig.session_id 替换。
-    extra_headers: Vec<(String, String)>,
-    /// 回传历史时的 reasoning 一致性策略（默认 Passthrough）。
-    reasoning_policy: ReasoningEchoPolicy,
+    /// 厂商差异扩展点（默认 = OpenAI 官方行为）。
+    profile: Arc<dyn OpenAiCompatProfile>,
 }
 
 impl OpenAiProvider {
-    pub fn new(api_key: String) -> Self {
+    pub fn new(api_key: String, profile: Box<dyn OpenAiCompatProfile>) -> Self {
         Self {
             api_key,
             api_url: "https://api.openai.com".to_string(),
             client: build_client(),
-            extra_headers: Vec::new(),
-            reasoning_policy: ReasoningEchoPolicy::Passthrough,
+            profile: Arc::from(profile),
         }
     }
 
-    pub fn with_base_url(api_key: String, base_url: String) -> Self {
+    pub fn with_base_url(
+        api_key: String,
+        base_url: String,
+        profile: Box<dyn OpenAiCompatProfile>,
+    ) -> Self {
         Self {
             api_key,
             api_url: base_url,
             client: build_client(),
-            extra_headers: Vec::new(),
-            reasoning_policy: ReasoningEchoPolicy::Passthrough,
+            profile: Arc::from(profile),
         }
-    }
-
-    /// 设置附加请求头（如 opencode 的 x-opencode-session）。
-    /// 值中的 `{session}` 占位符在请求时替换为 LlmConfig.session_id。
-    pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
-        self.extra_headers = headers;
-        self
-    }
-
-    /// 设置回传历史时的 reasoning 一致性策略（默认 Passthrough）。
-    pub fn with_reasoning_policy(mut self, policy: ReasoningEchoPolicy) -> Self {
-        self.reasoning_policy = policy;
-        self
     }
 
     /// 当前 reasoning 回传策略（只读访问器）。
     pub fn reasoning_policy(&self) -> ReasoningEchoPolicy {
-        self.reasoning_policy
+        self.profile.reasoning_echo_policy()
     }
 
-    /// 将 extra_headers 应用到请求头，`{session}` 占位符替换为 config.session_id。
-    /// 未设置 session_id 时含占位符的头跳过。
-    fn apply_extra_headers(&self, headers: &mut reqwest::header::HeaderMap, config: &LlmConfig) {
-        for (name, value) in &self.extra_headers {
+    /// 构建请求头：基础头 + Profile 在**每个请求**返回的额外头（per-session）。
+    fn build_request_headers(&self, config: &LlmConfig) -> reqwest::header::HeaderMap {
+        let mut headers = build_openai_headers(&self.api_key);
+        for (name, value) in self.profile.extra_headers(config) {
             let Ok(name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else {
                 tracing::warn!(header = %name, "invalid extra header name, skipping");
                 continue;
             };
-            let resolved = if value.contains("{session}") {
-                let Some(sid) = config.session_id.as_deref() else {
-                    continue;
-                };
-                value.replace("{session}", sid)
-            } else {
-                value.clone()
-            };
-            match reqwest::header::HeaderValue::from_str(&resolved) {
+            match reqwest::header::HeaderValue::from_str(&value) {
                 Ok(v) => {
                     headers.insert(name, v);
                 }
@@ -1417,6 +1322,7 @@ impl OpenAiProvider {
                 }
             }
         }
+        headers
     }
 
     /// 调用文生图 API（/images/generations），返回 ImageBlock 事件流。
@@ -1462,8 +1368,7 @@ impl OpenAiProvider {
         };
 
         // 3. 构建请求头
-        let mut headers = build_openai_headers(&self.api_key);
-        self.apply_extra_headers(&mut headers, config);
+        let headers = self.build_request_headers(config);
 
         // 6. 发送请求
         tracing::debug!(url = %url, model = %config.model, "image generation request");
@@ -1560,9 +1465,8 @@ impl LlmProvider for OpenAiProvider {
             format!("{base}/v1/chat/completions")
         };
         let mut body =
-            build_openai_request_with_policy(messages, tools, config, self.reasoning_policy);
-        let mut headers = build_openai_headers(&self.api_key);
-        self.apply_extra_headers(&mut headers, config);
+            build_openai_request_with_profile(messages, tools, config, self.profile.as_ref());
+        let headers = self.build_request_headers(config);
 
         let capture_enabled = config.langfuse_capture_input || config.langfuse_capture_output;
         if capture_enabled {
@@ -1619,8 +1523,7 @@ impl LlmProvider for OpenAiProvider {
                 if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                     strip_reasoning_content(messages);
                 }
-                let mut retry_headers = build_openai_headers(&self.api_key);
-                self.apply_extra_headers(&mut retry_headers, config);
+                let retry_headers = self.build_request_headers(config);
                 let send_fut = self
                     .client
                     .post(&url)
@@ -1647,6 +1550,7 @@ impl LlmProvider for OpenAiProvider {
         }
 
         if status.is_success() {
+            let response_headers = response.headers().clone();
             let byte_stream = response.bytes_stream();
             // 图片保存目录：优先取 config.extra 的 project_path，缺省用系统临时目录
             let project_path = config
@@ -1654,7 +1558,7 @@ impl LlmProvider for OpenAiProvider {
                 .get("project_path")
                 .cloned()
                 .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
-            Ok(byte_stream_to_chat_events_with_mode(
+            Ok(byte_stream_to_chat_events_with_profile(
                 byte_stream,
                 start_time,
                 span,
@@ -1663,7 +1567,8 @@ impl LlmProvider for OpenAiProvider {
                 config.langfuse_capture_output,
                 config.langfuse_capture_max_chars,
                 config.langfuse_redact_secrets,
-                parse_usage_mode(config),
+                Arc::clone(&self.profile),
+                response_headers,
             ))
         } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             span.in_scope(|| {
