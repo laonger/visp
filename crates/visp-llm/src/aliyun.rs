@@ -11,6 +11,13 @@
 //! 配置 `base_url` 为百炼服务根地址，如
 //! `https://llm-ji63pi09aiovbq89.cn-beijing.maas.aliyuncs.com`
 //! （不要带 `/compatible-mode/v1` 后缀，provider 会自行拼接）。
+//!
+//! 设计依据：`docs/design/2026-11-13-visp-design-openai-compat-profiles.md`
+//! §3.3「aliyun 薄包装例外」。本文件是**唯一**允许存在的 trait 委托包装：
+//! - chat 委托持有 [`DashScopeProfile`] 的 [`OpenAiProvider`] 基类实例
+//!   （全部扩展点取默认，即 OpenAI 官方行为）；
+//! - 文生图保留 DashScope 原生端点逻辑（异步任务/轮询），不纳入 Profile
+//!   扩展点。包装层不含其他逻辑。
 
 use async_trait::async_trait;
 use futures::stream::{self, Stream};
@@ -22,13 +29,20 @@ use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 use crate::openai::OpenAiProvider;
-use crate::openai::profiles::GenericProfile;
+use crate::openai::profiles::DashScopeProfile;
 use crate::util::build_client;
 
 /// DashScope 文生图端点路径（追加在 base_url 之后）。
 const DASHSCOPE_IMAGE_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
 /// OpenAI 兼容 chat 路径（追加在 base_url 之后）。
 const COMPATIBLE_CHAT_PATH: &str = "/compatible-mode/v1";
+
+/// 由百炼服务根地址拼出 OpenAI 兼容 chat 的 base_url。
+///
+/// 去掉根地址尾部 `/`，避免出现 `//compatible-mode/v1`。
+fn compatible_chat_base(base_url: &str) -> String {
+    format!("{}{}", base_url.trim_end_matches('/'), COMPATIBLE_CHAT_PATH)
+}
 
 /// Aliyun LLM 提供器。
 pub struct AliyunProvider {
@@ -42,12 +56,12 @@ pub struct AliyunProvider {
 
 impl AliyunProvider {
     pub fn new(api_key: String, base_url: String) -> Self {
-        let openai_base = format!("{}{}", base_url.trim_end_matches('/'), COMPATIBLE_CHAT_PATH);
+        let openai_base = compatible_chat_base(&base_url);
         Self {
             openai: OpenAiProvider::with_base_url(
                 api_key.clone(),
                 openai_base,
-                Box::new(GenericProfile),
+                Box::new(DashScopeProfile),
             )
             .with_provider_metadata("aliyun", None),
             api_key,
@@ -65,6 +79,18 @@ impl AliyunProvider {
     /// DashScope 文生图 URL。
     fn dashscope_image_url(&self) -> String {
         format!("{}{}", self.base_url, DASHSCOPE_IMAGE_PATH)
+    }
+
+    /// 测试用：chat 委托实例写入的 `(protocol, provider)` 标签。
+    #[cfg(test)]
+    pub(crate) fn chat_metadata_labels(&self) -> (&str, &str) {
+        self.openai.metadata_labels()
+    }
+
+    /// 测试用：chat 委托实例的 Profile reasoning 策略（观察 Profile 是否接入）。
+    #[cfg(test)]
+    pub(crate) fn chat_reasoning_policy(&self) -> crate::openai::ReasoningEchoPolicy {
+        self.openai.reasoning_policy()
     }
 
     /// 调用 DashScope 文生图 API，返回 ImageBlock 事件流。
