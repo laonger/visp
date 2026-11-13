@@ -984,12 +984,9 @@ fn byte_stream_to_chat_events_with_profile(
                     cost,
                     raw_usage: serde_json::Value::Null,
                 };
-                let Some(delta) = state.usage.push(&raw) else {
-                    return None;
-                };
-
                 // 逐 chunk 上报增量（供 CLI 实时速率显示；最终总量仍以流末
                 // UsageInfo 为准，因此调用方不应把它累加进结算统计）
+                let delta = state.usage.push(&raw)?;
                 Some(ChatEvent::UsageDelta {
                     input_tokens: delta.input_tokens as u32,
                     output_tokens: delta.output_tokens as u32,
@@ -1208,7 +1205,6 @@ fn byte_stream_to_chat_events_with_profile(
                                     None
                                 },
                                 latency_ms: latency,
-                                ..Default::default()
                             })),
                             state,
                         ));

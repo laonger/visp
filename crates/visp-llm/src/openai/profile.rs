@@ -25,22 +25,17 @@ use crate::openai::ReasoningEchoPolicy;
 ///
 /// 只描述"请求里发什么 usage 参数"，不暗示响应形态——响应由
 /// [`OpenAiCompatProfile::extract_chunk_usage`] 自适应（D8）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UsageRequestOptions {
     /// 带 `stream_options.include_usage = true`
     /// （OpenAI/Kimi/DeepSeek/vLLM/llama.cpp）。
+    #[default]
     StreamOptions,
     /// 带 `chunk_include_usage = true`（Ark 专属参数，响应变为逐 chunk
     /// 累计快照）。
     ChunkIncludeUsage,
     /// 不带任何 usage 参数（GLM、opencode zen 等，避免严格网关 400）。
     None,
-}
-
-impl Default for UsageRequestOptions {
-    fn default() -> Self {
-        Self::StreamOptions
-    }
 }
 
 /// 头名 → 头值。由基类在构建请求时应用（可含 per-session 值）。
