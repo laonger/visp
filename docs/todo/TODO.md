@@ -311,3 +311,33 @@ Agent 循环在等待 UserQuery 确认时 panic，mpsc sender 被 drop，daemon 
 > **行为变更**：`ThinkingBlock.thinking` 的语义由「累积全文快照」改为「**增量**」（相对同一思考块上一帧的新增部分）。这是 proto 契约的**静默语义变更**——字段名与编号未变，消费方应改为「**追加**」消费（ACP 的 `agent_thought_chunk` 消费方式天然正确；TUI 已同步改为追加）。若存在与本仓库**不同批构建**的旧客户端，其思考显示会降级为只显示最后一片。
 
 
+
+---
+
+## 2026-11-14 新增：OpenAI 兼容 Profile 重构的遗留项
+
+> 背景：`docs/design/2026-11-13-visp-design-openai-compat-profiles.md`（D 系列）+
+> `docs/plans/2026-11-14-openai-compat-profiles-plan.md` 已落地（Wave 1–4）。
+> 基类 `openai.rs` 收敛为 Profile 驱动，新增厂商 = 一个 profile 文件 + 工厂注册一行。
+
+### 未实测厂商论断（按调研文档实现，待线上验证）
+
+- **ark**（`openai/profiles/ark.rs`）：`stream_options.chunk_include_usage`（累计快照，
+  勿逐块相加）与 economy 模型「usage 挂 finish_reason 内容块」均按调研文档
+  §2.1 实现，未实测。若实测累计值被基类二次差分出错，检查
+  `UsageSemantics::Cumulative` 接线。
+- **deepseek**（`openai/profiles/deepseek.rs`）：`prompt_cache_hit_tokens` →
+  cache_read、`prompt_cache_miss_tokens` → cache_creation。miss 的语义归属
+  （「未命中」vs「写入」）是推断，实测口径不符时只需改 `map_cache_fields`。
+- **kimi**（`openai/profiles/kimi.rs`）：`prompt_tokens_details.cache_write_tokens`
+  → cache_creation。同上，未实测。
+- **generic**（`openai/profiles/generic.rs`）：全默认基类行为，等同重构前。
+
+### 功能预留
+
+- **`UsageSemantics::Snapshot` 变体**：设计 D4 明确 YAGNI 未实现。当前
+  Cumulative（逐块差分）+ Delta（直接相加）已覆盖全部已知厂商；若将来遇到
+  「末块即全量、中间块不可差分」的厂商再新增变体（见 `openai/usage.rs`）。
+- **`opencode.allowance` 响应头**：opencode zen 在响应头返回剩余额度
+  （`crates/visp-llm/src/opencode.rs:146` TODO(visp)），当前未解析。待额度
+  消费端需求明确后，作为 `extract_cost` / metadata 的后续扩展接入。
