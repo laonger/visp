@@ -13,6 +13,7 @@ use visp_observability::{LangfuseSpanConfig, init_span};
 use crate::image_util;
 use crate::util::{build_client, parse_retry_after};
 
+pub mod profile;
 pub mod usage;
 
 /// 检查 tool_call arguments 是否为合法 JSON（空字符串视为合法）。
