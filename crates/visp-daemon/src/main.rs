@@ -57,86 +57,6 @@ fn register_agent_tools(
     Ok(())
 }
 
-/// Create an LLM provider from a model config.
-fn create_llm_provider(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
-    match config.protocol.as_str() {
-        "openai" => {
-            let api_key = config.api_key.clone().ok_or_else(|| {
-                "OPENAI_API_KEY not set (configure api_key or set env)".to_string()
-            })?;
-            if let Some(ref base_url) = config.base_url {
-                Ok(Arc::new(visp_llm::openai::OpenAiProvider::with_base_url(
-                    api_key,
-                    base_url.clone(),
-                    Box::new(visp_llm::openai::profiles::OpenAiOfficialProfile),
-                )))
-            } else {
-                Ok(Arc::new(visp_llm::openai::OpenAiProvider::new(
-                    api_key,
-                    Box::new(visp_llm::openai::profiles::OpenAiOfficialProfile),
-                )))
-            }
-        }
-        "aliyun" => {
-            let api_key = config.api_key.clone().ok_or_else(|| {
-                "ALIYUN_API_KEY not set (configure api_key or set env)".to_string()
-            })?;
-            let base_url = config.base_url.clone().ok_or_else(|| {
-                "ALIYUN base_url not set (configure base_url in daemon.toml)".to_string()
-            })?;
-            Ok(Arc::new(visp_llm::aliyun::AliyunProvider::new(
-                api_key, base_url,
-            )))
-        }
-        "bigmodel" => {
-            let api_key = config.api_key.clone().ok_or_else(|| {
-                "BIGMODEL_API_KEY not set (configure api_key or set env)".to_string()
-            })?;
-            Ok(Arc::new(visp_llm::bigmodel::BigModelProvider::new(
-                api_key,
-                config.base_url.clone(),
-            )))
-        }
-        "opencode" | "opencode-go" => {
-            let api_key = config.api_key.clone().ok_or_else(|| {
-                "OPENCODE_API_KEY not set (configure api_key or set env)".to_string()
-            })?;
-            if let Some(ref base_url) = config.base_url {
-                Ok(Arc::new(visp_llm::opencode::OpencodeProvider::new(
-                    api_key,
-                    Some(base_url.clone()),
-                )))
-            } else if config.protocol == "opencode-go" {
-                // "opencode-go" 默认指向 Go 通道 v1 端点
-                Ok(Arc::new(visp_llm::opencode_go::OpencodeGoProvider::new(
-                    api_key, None,
-                )))
-            } else {
-                Ok(Arc::new(visp_llm::opencode::OpencodeProvider::new(
-                    api_key, None,
-                )))
-            }
-        }
-        _ => {
-            let api_key = config.api_key.clone().ok_or_else(|| {
-                "ANTHROPIC_API_KEY not set (configure api_key or set env)".to_string()
-            })?;
-            if let Some(ref base_url) = config.base_url {
-                Ok(Arc::new(
-                    visp_llm::anthropic::AnthropicProvider::with_base_url(
-                        api_key,
-                        base_url.clone(),
-                    ),
-                ))
-            } else {
-                Ok(Arc::new(visp_llm::anthropic::AnthropicProvider::new(
-                    api_key,
-                )))
-            }
-        }
-    }
-}
-
 /// Scan command-line arguments for `--config-dir <value>`.
 ///
 /// Returns the value following `--config-dir`, `None` if the flag is absent or
@@ -487,7 +407,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 8.5. Create provider HashMap
     let mut providers: HashMap<String, Arc<dyn LlmProvider>> = HashMap::new();
     for mc in &model_configs {
-        match create_llm_provider(mc) {
+        match visp_llm::factory::create_llm_provider(mc) {
             Ok(provider) => {
                 let key = mc.key();
                 providers.insert(key, provider.clone());

@@ -63,8 +63,11 @@ pub enum ChatEvent {
 }
 
 /// LLM 提供器抽象 trait
+///
+/// 继承 [`std::any::Any`] 以便调用方（如 visp-llm 工厂测试）对 trait 对象
+/// 做具体类型 downcast；所有实现类型均为 `'static`。
 #[async_trait]
-pub trait LlmProvider: Send + Sync {
+pub trait LlmProvider: Send + Sync + std::any::Any {
     /// 流式对话
     /// 发送消息列表，流式接收响应
     ///
