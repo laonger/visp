@@ -361,6 +361,8 @@ async fn test_anthropic_response_carries_metadata() {
 
     let meta = &metadata_events[0];
     if let ChatEvent::OutputMetadata(m) = meta {
+        assert_eq!(m.protocol, "anthropic");
+        assert_eq!(m.provider, "anthropic");
         assert_eq!(m.model, "claude-sonnet-4-6");
         assert_eq!(m.finish_reasons, vec!["end_turn"]);
         assert_eq!(m.input_tokens, 105);
@@ -397,6 +399,46 @@ async fn test_anthropic_response_carries_metadata() {
         ],
         "event order should be UsageDelta → TextDelta → UsageDelta → UsageInfo → OutputMetadata → Done"
     );
+}
+
+/// anthropic 路径应把配置中的 provider 名称写入 ProviderMetadata.provider，
+/// protocol 固定为 `"anthropic"`（设计 D14）。
+#[tokio::test]
+async fn test_anthropic_response_records_configured_provider() {
+    let message_start = r#"{"type":"message_start","message":{"id":"msg_03","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}"#;
+    let message_stop = r#"{"type":"message_stop"}"#;
+    let sse = format!(
+        "{}{}",
+        sse_line("message_start", message_start),
+        sse_line("message_stop", message_stop),
+    );
+
+    let byte_stream = futures::stream::iter(vec![Ok(bytes::Bytes::from(sse))]);
+    let event_stream = byte_stream_to_chat_events_with_provider(
+        byte_stream,
+        std::time::Instant::now(),
+        tracing::Span::current(),
+        "test-model".to_string(),
+        "my-anthropic".to_string(),
+        "/tmp".to_string(),
+        false,
+        20000,
+        true,
+    );
+    let events: Vec<ChatEvent> = event_stream
+        .filter_map(|e| futures::future::ready(e.ok()))
+        .collect()
+        .await;
+
+    let meta = events
+        .iter()
+        .find_map(|e| match e {
+            ChatEvent::OutputMetadata(m) => Some(m),
+            _ => None,
+        })
+        .expect("should have OutputMetadata event");
+    assert_eq!(meta.protocol, "anthropic");
+    assert_eq!(meta.provider, "my-anthropic");
 }
 
 #[tokio::test]

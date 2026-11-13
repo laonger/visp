@@ -531,6 +531,7 @@ async fn test_agent_loop_assistant_message_has_provider_metadata() {
         cache_read_input_tokens: None,
         cache_creation_input_tokens: None,
         latency_ms: 100,
+        ..Default::default()
     };
 
     let session_mgr = std::sync::Arc::new(SessionManager::new(InMemorySessionStore::new()));
@@ -613,6 +614,7 @@ impl LlmProvider for TwoRoundMetadataProvider {
                     cache_read_input_tokens: None,
                     cache_creation_input_tokens: None,
                     latency_ms: 100,
+                    ..Default::default()
                 })),
                 Ok(ChatEvent::Done),
             ];
@@ -629,6 +631,7 @@ impl LlmProvider for TwoRoundMetadataProvider {
                     cache_read_input_tokens: Some(5),
                     cache_creation_input_tokens: Some(3),
                     latency_ms: 200,
+                    ..Default::default()
                 })),
                 Ok(ChatEvent::Done),
             ];
@@ -699,6 +702,7 @@ async fn test_agent_loop_provider_metadata_persists_through_multi_turn() {
         cache_read_input_tokens: None,
         cache_creation_input_tokens: None,
         latency_ms: 100,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(
@@ -716,6 +720,7 @@ async fn test_agent_loop_provider_metadata_persists_through_multi_turn() {
         cache_read_input_tokens: Some(5),
         cache_creation_input_tokens: Some(3),
         latency_ms: 200,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(
@@ -3406,6 +3411,7 @@ impl LlmProvider for ThinkingOnlyProvider {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 100,
+                ..Default::default()
             })),
             Ok(ChatEvent::Done),
         ];
@@ -3498,6 +3504,7 @@ impl LlmProvider for ClaimsToolCallsButParsesNoneProvider {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 100,
+                ..Default::default()
             })),
             Ok(ChatEvent::Done),
         ];
@@ -3577,6 +3584,7 @@ async fn test_stop_finish_reason_thinking_only_still_continues() {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 100,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],
@@ -3659,6 +3667,7 @@ async fn test_length_finish_reason_thinking_only_still_continues() {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 100,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],
@@ -3701,6 +3710,7 @@ fn thinking_only_phase(text: &str) -> Vec<ChatEvent> {
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
             latency_ms: 100,
+            ..Default::default()
         }),
         ChatEvent::Done,
     ]
@@ -3867,6 +3877,7 @@ async fn test_empty_response_claiming_tool_calls_fails_loudly() {
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
             latency_ms: 100,
+            ..Default::default()
         }),
         ChatEvent::Done,
     ]]));
@@ -4136,6 +4147,7 @@ async fn test_thinking_only_snapshot_round_still_continues() {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 100,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],

@@ -1435,6 +1435,7 @@ async fn test_thinking_only_with_length_continues_loop() {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 500,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],
@@ -1570,6 +1571,7 @@ async fn test_thinking_only_with_stop_continues_loop() {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 500,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],

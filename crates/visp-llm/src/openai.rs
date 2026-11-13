@@ -13,6 +13,8 @@ use visp_observability::{LangfuseSpanConfig, init_span};
 use crate::image_util;
 use crate::util::{build_client, parse_retry_after};
 
+pub mod usage;
+
 /// 检查 tool_call arguments 是否为合法 JSON（空字符串视为合法）。
 /// 用于识别 max_tokens 截断导致的不完整 JSON，避免畸形 tool_call 污染会话历史。
 fn is_valid_json_args(s: &str) -> bool {
@@ -1269,6 +1271,7 @@ fn byte_stream_to_chat_events_with_mode(
                                     None
                                 },
                                 latency_ms: latency,
+                                ..Default::default()
                             })),
                             state,
                         ));

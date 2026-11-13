@@ -3,6 +3,8 @@ use super::*;
 #[test]
 fn test_provider_metadata_has_required_fields() {
     let meta = ProviderMetadata {
+        protocol: "anthropic".into(),
+        provider: "anthropic".into(),
         model: "claude-sonnet-4-20250514".into(),
         finish_reasons: vec!["end_turn".into()],
         input_tokens: 105,
@@ -11,6 +13,8 @@ fn test_provider_metadata_has_required_fields() {
         cache_creation_input_tokens: Some(52),
         latency_ms: 1234,
     };
+    assert_eq!(meta.protocol, "anthropic");
+    assert_eq!(meta.provider, "anthropic");
     assert_eq!(meta.model, "claude-sonnet-4-20250514");
     assert_eq!(meta.finish_reasons, vec!["end_turn"]);
     assert_eq!(meta.input_tokens, 105);
@@ -24,6 +28,8 @@ fn test_provider_metadata_has_required_fields() {
 fn test_provider_metadata_has_required_fields_cache_none() {
     // 当 cache 字段为 None 时（如 OpenAI）
     let meta = ProviderMetadata {
+        protocol: "openai".into(),
+        provider: "openai".into(),
         model: "gpt-4o".into(),
         finish_reasons: vec!["stop".into()],
         input_tokens: 50,
@@ -32,6 +38,8 @@ fn test_provider_metadata_has_required_fields_cache_none() {
         cache_creation_input_tokens: None,
         latency_ms: 567,
     };
+    assert_eq!(meta.protocol, "openai");
+    assert_eq!(meta.provider, "openai");
     assert_eq!(meta.model, "gpt-4o");
     assert_eq!(meta.finish_reasons, vec!["stop"]);
     assert_eq!(meta.input_tokens, 50);
@@ -44,6 +52,8 @@ fn test_provider_metadata_has_required_fields_cache_none() {
 #[test]
 fn test_provider_metadata_serializes_to_json() {
     let meta = ProviderMetadata {
+        protocol: "anthropic".into(),
+        provider: "anthropic".into(),
         model: "claude-sonnet-4-20250514".into(),
         finish_reasons: vec!["end_turn".into()],
         input_tokens: 105,
@@ -54,6 +64,8 @@ fn test_provider_metadata_serializes_to_json() {
     };
     let json = serde_json::to_string(&meta).expect("serialize ProviderMetadata");
     // 验证包含所有必需字段
+    assert!(json.contains(r#""protocol":"anthropic""#));
+    assert!(json.contains(r#""provider":"anthropic""#));
     assert!(json.contains(r#""model":"claude-sonnet-4-20250514""#));
     assert!(json.contains(r#""finish_reasons":["end_turn"]"#));
     assert!(json.contains(r#""input_tokens":105"#));
@@ -66,6 +78,8 @@ fn test_provider_metadata_serializes_to_json() {
 #[test]
 fn test_provider_metadata_deserializes_from_json() {
     let json = r#"{
+        "protocol": "openai",
+        "provider": "openai",
         "model": "gpt-4o",
         "finish_reasons": ["stop"],
         "input_tokens": 50,
@@ -75,6 +89,8 @@ fn test_provider_metadata_deserializes_from_json() {
         "latency_ms": 567
     }"#;
     let meta: ProviderMetadata = serde_json::from_str(json).expect("deserialize ProviderMetadata");
+    assert_eq!(meta.protocol, "openai");
+    assert_eq!(meta.provider, "openai");
     assert_eq!(meta.model, "gpt-4o");
     assert_eq!(meta.finish_reasons, vec!["stop"]);
     assert_eq!(meta.input_tokens, 50);
@@ -84,9 +100,30 @@ fn test_provider_metadata_deserializes_from_json() {
     assert_eq!(meta.latency_ms, 567);
 }
 
+/// 旧消息（D14 之前）不含 protocol/provider 字段，反序列化应成功且两字段为空串。
+#[test]
+fn test_provider_metadata_deserializes_legacy_json_without_protocol_provider() {
+    let json = r#"{
+        "model": "gpt-4o",
+        "finish_reasons": ["stop"],
+        "input_tokens": 50,
+        "output_tokens": 100,
+        "cache_read_input_tokens": null,
+        "cache_creation_input_tokens": null,
+        "latency_ms": 567
+    }"#;
+    let meta: ProviderMetadata = serde_json::from_str(json).expect("deserialize legacy JSON");
+    assert_eq!(meta.protocol, "");
+    assert_eq!(meta.provider, "");
+    assert_eq!(meta.model, "gpt-4o");
+    assert_eq!(meta.latency_ms, 567);
+}
+
 #[test]
 fn test_provider_metadata_json_roundtrip() {
     let meta = ProviderMetadata {
+        protocol: "anthropic".into(),
+        provider: "my-anthropic".into(),
         model: "claude-sonnet-4-20250514".into(),
         finish_reasons: vec!["end_turn".into()],
         input_tokens: 105,

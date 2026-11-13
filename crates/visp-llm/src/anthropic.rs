@@ -660,11 +660,12 @@ impl LlmProvider for AnthropicProvider {
                 .get("project_path")
                 .cloned()
                 .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
-            Ok(byte_stream_to_chat_events(
+            Ok(byte_stream_to_chat_events_with_provider(
                 byte_stream,
                 start_time,
                 span,
                 config.model.clone(),
+                provider_name.to_string(),
                 project_path,
                 config.langfuse_capture_output,
                 config.langfuse_capture_max_chars,
@@ -711,12 +712,41 @@ fn normalize_anthropic_reason(reason: &str) -> &str {
 ///
 /// 累积字节直到遇到 `\n\n` 分隔符，然后用 `parse_sse_events` 解析
 /// 每个完整的 SSE 事件，最后用 `parse_anthropic_event` 映射为 ChatEvent。
+///
+/// 测试用便捷包装：provider 固定为 `"anthropic"`。生产路径调用
+/// [`byte_stream_to_chat_events_with_provider`] 以携带实际配置的 provider。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn byte_stream_to_chat_events(
     byte_stream: impl Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
     start_time: std::time::Instant,
     span: tracing::Span,
     request_model: String,
+    project_path: String,
+    langfuse_capture_output: bool,
+    langfuse_capture_max_chars: usize,
+    langfuse_redact_secrets: bool,
+) -> Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>> {
+    byte_stream_to_chat_events_with_provider(
+        byte_stream,
+        start_time,
+        span,
+        request_model,
+        "anthropic".to_string(),
+        project_path,
+        langfuse_capture_output,
+        langfuse_capture_max_chars,
+        langfuse_redact_secrets,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn byte_stream_to_chat_events_with_provider(
+    byte_stream: impl Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    start_time: std::time::Instant,
+    span: tracing::Span,
+    request_model: String,
+    provider_name: String,
     project_path: String,
     langfuse_capture_output: bool,
     langfuse_capture_max_chars: usize,
@@ -755,6 +785,8 @@ fn byte_stream_to_chat_events(
         model: String,
         /// 请求时的模型名称（用于 response model 为空时的 fallback）
         request_model: String,
+        /// 厂商名称（来自配置 provider 字段，缺省为 "anthropic"）
+        provider_name: String,
         /// 项目根路径（用于保存 base64 图片）
         project_path: String,
         /// 响应结束原因（从 message_delta 提取）
@@ -795,6 +827,7 @@ fn byte_stream_to_chat_events(
         reported_cache_read_input_tokens: 0,
         model: String::new(),
         request_model,
+        provider_name,
         project_path,
         stop_reason: String::new(),
         start_time,
@@ -896,6 +929,8 @@ fn byte_stream_to_chat_events(
 
                 return Some((
                     Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
+                        protocol: "anthropic".to_string(),
+                        provider: state.provider_name.clone(),
                         model: effective_model.clone(),
                         finish_reasons,
                         input_tokens: state.input_tokens,

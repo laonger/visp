@@ -4,8 +4,18 @@ use serde::{Deserialize, Serialize};
 ///
 /// 包含模型名称、结束原因、token 用量及端到端延迟等信息。
 /// 序列化为 JSON 后存入 `Message.provider_metadata` 字段。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ProviderMetadata {
+    /// 协议标识（如 `"anthropic"` / `"openai"` / `"bigmodel"`）
+    ///
+    /// `#[serde(default)]` 保证旧消息（无此字段）反序列化为空串。
+    #[serde(default)]
+    pub protocol: String,
+    /// 厂商名称（来自配置的 provider 字段，缺省时回落为 protocol）
+    ///
+    /// `#[serde(default)]` 保证旧消息（无此字段）反序列化为空串。
+    #[serde(default)]
+    pub provider: String,
     /// 实际响应的模型名称（如 `"claude-sonnet-4-20250514"`）
     pub model: String,
     /// 结束原因列表（Anthropic 使用 `stop_reason` → `["end_turn"]`；

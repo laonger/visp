@@ -360,6 +360,7 @@ fn single_agent_phases() -> Vec<Vec<ChatEvent>> {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 100,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],
@@ -374,6 +375,7 @@ fn single_agent_phases() -> Vec<Vec<ChatEvent>> {
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
                 latency_ms: 50,
+                ..Default::default()
             }),
             ChatEvent::Done,
         ],
@@ -582,6 +584,7 @@ fn test_e2e_multi_agent_parent_link_propagation() {
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
             latency_ms: 30,
+            ..Default::default()
         }),
         ChatEvent::Done,
     ]]);
