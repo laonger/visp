@@ -1,4 +1,9 @@
-use crate::opencode_go::{DEFAULT_BASE_URL, OpencodeGoProvider};
+use crate::openai::ReasoningEchoPolicy;
+use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
+use crate::openai::usage::UsageSemantics;
+use crate::opencode::DEFAULT_BASE_URL as ZEN_DEFAULT_BASE_URL;
+use crate::opencode_go::{DEFAULT_BASE_URL, OpencodeGoProfile, OpencodeGoProvider};
+use visp_config::LlmConfig;
 
 #[test]
 fn test_default_base_url_is_versioned() {
@@ -37,10 +42,46 @@ fn test_provider_with_custom_base_url() {
 
 #[test]
 fn test_provider_declares_opencode_session_header() {
-    // opencode 网关要求 x-opencode-session 头（每会话稳定 ID），
-    // provider 构造时应声明该 extra header（值 {session} 由运行时替换）。
+    // opencode 网关要求 x-opencode-session 头（每会话稳定 ID）；
+    // header 由 Profile 在请求构建时从 config.session_id 解析。
     let p = OpencodeGoProvider::new("sk-test".to_string(), None);
-    // 通过公开行为间接验证：构造不 panic 即已声明；
-    // header 注入逻辑由 openai_tests 的 apply_extra_headers 用例覆盖
     let _ = p;
+}
+
+#[test]
+fn test_go_profile_reuses_opencode_behavior() {
+    // D4：两个 protocol 合并到同一 Profile，行为完全一致。
+    let profile = OpencodeGoProfile::for_protocol("opencode-go");
+    assert_eq!(profile.usage_request_options(), UsageRequestOptions::None);
+    assert_eq!(profile.usage_semantics(), UsageSemantics::Delta);
+    assert_eq!(
+        profile.reasoning_echo_policy(),
+        ReasoningEchoPolicy::FillMissing
+    );
+}
+
+#[test]
+fn test_go_profile_selects_go_endpoint() {
+    let profile = OpencodeGoProfile::for_protocol("opencode-go");
+    assert_eq!(profile.default_base_url(), Some(DEFAULT_BASE_URL));
+    assert_ne!(DEFAULT_BASE_URL, ZEN_DEFAULT_BASE_URL);
+}
+
+#[test]
+fn test_go_profile_extra_headers_include_session_when_present() {
+    let profile = OpencodeGoProfile::for_protocol("opencode-go");
+    let config = LlmConfig {
+        session_id: Some("sess-go".to_string()),
+        ..LlmConfig::default()
+    };
+    assert_eq!(
+        profile.extra_headers(&config),
+        vec![("x-opencode-session".to_string(), "sess-go".to_string())]
+    );
+}
+
+#[test]
+fn test_go_profile_extra_headers_skip_when_session_missing() {
+    let profile = OpencodeGoProfile::for_protocol("opencode-go");
+    assert!(profile.extra_headers(&LlmConfig::default()).is_empty());
 }

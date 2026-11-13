@@ -1,12 +1,14 @@
 //! OpenCode Go LLM 提供器（protocol = "opencode-go"）。
 //!
-//! `OpencodeProvider` 的别名包装：models.dev 上 OpenCode Zen 有两个通道，
-//! 主通道 `opencode`（https://opencode.ai/zen/v1）与 Go 通道 `opencode-go`
+//! models.dev 上 OpenCode Zen 有两个通道：主通道 `opencode`
+//! （https://opencode.ai/zen/v1）与 Go 通道 `opencode-go`
 //! （https://opencode.ai/zen/go/v1），两者都是 OpenAI 兼容 API、共用
-//! OPENCODE_API_KEY。Go 通道在每个流式 chunk 附带增量 usage（openai.rs 已兼容）。
+//! OPENCODE_API_KEY，行为完全一致。
 //!
-//! visp 最初的 "opencode" 协议默认端点即 Go 通道（zen/go/），因此
-//! "opencode-go" 是更准确的命名；二者仅默认 base_url 不同，行为一致。
+//! 按 D4 两个 protocol 合并到同一个 [`crate::opencode::OpencodeProfile`]：
+//! "opencode-go" 只是默认 base_url 不同的协议字符串。本文件保留
+//! `OpencodeGoProvider` 薄包装与 `OpencodeGoProfile` 类型别名，
+//! 使工厂注册与公开类型名不变。
 
 use async_trait::async_trait;
 use futures::Stream;
@@ -18,25 +20,21 @@ use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 use crate::openai::OpenAiProvider;
-use crate::openai::profile::{ExtraHeaders, OpenAiCompatProfile};
+use crate::openai::profile::OpenAiCompatProfile;
 
 /// opencode Go 通道默认 base_url（models.dev: opencode-go.api）。
-pub const DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
+///
+/// 已含版本段（v1），[`OpenAiProvider`] 直接拼接 `/chat/completions`。
+pub const DEFAULT_BASE_URL: &str = crate::opencode::GO_DEFAULT_BASE_URL;
 
-/// 临时兼容 Profile：保留重构前的会话头行为（步骤 3 收敛为正式 opencode Profile）。
-pub(crate) struct OpencodeGoCompatProfile;
+/// Go 通道 Profile：与主通道行为完全一致，仅默认端点不同。
+///
+/// 类型别名确保两个 protocol 永远不会出现行为漂移；端点差异由
+/// [`crate::opencode::OpencodeProfile::for_protocol`] /
+/// [`crate::opencode::OpencodeProfile::new`] 表达。
+pub type OpencodeGoProfile = crate::opencode::OpencodeProfile;
 
-impl OpenAiCompatProfile for OpencodeGoCompatProfile {
-    fn extra_headers(&self, config: &LlmConfig) -> ExtraHeaders {
-        config
-            .session_id
-            .as_ref()
-            .map(|sid| vec![("x-opencode-session".to_string(), sid.clone())])
-            .unwrap_or_default()
-    }
-}
-
-/// OpenCode Go LLM 提供器。
+/// OpenCode Go LLM 提供器（薄包装：基类 + Go 端点 Profile）。
 pub struct OpencodeGoProvider {
     openai: OpenAiProvider,
 }
@@ -44,9 +42,15 @@ pub struct OpencodeGoProvider {
 impl OpencodeGoProvider {
     /// base_url 为 None 时使用 opencode Go 通道默认端点。
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
-        let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+        let profile = OpencodeGoProfile::for_protocol("opencode-go");
+        let base = base_url.unwrap_or_else(|| {
+            profile
+                .default_base_url()
+                .unwrap_or(DEFAULT_BASE_URL)
+                .to_string()
+        });
         Self {
-            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(OpencodeGoCompatProfile))
+            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(profile))
                 .with_provider_metadata("opencode-go", None),
         }
     }
