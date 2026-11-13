@@ -142,7 +142,8 @@ pub fn build_openai_request_with_profile(
             request["stream_options"] = serde_json::json!({"include_usage": true});
         }
         UsageRequestOptions::ChunkIncludeUsage => {
-            request["chunk_include_usage"] = serde_json::json!(true);
+            // 火山方舟独有扩展：嵌套在 stream_options 内（调研文档 §2.1）。
+            request["stream_options"] = serde_json::json!({"chunk_include_usage": true});
         }
         UsageRequestOptions::None => {}
     }
