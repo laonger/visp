@@ -5,6 +5,7 @@ fn test_provider_metadata_has_required_fields() {
     let meta = ProviderMetadata {
         protocol: "anthropic".into(),
         provider: "anthropic".into(),
+        wire: "anthropic".into(),
         model: "claude-sonnet-4-20250514".into(),
         finish_reasons: vec!["end_turn".into()],
         input_tokens: 105,
@@ -15,6 +16,7 @@ fn test_provider_metadata_has_required_fields() {
     };
     assert_eq!(meta.protocol, "anthropic");
     assert_eq!(meta.provider, "anthropic");
+    assert_eq!(meta.wire, "anthropic");
     assert_eq!(meta.model, "claude-sonnet-4-20250514");
     assert_eq!(meta.finish_reasons, vec!["end_turn"]);
     assert_eq!(meta.input_tokens, 105);
@@ -30,6 +32,7 @@ fn test_provider_metadata_has_required_fields_cache_none() {
     let meta = ProviderMetadata {
         protocol: "openai".into(),
         provider: "openai".into(),
+        wire: "openai".into(),
         model: "gpt-4o".into(),
         finish_reasons: vec!["stop".into()],
         input_tokens: 50,
@@ -40,6 +43,7 @@ fn test_provider_metadata_has_required_fields_cache_none() {
     };
     assert_eq!(meta.protocol, "openai");
     assert_eq!(meta.provider, "openai");
+    assert_eq!(meta.wire, "openai");
     assert_eq!(meta.model, "gpt-4o");
     assert_eq!(meta.finish_reasons, vec!["stop"]);
     assert_eq!(meta.input_tokens, 50);
@@ -54,6 +58,7 @@ fn test_provider_metadata_serializes_to_json() {
     let meta = ProviderMetadata {
         protocol: "anthropic".into(),
         provider: "anthropic".into(),
+        wire: "anthropic".into(),
         model: "claude-sonnet-4-20250514".into(),
         finish_reasons: vec!["end_turn".into()],
         input_tokens: 105,
@@ -66,6 +71,7 @@ fn test_provider_metadata_serializes_to_json() {
     // 验证包含所有必需字段
     assert!(json.contains(r#""protocol":"anthropic""#));
     assert!(json.contains(r#""provider":"anthropic""#));
+    assert!(json.contains(r#""wire":"anthropic""#));
     assert!(json.contains(r#""model":"claude-sonnet-4-20250514""#));
     assert!(json.contains(r#""finish_reasons":["end_turn"]"#));
     assert!(json.contains(r#""input_tokens":105"#));
@@ -80,6 +86,7 @@ fn test_provider_metadata_deserializes_from_json() {
     let json = r#"{
         "protocol": "openai",
         "provider": "openai",
+        "wire": "openai",
         "model": "gpt-4o",
         "finish_reasons": ["stop"],
         "input_tokens": 50,
@@ -91,6 +98,7 @@ fn test_provider_metadata_deserializes_from_json() {
     let meta: ProviderMetadata = serde_json::from_str(json).expect("deserialize ProviderMetadata");
     assert_eq!(meta.protocol, "openai");
     assert_eq!(meta.provider, "openai");
+    assert_eq!(meta.wire, "openai");
     assert_eq!(meta.model, "gpt-4o");
     assert_eq!(meta.finish_reasons, vec!["stop"]);
     assert_eq!(meta.input_tokens, 50);
@@ -115,6 +123,7 @@ fn test_provider_metadata_deserializes_legacy_json_without_protocol_provider() {
     let meta: ProviderMetadata = serde_json::from_str(json).expect("deserialize legacy JSON");
     assert_eq!(meta.protocol, "");
     assert_eq!(meta.provider, "");
+    assert_eq!(meta.wire, "");
     assert_eq!(meta.model, "gpt-4o");
     assert_eq!(meta.latency_ms, 567);
 }
@@ -124,6 +133,7 @@ fn test_provider_metadata_json_roundtrip() {
     let meta = ProviderMetadata {
         protocol: "anthropic".into(),
         provider: "my-anthropic".into(),
+        wire: "anthropic".into(),
         model: "claude-sonnet-4-20250514".into(),
         finish_reasons: vec!["end_turn".into()],
         input_tokens: 105,
@@ -135,4 +145,44 @@ fn test_provider_metadata_json_roundtrip() {
     let json = serde_json::to_string(&meta).unwrap();
     let deserialized: ProviderMetadata = serde_json::from_str(&json).unwrap();
     assert_eq!(deserialized, meta);
+}
+
+#[test]
+fn test_metadata_wire_roundtrip() {
+    let meta = ProviderMetadata {
+        protocol: "kimi".into(),
+        provider: "kimi".into(),
+        wire: "openai".into(),
+        model: "kimi-k2".into(),
+        finish_reasons: vec!["stop".into()],
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        latency_ms: 99,
+    };
+    let json = serde_json::to_string(&meta).expect("serialize ProviderMetadata");
+    let deserialized: ProviderMetadata =
+        serde_json::from_str(&json).expect("deserialize ProviderMetadata");
+    assert_eq!(deserialized.wire, "openai");
+    assert_eq!(deserialized, meta);
+}
+
+#[test]
+fn test_metadata_wire_backward_compat() {
+    // 旧消息（无 wire 字段）必须能反序列化，wire 回落为空串。
+    let json = r#"{
+        "protocol": "anthropic",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-20250514",
+        "finish_reasons": ["end_turn"],
+        "input_tokens": 105,
+        "output_tokens": 420,
+        "cache_read_input_tokens": null,
+        "cache_creation_input_tokens": null,
+        "latency_ms": 1234
+    }"#;
+    let meta: ProviderMetadata = serde_json::from_str(json).expect("deserialize legacy JSON");
+    assert_eq!(meta.wire, "");
+    assert_eq!(meta.protocol, "anthropic");
 }

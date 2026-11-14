@@ -16,6 +16,14 @@ pub struct ProviderMetadata {
     /// `#[serde(default)]` 保证旧消息（无此字段）反序列化为空串。
     #[serde(default)]
     pub provider: String,
+    /// 实际使用的报文协议（如 `"openai"` / `"anthropic"`）
+    ///
+    /// wire 为构造期属性：工厂解析出最终 wire 后与 protocol/provider
+    /// 同路径传入 provider 构造，响应处理时透传写入，不做响应期推断。
+    /// `#[serde(default)]` 保证旧消息（无此字段）或未挂载该字段的
+    /// provider（Anthropic 侧随后续改造挂载）反序列化为空串。
+    #[serde(default)]
+    pub wire: String,
     /// 实际响应的模型名称（如 `"claude-sonnet-4-20250514"`）
     pub model: String,
     /// 结束原因列表（Anthropic 使用 `stop_reason` → `["end_turn"]`；

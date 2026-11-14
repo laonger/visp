@@ -1467,6 +1467,9 @@ async fn test_thinking_only_with_length_continues_loop() {
 
 fn length_metadata() -> crate::ProviderMetadata {
     crate::ProviderMetadata {
+        protocol: "openai".into(),
+        provider: "openai".into(),
+        wire: "openai".into(),
         model: "test".into(),
         finish_reasons: vec!["length".into()],
         input_tokens: 100,
