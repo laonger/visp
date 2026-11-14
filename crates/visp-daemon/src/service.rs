@@ -2410,6 +2410,7 @@ mod tests {
         let mc = LlmModelConfig {
             name: "TestModel".into(),
             protocol: "TestProvider".into(),
+            wire: None,
             provider: None,
             model: "test-model".into(),
             api_key: None,
@@ -2495,6 +2496,7 @@ mod tests {
         let mc = LlmModelConfig {
             name: "TestModel".into(),
             protocol: "TestProvider".into(),
+            wire: None,
             provider: None,
             model: "test-model".into(),
             api_key: None,
@@ -5777,6 +5779,7 @@ mod tests {
                 models: vec![visp_config::LlmModelConfig {
                     name: "mock-model".to_string(),
                     protocol: "openai".to_string(),
+                    wire: None,
                     provider: Some("Mock".to_string()),
                     model: "mock-model".to_string(),
                     api_key: None,
@@ -5958,6 +5961,7 @@ mod tests {
                     models: vec![visp_config::LlmModelConfig {
                         name: "mock-model".to_string(),
                         protocol: "openai".to_string(),
+                        wire: None,
                         provider: Some("Mock".to_string()),
                         model: "mock-model".to_string(),
                         api_key: None,

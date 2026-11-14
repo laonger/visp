@@ -347,6 +347,7 @@ async fn test_subagent_applies_agent_model_override() {
     let daemon_config = daemon_config_with_models(vec![visp_config::LlmModelConfig {
         name: "deepseek-v4-flash".to_string(),
         protocol: "openai".to_string(),
+        wire: None,
         provider: Some("Opencode".to_string()),
         model: "deepseek-v4-flash".to_string(),
         api_key: None,
@@ -584,6 +585,7 @@ async fn test_main_agent_respects_user_model_switch() {
         visp_config::LlmModelConfig {
             name: "model-a".to_string(),
             protocol: "openai".to_string(),
+            wire: None,
             provider: Some("ProviderA".to_string()),
             model: "model-a".to_string(),
             api_key: None,
@@ -599,6 +601,7 @@ async fn test_main_agent_respects_user_model_switch() {
         visp_config::LlmModelConfig {
             name: "model-b".to_string(),
             protocol: "openai".to_string(),
+            wire: None,
             provider: Some("ProviderB".to_string()),
             model: "model-b".to_string(),
             api_key: None,
@@ -3184,6 +3187,7 @@ fn make_orchestrator_for_main_agent(recorder: Arc<RecordingPublisher>) -> (Orche
     let daemon_config = daemon_config_with_models(vec![visp_config::LlmModelConfig {
         name: "mock-model".to_string(),
         protocol: "openai".to_string(),
+        wire: None,
         provider: Some("Mock".to_string()),
         model: "mock-model".to_string(),
         api_key: None,

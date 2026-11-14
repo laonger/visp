@@ -131,6 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         template_config.llm.models = vec![LlmModelConfig {
             name: "claude-sonnet-4-20250514".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: Some("Anthropic".into()),
             model: "claude-sonnet-4-20250514".into(),
             api_key: Some("YOUR_API_KEY".into()),
