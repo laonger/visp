@@ -63,16 +63,21 @@ impl AliyunProvider {
                 openai_base,
                 Box::new(DashScopeProfile),
             )
-            .with_provider_metadata("aliyun", None),
+            .with_provider_metadata("aliyun", None, "openai"),
             api_key,
             base_url: base_url.trim_end_matches('/').to_string(),
             client: build_client(),
         }
     }
 
-    /// 指定写入 `ProviderMetadata` 的 protocol/provider（工厂按配置注入）。
-    pub fn with_provider_metadata(mut self, protocol: &str, provider: Option<String>) -> Self {
-        self.openai = self.openai.with_provider_metadata(protocol, provider);
+    /// 指定写入 `ProviderMetadata` 的 protocol/provider/wire（工厂按配置注入）。
+    pub fn with_provider_metadata(
+        mut self,
+        protocol: &str,
+        provider: Option<String>,
+        wire: &str,
+    ) -> Self {
+        self.openai = self.openai.with_provider_metadata(protocol, provider, wire);
         self
     }
 

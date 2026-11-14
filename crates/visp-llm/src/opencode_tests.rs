@@ -56,8 +56,11 @@ fn test_metadata_protocol_defaults_to_opencode() {
 #[test]
 fn test_metadata_protocol_can_be_opencode_go() {
     // 同一实现服务两个 protocol 字符串，工厂按配置覆盖。
-    let p = OpencodeProvider::new("sk-test".to_string(), None)
-        .with_provider_metadata("opencode-go", None);
+    let p = OpencodeProvider::new("sk-test".to_string(), None).with_provider_metadata(
+        "opencode-go",
+        None,
+        "openai",
+    );
     assert_eq!(p.openai.metadata_labels(), ("opencode-go", "opencode-go"));
 }
 

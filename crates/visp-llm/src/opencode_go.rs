@@ -51,13 +51,18 @@ impl OpencodeGoProvider {
         });
         Self {
             openai: OpenAiProvider::with_base_url(api_key, base, Box::new(profile))
-                .with_provider_metadata("opencode-go", None),
+                .with_provider_metadata("opencode-go", None, "openai"),
         }
     }
 
-    /// 指定写入 `ProviderMetadata` 的 protocol/provider（工厂按配置注入）。
-    pub fn with_provider_metadata(mut self, protocol: &str, provider: Option<String>) -> Self {
-        self.openai = self.openai.with_provider_metadata(protocol, provider);
+    /// 指定写入 `ProviderMetadata` 的 protocol/provider/wire（工厂按配置注入）。
+    pub fn with_provider_metadata(
+        mut self,
+        protocol: &str,
+        provider: Option<String>,
+        wire: &str,
+    ) -> Self {
+        self.openai = self.openai.with_provider_metadata(protocol, provider, wire);
         self
     }
 }

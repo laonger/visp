@@ -753,6 +753,7 @@ fn byte_stream_to_chat_events(
         reqwest::header::HeaderMap::new(),
         "openai".to_string(),
         "openai".to_string(),
+        "openai".to_string(),
     )
 }
 
@@ -779,6 +780,7 @@ fn byte_stream_to_chat_events_with_profile(
     response_headers: reqwest::header::HeaderMap,
     protocol: String,
     provider: String,
+    wire: String,
 ) -> Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>> {
     let usage = UsageAccumulator::new(profile.usage_semantics());
 
@@ -809,6 +811,8 @@ fn byte_stream_to_chat_events_with_profile(
         protocol: String,
         /// 写入 OutputMetadata 的厂商名
         provider: String,
+        /// 写入 OutputMetadata 的报文协议标识（构造期解析）
+        wire: String,
         /// 响应模型名称（从 chunk 顶层 model 字段提取）
         model: String,
         /// 请求时的模型名称（用于 response model 为空时的 fallback）
@@ -1018,6 +1022,7 @@ fn byte_stream_to_chat_events_with_profile(
         usage,
         protocol,
         provider,
+        wire,
         model: String::new(),
         request_model,
         finish_reason: String::new(),
@@ -1188,8 +1193,8 @@ fn byte_stream_to_chat_events_with_profile(
                             Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
                                 protocol: state.protocol.clone(),
                                 provider: state.provider.clone(),
-                                // wire 是构造期属性：OpenAI 兼容侧固定 openai 报文。
-                                wire: "openai".to_string(),
+                                // wire 是构造期属性：透传工厂解析结果。
+                                wire: state.wire.clone(),
                                 model: effective_model.clone(),
                                 finish_reasons,
                                 input_tokens: totals.input_tokens as u32,
@@ -1290,6 +1295,11 @@ pub struct OpenAiProvider {
     protocol: String,
     /// 写入 [`visp_core::ProviderMetadata::provider`] 的厂商名（缺省回落 protocol）。
     provider: String,
+    /// 写入 [`visp_core::ProviderMetadata::wire`] 的报文协议标识。
+    ///
+    /// wire 为构造期属性：工厂解析出最终 wire 后注入，流式收尾原样透传，
+    /// 不做响应期推断。
+    wire: String,
 }
 
 impl OpenAiProvider {
@@ -1301,6 +1311,7 @@ impl OpenAiProvider {
             profile: Arc::from(profile),
             protocol: "openai".to_string(),
             provider: "openai".to_string(),
+            wire: "openai".to_string(),
         }
     }
 
@@ -1316,27 +1327,36 @@ impl OpenAiProvider {
             profile: Arc::from(profile),
             protocol: "openai".to_string(),
             provider: "openai".to_string(),
+            wire: "openai".to_string(),
         }
     }
 
-    /// 指定写入 [`visp_core::ProviderMetadata`] 的 protocol/provider 标签。
+    /// 指定写入 [`visp_core::ProviderMetadata`] 的 protocol/provider/wire 标签。
     ///
     /// `protocol` 来自 `LlmModelConfig.protocol`；`provider` 来自
-    /// `LlmModelConfig.provider`，缺省时回落为 protocol（与配置层一致）。
+    /// `LlmModelConfig.provider`，缺省时回落为 protocol（与配置层一致）；
+    /// `wire` 为工厂解析出的最终报文协议。
     pub fn with_provider_metadata(
         mut self,
         protocol: impl Into<String>,
         provider: Option<String>,
+        wire: impl Into<String>,
     ) -> Self {
         let protocol = protocol.into();
         self.provider = provider.unwrap_or_else(|| protocol.clone());
         self.protocol = protocol;
+        self.wire = wire.into();
         self
     }
 
     /// 本 provider 将写入 ProviderMetadata 的 `(protocol, provider)`（诊断/测试用）。
     pub fn metadata_labels(&self) -> (&str, &str) {
         (&self.protocol, &self.provider)
+    }
+
+    /// 本 provider 将写入 ProviderMetadata 的 `wire`（诊断/测试用）。
+    pub fn metadata_wire(&self) -> &str {
+        &self.wire
     }
 
     /// 当前 reasoning 回传策略（只读访问器）。
@@ -1610,6 +1630,7 @@ impl LlmProvider for OpenAiProvider {
                 response_headers,
                 self.protocol.clone(),
                 self.provider.clone(),
+                self.wire.clone(),
             ))
         } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             span.in_scope(|| {

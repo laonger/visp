@@ -74,13 +74,18 @@ impl BigModelProvider {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
             openai: OpenAiProvider::with_base_url(api_key, base, Box::new(BigModelProfile::new()))
-                .with_provider_metadata("bigmodel", None),
+                .with_provider_metadata("bigmodel", None, "openai"),
         }
     }
 
-    /// 指定写入 `ProviderMetadata` 的 protocol/provider（工厂按配置注入）。
-    pub fn with_provider_metadata(mut self, protocol: &str, provider: Option<String>) -> Self {
-        self.openai = self.openai.with_provider_metadata(protocol, provider);
+    /// 指定写入 `ProviderMetadata` 的 protocol/provider/wire（工厂按配置注入）。
+    pub fn with_provider_metadata(
+        mut self,
+        protocol: &str,
+        provider: Option<String>,
+        wire: &str,
+    ) -> Self {
+        self.openai = self.openai.with_provider_metadata(protocol, provider, wire);
         self
     }
 }
@@ -95,7 +100,9 @@ impl LlmProvider for BigModelProvider {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
         // temperature clamp 已在基类请求构建的 Profile 钩子中完成。
-        self.openai.chat_stream(messages, tools, config, cancel).await
+        self.openai
+            .chat_stream(messages, tools, config, cancel)
+            .await
     }
 }
 

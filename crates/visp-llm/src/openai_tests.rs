@@ -1092,11 +1092,12 @@ async fn collect_events_with_project_path(
         .await
 }
 
-/// 收集 ChatEvent 流到 Vec，并指定写入 OutputMetadata 的 protocol/provider。
+/// 收集 ChatEvent 流到 Vec，并指定写入 OutputMetadata 的 protocol/provider/wire。
 async fn collect_events_with_labels(
     chunks: Vec<String>,
     protocol: &str,
     provider: &str,
+    wire: &str,
 ) -> Vec<ChatEvent> {
     let byte_stream = futures::stream::iter(chunks.into_iter().map(|s| Ok(bytes::Bytes::from(s))));
     let span = tracing::Span::current();
@@ -1113,6 +1114,7 @@ async fn collect_events_with_labels(
         reqwest::header::HeaderMap::new(),
         protocol.to_string(),
         provider.to_string(),
+        wire.to_string(),
     );
     event_stream
         .filter_map(|e| futures::future::ready(e.ok()))
@@ -1123,12 +1125,8 @@ async fn collect_events_with_labels(
 /// D14：流式完成后 OutputMetadata 携带 protocol/provider 两个字段。
 #[tokio::test]
 async fn test_output_metadata_records_protocol_and_provider() {
-    let sse = format!(
-        "{}{}",
-        make_sse(&make_text_chunk("hi")),
-        sse_line("[DONE]"),
-    );
-    let events = collect_events_with_labels(vec![sse], "bigmodel", "Zhipu").await;
+    let sse = format!("{}{}", make_sse(&make_text_chunk("hi")), sse_line("[DONE]"),);
+    let events = collect_events_with_labels(vec![sse], "bigmodel", "Zhipu", "openai").await;
     let meta = events
         .iter()
         .find_map(|e| match e {
@@ -1138,26 +1136,54 @@ async fn test_output_metadata_records_protocol_and_provider() {
         .expect("should have OutputMetadata event");
     assert_eq!(meta.protocol, "bigmodel");
     assert_eq!(meta.provider, "Zhipu");
+    assert_eq!(meta.wire, "openai");
+}
+
+/// wire 是构造期属性：流式收尾写入的 wire 等于构造期传入值。
+#[tokio::test]
+async fn test_stream_metadata_carries_wire() {
+    let sse = format!("{}{}", make_sse(&make_text_chunk("hi")), sse_line("[DONE]"),);
+    let events = collect_events_with_labels(vec![sse], "kimi", "Moonshot", "anthropic").await;
+    let meta = events
+        .iter()
+        .find_map(|e| match e {
+            ChatEvent::OutputMetadata(m) => Some(m),
+            _ => None,
+        })
+        .expect("should have OutputMetadata event");
+    assert_eq!(meta.wire, "anthropic");
 }
 
 /// D14：provider 配置缺失时回落为 protocol。
 #[test]
 fn test_provider_metadata_falls_back_to_protocol() {
-    let provider = OpenAiProvider::with_base_url(
-        "k".into(),
-        "https://example.com".into(),
-        default_profile(),
-    )
-    .with_provider_metadata("deepseek", None);
+    let provider =
+        OpenAiProvider::with_base_url("k".into(), "https://example.com".into(), default_profile())
+            .with_provider_metadata("deepseek", None, "openai");
     assert_eq!(provider.metadata_labels(), ("deepseek", "deepseek"));
 }
 
 /// D14：provider 配置存在时原样记录。
 #[test]
 fn test_provider_metadata_records_configured_provider() {
-    let provider = OpenAiProvider::new("k".into(), default_profile())
-        .with_provider_metadata("openai", Some("Azure OpenAI".to_string()));
+    let provider = OpenAiProvider::new("k".into(), default_profile()).with_provider_metadata(
+        "openai",
+        Some("Azure OpenAI".to_string()),
+        "openai",
+    );
     assert_eq!(provider.metadata_labels(), ("openai", "Azure OpenAI"));
+}
+
+/// wire 透传：metadata 诊断访问器暴露构造期 wire。
+#[test]
+fn test_metadata_labels_contain_wire() {
+    let provider = OpenAiProvider::new("k".into(), default_profile()).with_provider_metadata(
+        "kimi",
+        Some("Moonshot".to_string()),
+        "anthropic",
+    );
+    assert_eq!(provider.metadata_labels(), ("kimi", "Moonshot"));
+    assert_eq!(provider.metadata_wire(), "anthropic");
 }
 
 /// OpenAI chunk 带图片 content 数组

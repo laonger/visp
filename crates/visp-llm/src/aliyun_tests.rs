@@ -45,7 +45,7 @@ fn test_chat_delegate_metadata_defaults_to_aliyun() {
 #[test]
 fn test_chat_delegate_metadata_is_injectable() {
     // 工厂按 LlmModelConfig 注入 protocol/provider
-    let p = test_provider().with_provider_metadata("aliyun", Some("bailian".to_string()));
+    let p = test_provider().with_provider_metadata("aliyun", Some("bailian".to_string()), "openai");
     assert_eq!(p.chat_metadata_labels(), ("aliyun", "bailian"));
 }
 

@@ -56,9 +56,26 @@ fn test_metadata_protocol_defaults_to_bigmodel() {
 #[test]
 fn test_metadata_provider_from_config() {
     // 工厂按 LlmModelConfig.provider 注入厂商名。
-    let p = BigModelProvider::new("sk-test".to_string(), None)
-        .with_provider_metadata("bigmodel", Some("Zhipu".to_string()));
+    let p = BigModelProvider::new("sk-test".to_string(), None).with_provider_metadata(
+        "bigmodel",
+        Some("Zhipu".to_string()),
+        "openai",
+    );
     assert_eq!(p.openai.metadata_labels(), ("bigmodel", "Zhipu"));
+}
+
+#[test]
+fn test_wrapper_metadata_wire() {
+    // 薄包装把构造期 wire 透传给基类（OpenAI 兼容 wrapper 恒为 openai，
+    // 仍按参数透传以保持签名一致）。
+    let p = BigModelProvider::new("sk-test".to_string(), None).with_provider_metadata(
+        "bigmodel",
+        None,
+        "anthropic",
+    );
+    assert_eq!(p.openai.metadata_wire(), "anthropic");
+    let default = BigModelProvider::new("sk-test".to_string(), None);
+    assert_eq!(default.openai.metadata_wire(), "openai");
 }
 
 // --- Profile 扩展点 ---

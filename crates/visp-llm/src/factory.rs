@@ -91,7 +91,7 @@ fn require_base_url(config: &LlmModelConfig) -> Result<String, String> {
     })
 }
 
-fn build_openai(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_openai(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "OPENAI_API_KEY")?;
     let provider = match &config.base_url {
         Some(base_url) => OpenAiProvider::with_base_url(
@@ -104,47 +104,63 @@ fn build_openai(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvi
     Ok(Arc::new(provider.with_provider_metadata(
         &config.protocol,
         config.provider.clone(),
+        wire.as_str(),
     )))
 }
 
-fn build_bigmodel(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_bigmodel(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "BIGMODEL_API_KEY")?;
     Ok(Arc::new(
-        BigModelProvider::new(api_key, config.base_url.clone())
-            .with_provider_metadata(&config.protocol, config.provider.clone()),
+        BigModelProvider::new(api_key, config.base_url.clone()).with_provider_metadata(
+            &config.protocol,
+            config.provider.clone(),
+            wire.as_str(),
+        ),
     ))
 }
 
-fn build_opencode(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_opencode(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "OPENCODE_API_KEY")?;
     if let Some(base_url) = &config.base_url {
         Ok(Arc::new(
-            OpencodeProvider::new(api_key, Some(base_url.clone()))
-                .with_provider_metadata(&config.protocol, config.provider.clone()),
+            OpencodeProvider::new(api_key, Some(base_url.clone())).with_provider_metadata(
+                &config.protocol,
+                config.provider.clone(),
+                wire.as_str(),
+            ),
         ))
     } else if config.protocol == "opencode-go" {
         // "opencode-go" 默认指向 Go 通道 v1 端点
         Ok(Arc::new(
-            OpencodeGoProvider::new(api_key, None)
-                .with_provider_metadata(&config.protocol, config.provider.clone()),
+            OpencodeGoProvider::new(api_key, None).with_provider_metadata(
+                &config.protocol,
+                config.provider.clone(),
+                wire.as_str(),
+            ),
         ))
     } else {
         Ok(Arc::new(
-            OpencodeProvider::new(api_key, None)
-                .with_provider_metadata(&config.protocol, config.provider.clone()),
+            OpencodeProvider::new(api_key, None).with_provider_metadata(
+                &config.protocol,
+                config.provider.clone(),
+                wire.as_str(),
+            ),
         ))
     }
 }
 
-fn build_aliyun(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_aliyun(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "ALIYUN_API_KEY")?;
     let base_url = config
         .base_url
         .clone()
         .ok_or_else(|| "ALIYUN base_url not set (configure base_url in daemon.toml)".to_string())?;
     Ok(Arc::new(
-        AliyunProvider::new(api_key, base_url)
-            .with_provider_metadata(&config.protocol, config.provider.clone()),
+        AliyunProvider::new(api_key, base_url).with_provider_metadata(
+            &config.protocol,
+            config.provider.clone(),
+            wire.as_str(),
+        ),
     ))
 }
 
@@ -176,15 +192,18 @@ fn build_anthropic_with_wire(
 /// `ark` / `deepseek` / `kimi` / `generic` 的构造：各自 Profile。
 fn build_vendor_with_profile(
     config: &LlmModelConfig,
-    _wire: Wire,
+    wire: Wire,
     profile: Box<dyn OpenAiCompatProfile>,
 ) -> Result<Arc<dyn LlmProvider>, String> {
     let env_var = format!("{}_API_KEY", config.protocol.to_uppercase());
     let api_key = require_api_key(config, &env_var)?;
     let base_url = require_base_url(config)?;
     Ok(Arc::new(
-        OpenAiProvider::with_base_url(api_key, base_url, profile)
-            .with_provider_metadata(&config.protocol, config.provider.clone()),
+        OpenAiProvider::with_base_url(api_key, base_url, profile).with_provider_metadata(
+            &config.protocol,
+            config.provider.clone(),
+            wire.as_str(),
+        ),
     ))
 }
 
