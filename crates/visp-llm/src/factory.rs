@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use visp_config::LlmModelConfig;
+use visp_config::{LlmModelConfig, Wire, default_wire};
 use visp_core::provider::LlmProvider;
 
 use crate::aliyun::AliyunProvider;
@@ -28,7 +28,7 @@ use crate::openai::profiles::{
 use crate::opencode::OpencodeProvider;
 use crate::opencode_go::OpencodeGoProvider;
 
-type ProviderBuilder = fn(&LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String>;
+type ProviderBuilder = fn(&LlmModelConfig, Wire) -> Result<Arc<dyn LlmProvider>, String>;
 
 /// protocol 字符串 → 构造器。顺序即错误信息中支持列表的顺序。
 const REGISTRY: &[(&str, ProviderBuilder)] = &[
@@ -63,7 +63,16 @@ pub fn create_llm_provider(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvide
                 config.protocol
             )
         })?;
-    builder(config)
+    // wire 为构造期属性：显式配置优先，否则取 protocol 的默认 wire。
+    let wire = config
+        .wire
+        .unwrap_or_else(|| default_wire(&config.protocol));
+    match wire {
+        // vendor + anthropic wire 必须显式 base_url；官方 anthropic 协议
+        // 允许使用默认端点（与 build_anthropic 现状一致）。
+        Wire::Anthropic => build_anthropic_with_wire(config, config.protocol != "anthropic"),
+        Wire::OpenAi => builder(config, wire),
+    }
 }
 
 fn require_api_key(config: &LlmModelConfig, env_var: &str) -> Result<String, String> {
@@ -82,7 +91,7 @@ fn require_base_url(config: &LlmModelConfig) -> Result<String, String> {
     })
 }
 
-fn build_openai(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_openai(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "OPENAI_API_KEY")?;
     let provider = match &config.base_url {
         Some(base_url) => OpenAiProvider::with_base_url(
@@ -92,12 +101,13 @@ fn build_openai(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String>
         ),
         None => OpenAiProvider::new(api_key, Box::new(OpenAiOfficialProfile)),
     };
-    Ok(Arc::new(
-        provider.with_provider_metadata(&config.protocol, config.provider.clone()),
-    ))
+    Ok(Arc::new(provider.with_provider_metadata(
+        &config.protocol,
+        config.provider.clone(),
+    )))
 }
 
-fn build_bigmodel(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_bigmodel(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "BIGMODEL_API_KEY")?;
     Ok(Arc::new(
         BigModelProvider::new(api_key, config.base_url.clone())
@@ -105,7 +115,7 @@ fn build_bigmodel(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, Strin
     ))
 }
 
-fn build_opencode(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_opencode(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "OPENCODE_API_KEY")?;
     if let Some(base_url) = &config.base_url {
         Ok(Arc::new(
@@ -126,7 +136,7 @@ fn build_opencode(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, Strin
     }
 }
 
-fn build_aliyun(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_aliyun(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "ALIYUN_API_KEY")?;
     let base_url = config
         .base_url
@@ -138,10 +148,26 @@ fn build_aliyun(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String>
     ))
 }
 
-fn build_anthropic(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
+fn build_anthropic(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+    build_anthropic_with_wire(config, false)
+}
+
+/// Anthropic Messages 报文构造路径。
+///
+/// `must_have_base_url` 为真时强制显式 base_url（vendor + anthropic wire
+/// 场景：厂商提供的是 Messages 兼容端点，无官方默认端点可回落）。
+fn build_anthropic_with_wire(
+    config: &LlmModelConfig,
+    must_have_base_url: bool,
+) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "ANTHROPIC_API_KEY")?;
-    let provider = match &config.base_url {
-        Some(base_url) => AnthropicProvider::with_base_url(api_key, base_url.clone()),
+    let base_url = if must_have_base_url {
+        Some(require_base_url(config)?)
+    } else {
+        config.base_url.clone()
+    };
+    let provider = match base_url {
+        Some(base_url) => AnthropicProvider::with_base_url(api_key, base_url),
         None => AnthropicProvider::new(api_key),
     };
     Ok(Arc::new(provider))
@@ -150,6 +176,7 @@ fn build_anthropic(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, Stri
 /// `ark` / `deepseek` / `kimi` / `generic` 的构造：各自 Profile。
 fn build_vendor_with_profile(
     config: &LlmModelConfig,
+    _wire: Wire,
     profile: Box<dyn OpenAiCompatProfile>,
 ) -> Result<Arc<dyn LlmProvider>, String> {
     let env_var = format!("{}_API_KEY", config.protocol.to_uppercase());
@@ -161,20 +188,23 @@ fn build_vendor_with_profile(
     ))
 }
 
-fn build_ark(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
-    build_vendor_with_profile(config, Box::new(ArkProfile))
+fn build_ark(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, wire, Box::new(ArkProfile))
 }
 
-fn build_deepseek(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
-    build_vendor_with_profile(config, Box::new(DeepSeekProfile))
+fn build_deepseek(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, wire, Box::new(DeepSeekProfile))
 }
 
-fn build_kimi(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
-    build_vendor_with_profile(config, Box::new(KimiProfile))
+fn build_kimi(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, wire, Box::new(KimiProfile))
 }
 
-fn build_generic_vendor(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
-    build_vendor_with_profile(config, Box::new(GenericProfile))
+fn build_generic_vendor(
+    config: &LlmModelConfig,
+    wire: Wire,
+) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, wire, Box::new(GenericProfile))
 }
 
 #[cfg(test)]

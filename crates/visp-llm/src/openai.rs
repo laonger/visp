@@ -1188,6 +1188,8 @@ fn byte_stream_to_chat_events_with_profile(
                             Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
                                 protocol: state.protocol.clone(),
                                 provider: state.provider.clone(),
+                                // wire 是构造期属性：OpenAI 兼容侧固定 openai 报文。
+                                wire: "openai".to_string(),
                                 model: effective_model.clone(),
                                 finish_reasons,
                                 input_tokens: totals.input_tokens as u32,

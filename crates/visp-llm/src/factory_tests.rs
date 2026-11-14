@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use visp_config::LlmModelConfig;
+use visp_config::{LlmModelConfig, Wire};
 use visp_core::provider::LlmProvider;
 
 use crate::aliyun::AliyunProvider;
@@ -23,6 +23,7 @@ fn config(protocol: &str) -> LlmModelConfig {
     LlmModelConfig {
         name: "test".to_string(),
         protocol: protocol.to_string(),
+        wire: None,
         provider: None,
         model: "test-model".to_string(),
         api_key: Some("test-key".to_string()),
@@ -35,6 +36,11 @@ fn config(protocol: &str) -> LlmModelConfig {
         image_generation: None,
         extra: Default::default(),
     }
+}
+
+fn with_wire(mut config: LlmModelConfig, wire: Wire) -> LlmModelConfig {
+    config.wire = Some(wire);
+    config
 }
 
 fn is_type<T: 'static>(provider: &Arc<dyn LlmProvider>) -> bool {
@@ -113,4 +119,75 @@ fn unknown_protocol_returns_error() {
         err.contains("unsupported protocol 'bogus'"),
         "unexpected error: {err}"
     );
+}
+
+// --- wire 解析与基类路由 ---
+
+#[test]
+fn test_wire_resolution_default() {
+    // 未写 wire：anthropic 按默认 wire 走 Anthropic 报文，其余走 OpenAI 报文。
+    let anthropic = create_llm_provider(&config("anthropic")).expect("anthropic provider");
+    assert!(is_type::<AnthropicProvider>(&anthropic));
+    let kimi = create_llm_provider(&config("kimi")).expect("kimi provider");
+    assert!(is_type::<OpenAiProvider>(&kimi));
+}
+
+#[test]
+fn test_wire_resolution_explicit() {
+    // kimi + anthropic wire → Anthropic Messages 报文基类。
+    let anthropic_wire = create_llm_provider(&with_wire(config("kimi"), Wire::Anthropic))
+        .expect("kimi with anthropic wire");
+    assert!(is_type::<AnthropicProvider>(&anthropic_wire));
+
+    // kimi + openai wire → OpenAI 兼容基类（原 protocol builder）。
+    let openai_wire = create_llm_provider(&with_wire(config("kimi"), Wire::OpenAi))
+        .expect("kimi with openai wire");
+    assert!(is_type::<OpenAiProvider>(&openai_wire));
+}
+
+#[test]
+fn test_anthropic_wire_requires_base_url() {
+    // vendor + anthropic wire 必须显式配置 base_url（官方端点仅适用于
+    // anthropic protocol 自身）。
+    let mut cfg = with_wire(config("kimi"), Wire::Anthropic);
+    cfg.base_url = None;
+    let err = match create_llm_provider(&cfg) {
+        Ok(_) => panic!("expected missing base_url to fail"),
+        Err(err) => err,
+    };
+    assert!(err.contains("base_url"), "unexpected error: {err}");
+}
+
+#[test]
+fn test_anthropic_wire_constructs() {
+    // kimi + anthropic wire + base_url + api_key → 构造成功。
+    let cfg = with_wire(config("kimi"), Wire::Anthropic);
+    let provider = create_llm_provider(&cfg).expect("kimi anthropic wire provider");
+    assert!(is_type::<AnthropicProvider>(&provider));
+}
+
+#[test]
+fn test_existing_protocols_regression() {
+    // 全部 10 个 protocol 在默认 wire 下构造行为不变：仅 anthropic 走
+    // Anthropic 报文，其余走各自 OpenAI 兼容路由。
+    for protocol in [
+        "openai",
+        "bigmodel",
+        "opencode",
+        "opencode-go",
+        "aliyun",
+        "anthropic",
+        "ark",
+        "deepseek",
+        "kimi",
+        "generic",
+    ] {
+        let provider =
+            create_llm_provider(&config(protocol)).unwrap_or_else(|e| panic!("{protocol}: {e}"));
+        assert_eq!(
+            is_type::<AnthropicProvider>(&provider),
+            protocol == "anthropic",
+            "unexpected provider type for {protocol}"
+        );
+    }
 }

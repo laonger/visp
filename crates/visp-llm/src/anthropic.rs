@@ -931,6 +931,8 @@ fn byte_stream_to_chat_events_with_provider(
                     Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
                         protocol: "anthropic".to_string(),
                         provider: state.provider_name.clone(),
+                        // wire 是构造期属性：Anthropic Messages 报文。
+                        wire: "anthropic".to_string(),
                         model: effective_model.clone(),
                         finish_reasons,
                         input_tokens: state.input_tokens,
