@@ -258,6 +258,9 @@ pub struct LlmModelConfig {
     pub name: String,
     /// 驱动协议（openai / anthropic）
     pub protocol: String,
+    /// 显式指定报文协议；缺省时使用 protocol 的默认 wire
+    #[serde(default)]
+    pub wire: Option<Wire>,
     /// 服务商名字，如 "Anthropic" / "OpenAI"；缺省时使用 protocol
     #[serde(default)]
     pub provider: Option<String>,
@@ -321,6 +324,9 @@ impl LlmModelConfig {
         // Optional 字段：仅当 override 中为 Some 时覆盖
         if override_cfg.provider.is_some() {
             self.provider = override_cfg.provider.clone();
+        }
+        if override_cfg.wire.is_some() {
+            self.wire = override_cfg.wire;
         }
         if override_cfg.api_key.is_some() {
             self.api_key = override_cfg.api_key.clone();
@@ -3248,6 +3254,7 @@ soft_limit = 50
             LlmModelConfig {
                 name: "ModelA".into(),
                 protocol: "anthropic".into(),
+                wire: None,
                 provider: Some("ProviderA".into()),
                 model: "model-a-api".into(),
                 api_key: None,
@@ -3263,6 +3270,7 @@ soft_limit = 50
             LlmModelConfig {
                 name: "ModelB".into(),
                 protocol: "openai".into(),
+                wire: None,
                 provider: Some("ProviderB".into()),
                 model: "model-b-api".into(),
                 api_key: None,
@@ -3336,6 +3344,7 @@ soft_limit = 50
         let mc = LlmModelConfig {
             name: "Display Name".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: Some("ProviderX".into()),
             model: "api-model-v1".into(),
             ..make_model_configs()[0].clone()
@@ -3348,6 +3357,7 @@ soft_limit = 50
         let mc = LlmModelConfig {
             name: "Display Name".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: None,
             model: "api-model-v1".into(),
             ..make_model_configs()[0].clone()
@@ -3565,6 +3575,30 @@ mod tests_llmconfig {
     }
 
     #[test]
+    fn test_wire_field_parses() {
+        let with_wire: LlmModelConfig = toml::from_str(
+            r#"
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+wire = "anthropic"
+"#,
+        )
+        .unwrap();
+        assert_eq!(with_wire.wire, Some(Wire::Anthropic));
+
+        let without_wire: LlmModelConfig = toml::from_str(
+            r#"
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+"#,
+        )
+        .unwrap();
+        assert_eq!(without_wire.wire, None);
+    }
+
+    #[test]
     fn test_llmconfig_default_max_context_tokens() {
         let config = LlmConfig::default();
         assert_eq!(config.max_context_tokens, 128_000);
@@ -3671,6 +3705,7 @@ mod tests_runtime_config {
         LlmModelConfig {
             name: name.into(),
             protocol: "openai".into(),
+            wire: None,
             provider: Some(provider.into()),
             model: model.into(),
             api_key: None,
@@ -3775,6 +3810,7 @@ mod tests_runtime_config {
         let mc = LlmModelConfig {
             name: "ModelA".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: Some("ProviderA".into()),
             model: "model-a-api".into(),
             api_key: Some("sk-xxx".into()),
@@ -3802,6 +3838,7 @@ mod tests_runtime_config {
         let mc = LlmModelConfig {
             name: "ModelA".into(),
             protocol: "openai".into(),
+            wire: None,
             provider: None,
             model: "model-a-api".into(),
             api_key: None,
@@ -3923,6 +3960,7 @@ mod tests_runtime_config {
         let mc = LlmModelConfig {
             name: "ModelA".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: Some("ProviderA".into()),
             model: "model-a-api".into(),
             api_key: None,
@@ -3951,6 +3989,7 @@ mod tests_runtime_config {
         let mc = LlmModelConfig {
             name: "ModelA".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: None,
             model: "model-a-api".into(),
             api_key: None,
@@ -4002,6 +4041,7 @@ mod tests_merge_build {
         LlmModelConfig {
             name: name.into(),
             protocol: "openai".into(),
+            wire: None,
             provider: Some(provider.into()),
             model: model.into(),
             api_key: None,
@@ -4238,6 +4278,7 @@ mod tests_merge_build {
         let model_cfg = LlmModelConfig {
             name: "Full".into(),
             protocol: "anthropic".into(),
+            wire: None,
             provider: Some("Anthropic".into()),
             model: "claude-full-api".into(),
             api_key: None,
@@ -4316,6 +4357,7 @@ mod tests_merge_build {
         let model_cfg = LlmModelConfig {
             name: "NoLangfuse".into(),
             protocol: "openai".into(),
+            wire: None,
             provider: None,
             model: "plain-model".into(),
             api_key: None,
@@ -4349,6 +4391,82 @@ mod tests_merge_build {
         assert_eq!(config.langfuse_capture_max_chars, 20_000);
         assert!(config.langfuse_redact_secrets);
     }
+
+    // ── wire merge 测试 ──────────────────────────────────────────────
+
+    #[test]
+    fn test_wire_merge_override_some() {
+        let global_toml = r#"
+[llm]
+[[llm.models]]
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+wire = "openai"
+"#;
+        let project_toml = r#"
+[llm]
+[[llm.models]]
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+wire = "anthropic"
+"#;
+        let mut global: DaemonConfig = toml::from_str(global_toml).unwrap();
+        let project: DaemonConfig = toml::from_str(project_toml).unwrap();
+        merge_llm_sections(&mut global.llm, &project.llm);
+        assert_eq!(global.llm.models[0].wire, Some(Wire::Anthropic));
+    }
+
+    #[test]
+    fn test_wire_merge_override_none() {
+        let global_toml = r#"
+[llm]
+[[llm.models]]
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+wire = "anthropic"
+"#;
+        let project_toml = r#"
+[llm]
+[[llm.models]]
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+api_key = "project-key"
+"#;
+        let mut global: DaemonConfig = toml::from_str(global_toml).unwrap();
+        let project: DaemonConfig = toml::from_str(project_toml).unwrap();
+        merge_llm_sections(&mut global.llm, &project.llm);
+        assert_eq!(global.llm.models[0].api_key.as_deref(), Some("project-key"));
+        assert_eq!(global.llm.models[0].wire, Some(Wire::Anthropic));
+    }
+
+    #[test]
+    fn test_wire_merge_override_global_only() {
+        let global_toml = r#"
+[llm]
+[[llm.models]]
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+wire = "openai"
+"#;
+        let project_toml = r#"
+[llm]
+[[llm.models]]
+name = "Kimi"
+protocol = "kimi"
+model = "kimi-k2"
+temperature = 0.3
+"#;
+        let mut global: DaemonConfig = toml::from_str(global_toml).unwrap();
+        let project: DaemonConfig = toml::from_str(project_toml).unwrap();
+        merge_llm_sections(&mut global.llm, &project.llm);
+        assert_eq!(global.llm.models[0].temperature, Some(0.3));
+        assert_eq!(global.llm.models[0].wire, Some(Wire::OpenAi));
+    }
 }
 
 #[cfg(test)]
@@ -4367,6 +4485,7 @@ mod tests_apply_config_update {
         LlmModelConfig {
             name: name.into(),
             protocol: "openai".into(),
+            wire: None,
             provider: Some(provider.into()),
             model: model.into(),
             api_key: None,
