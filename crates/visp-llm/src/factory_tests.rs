@@ -3,13 +3,13 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use visp_config::{LlmModelConfig, Wire};
+use visp_config::{LlmModelConfig, Wire, supported_wires};
 use visp_core::provider::LlmProvider;
 
 use crate::aliyun::AliyunProvider;
 use crate::anthropic::AnthropicProvider;
 use crate::bigmodel::BigModelProvider;
-use crate::factory::create_llm_provider;
+use crate::factory::{REGISTRY, create_llm_provider};
 use crate::openai::OpenAiProvider;
 use crate::opencode::OpencodeProvider;
 use crate::opencode_go::OpencodeGoProvider;
@@ -188,6 +188,26 @@ fn test_existing_protocols_regression() {
             is_type::<AnthropicProvider>(&provider),
             protocol == "anthropic",
             "unexpected provider type for {protocol}"
+        );
+    }
+}
+
+#[test]
+fn test_registry_protocols_in_matrix() {
+    // 防止 visp-llm 注册表与 visp-config wire 能力矩阵数据漂移：注册表中的
+    // 每个 protocol 都必须在矩阵中可查（新增 protocol 时同步补矩阵）。
+    //
+    // `aliyun` 是唯一例外：它不走 chat wire（原生文生图端点 + DashScope
+    // 专属 chat 端点），因此不收录于 WIRE_MATRIX（见 visp-config
+    // `config.rs` 的矩阵注释）。这里显式豁免并保留断言，确保其余 protocol
+    // 与矩阵保持一致；不得为通过测试而往矩阵里加 aliyun。
+    for (protocol, _) in REGISTRY {
+        if *protocol == "aliyun" {
+            continue;
+        }
+        assert!(
+            supported_wires(protocol).is_some(),
+            "protocol '{protocol}' missing from visp-config wire matrix"
         );
     }
 }
