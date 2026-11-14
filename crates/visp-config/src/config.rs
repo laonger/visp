@@ -190,6 +190,67 @@ pub struct LlmSection {
     pub vision_model: Option<String>,
 }
 
+/// 报文协议（wire）。
+///
+/// 与厂商语义的 `protocol` 正交：`protocol` 决定厂商行为，`wire` 决定实际
+/// 使用的报文规范。预留 `openai-responses` / `gemini` 变体，本期不实现
+/// （新增时需同步扩展能力矩阵与工厂路由）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wire {
+    /// OpenAI Chat Completions（`/chat/completions`）
+    OpenAi,
+    /// Anthropic Messages（`/v1/messages`）
+    Anthropic,
+}
+
+impl Wire {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Wire::OpenAi => "openai",
+            Wire::Anthropic => "anthropic",
+        }
+    }
+}
+
+/// 厂商 wire 能力矩阵（protocol → 支持的 wire 列表）。
+///
+/// 依据：`docs/design/2026-11-14-visp-design-wire-vendor-split.md` §3.1。
+/// `aliyun` 不收录（不走 chat wire，wire 语义另行处理）。
+const WIRE_MATRIX: &[(&str, &[Wire])] = &[
+    ("openai", &[Wire::OpenAi]),
+    ("bigmodel", &[Wire::OpenAi]),
+    // anthropic 支持依据调研文档、未经实测
+    ("opencode", &[Wire::OpenAi, Wire::Anthropic]),
+    // Go 通道未实测，仅收录 openai
+    ("opencode-go", &[Wire::OpenAi]),
+    ("anthropic", &[Wire::Anthropic]),
+    ("ark", &[Wire::OpenAi]),
+    // anthropic 支持依据调研文档、未经实测
+    ("deepseek", &[Wire::OpenAi, Wire::Anthropic]),
+    // anthropic 支持依据调研文档、未经实测
+    ("kimi", &[Wire::OpenAi, Wire::Anthropic]),
+    // anthropic 支持依据调研文档、未经实测
+    ("generic", &[Wire::OpenAi, Wire::Anthropic]),
+];
+
+/// 返回 `protocol` 的默认 wire：`anthropic` → Anthropic，其余（含未知
+/// protocol）→ OpenAi 兜底。
+pub fn default_wire(protocol: &str) -> Wire {
+    match protocol {
+        "anthropic" => Wire::Anthropic,
+        _ => Wire::OpenAi,
+    }
+}
+
+/// 返回 `protocol` 支持的 wire 列表；未知 protocol 返回 `None`。
+pub fn supported_wires(protocol: &str) -> Option<&'static [Wire]> {
+    WIRE_MATRIX
+        .iter()
+        .find(|(p, _)| *p == protocol)
+        .map(|(_, wires)| *wires)
+}
+
 /// 单个 LLM 模型配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmModelConfig {
@@ -4611,5 +4672,104 @@ mod tests_daemon_filewatcher {
         assert!(!config.daemon.filewatcher);
         assert_eq!(config.daemon.listen_addr, default_listen_addr());
         assert_eq!(config.daemon.log_level, default_log_level());
+    }
+}
+
+#[cfg(test)]
+mod tests_wire {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    /// 工厂注册的 protocol（aliyun 不收录于 wire 矩阵，见设计 §3.1）。
+    const REGISTRY_PROTOCOLS: &[&str] = &[
+        "openai",
+        "bigmodel",
+        "opencode",
+        "opencode-go",
+        "anthropic",
+        "ark",
+        "deepseek",
+        "kimi",
+        "generic",
+    ];
+
+    fn parse_wire(value: &str) -> Result<Wire, String> {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            wire: Wire,
+        }
+        toml::from_str::<Wrapper>(&format!("wire = \"{value}\""))
+            .map(|w| w.wire)
+            .map_err(|e| e.to_string())
+    }
+
+    fn serialize_wire(wire: Wire) -> String {
+        #[derive(Serialize)]
+        struct Wrapper {
+            wire: Wire,
+        }
+        toml::to_string(&Wrapper { wire }).unwrap()
+    }
+
+    #[test]
+    fn test_wire_serde_accepts_known() {
+        assert_eq!(parse_wire("openai").unwrap(), Wire::OpenAi);
+        assert_eq!(parse_wire("anthropic").unwrap(), Wire::Anthropic);
+        assert!(serialize_wire(Wire::OpenAi).contains("wire = \"openai\""));
+        assert!(serialize_wire(Wire::Anthropic).contains("wire = \"anthropic\""));
+    }
+
+    #[test]
+    fn test_wire_serde_rejects_unknown() {
+        assert!(parse_wire("gemini").is_err());
+        assert!(parse_wire("openai-responses").is_err());
+        assert!(parse_wire("").is_err());
+    }
+
+    #[test]
+    fn test_default_wire() {
+        assert_eq!(default_wire("anthropic"), Wire::Anthropic);
+        for protocol in REGISTRY_PROTOCOLS {
+            if *protocol != "anthropic" {
+                assert_eq!(
+                    default_wire(protocol),
+                    Wire::OpenAi,
+                    "protocol {protocol} should default to OpenAi wire"
+                );
+            }
+        }
+        // 未知 protocol 兜底 OpenAi
+        assert_eq!(default_wire("foo"), Wire::OpenAi);
+    }
+
+    #[test]
+    fn test_supported_wires() {
+        for protocol in ["kimi", "deepseek", "opencode", "generic"] {
+            let wires = supported_wires(protocol).expect("known protocol");
+            assert!(
+                wires.contains(&Wire::Anthropic),
+                "protocol {protocol} should support anthropic wire"
+            );
+            assert!(wires.contains(&Wire::OpenAi));
+        }
+        for protocol in ["bigmodel", "ark", "opencode-go", "openai"] {
+            assert_eq!(
+                supported_wires(protocol),
+                Some(&[Wire::OpenAi][..]),
+                "protocol {protocol} should only support openai wire"
+            );
+        }
+        assert_eq!(supported_wires("anthropic"), Some(&[Wire::Anthropic][..]));
+        assert_eq!(supported_wires("foo"), None);
+    }
+
+    #[test]
+    fn test_matrix_covers_registry_protocols() {
+        for protocol in REGISTRY_PROTOCOLS {
+            assert!(
+                supported_wires(protocol).is_some(),
+                "registry protocol {protocol} missing from wire matrix"
+            );
+        }
     }
 }
