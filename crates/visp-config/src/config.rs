@@ -251,6 +251,34 @@ pub fn supported_wires(protocol: &str) -> Option<&'static [Wire]> {
         .map(|(_, wires)| *wires)
 }
 
+/// 校验 `models` 中显式配置的 (protocol, wire) 组合是否在能力矩阵内。
+///
+/// - 仅当模型显式设置了 `wire` 且 protocol 已收录于矩阵时校验；
+/// - 未知 protocol 不在此层报错（保持现状 fail-late，由工厂层处理）；
+/// - 未写 `wire` 的模型永不拒绝（存量配置回归）。
+fn validate_wire_matrix(models: &[LlmModelConfig]) -> Result<(), String> {
+    for model in models {
+        let Some(wire) = model.wire else {
+            continue;
+        };
+        let Some(supported) = supported_wires(&model.protocol) else {
+            continue;
+        };
+        if supported.contains(&wire) {
+            continue;
+        }
+        let supported: Vec<&str> = supported.iter().map(|w| w.as_str()).collect();
+        return Err(format!(
+            "model '{}': protocol '{}' does not support wire '{}' (supported: {})",
+            model.name,
+            model.protocol,
+            wire.as_str(),
+            supported.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// 单个 LLM 模型配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmModelConfig {
@@ -925,6 +953,7 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
     if let Some(path) = config_path {
         let mut config = load_from_file(path)?;
         degrade_invalid_hooks(&mut config.hooks, &path.display().to_string());
+        validate_wire_matrix(&config.llm.models)?;
         return Ok(config);
     }
 
@@ -994,6 +1023,9 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
             }
         }
     }
+
+    // 5. 校验显式配置的 (protocol, wire) 组合（merge 后、env 覆盖后的最终状态）
+    validate_wire_matrix(&config.llm.models)?;
 
     Ok(config)
 }
@@ -4890,5 +4922,73 @@ mod tests_wire {
                 "registry protocol {protocol} missing from wire matrix"
             );
         }
+    }
+
+    fn model(name: &str, protocol: &str, wire: Option<Wire>) -> LlmModelConfig {
+        LlmModelConfig {
+            name: name.into(),
+            protocol: protocol.into(),
+            wire,
+            provider: None,
+            model: "test-model".into(),
+            api_key: None,
+            base_url: None,
+            temperature: None,
+            max_tokens: None,
+            max_context_tokens: None,
+            thinking_budget_tokens: None,
+            use_tool: None,
+            image_generation: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn test_matrix_pass_known_combos() {
+        let models = vec![
+            model("kimi", "kimi", Some(Wire::Anthropic)),
+            model("deepseek", "deepseek", Some(Wire::Anthropic)),
+            model("generic-openai", "generic", Some(Wire::OpenAi)),
+            model("kimi-openai", "kimi", Some(Wire::OpenAi)),
+            model("anthropic", "anthropic", Some(Wire::Anthropic)),
+        ];
+        assert!(validate_wire_matrix(&models).is_ok());
+    }
+
+    #[test]
+    fn test_matrix_rejects_anthropic_openai() {
+        let err = validate_wire_matrix(&[model("x", "anthropic", Some(Wire::OpenAi))])
+            .expect_err("anthropic protocol must reject openai wire");
+        assert_eq!(
+            err,
+            "model 'x': protocol 'anthropic' does not support wire 'openai' (supported: anthropic)"
+        );
+    }
+
+    #[test]
+    fn test_matrix_rejects_opencode_go_anthropic() {
+        let err = validate_wire_matrix(&[model("go", "opencode-go", Some(Wire::Anthropic))])
+            .expect_err("opencode-go must reject anthropic wire");
+        assert_eq!(
+            err,
+            "model 'go': protocol 'opencode-go' does not support wire 'anthropic' (supported: openai)"
+        );
+    }
+
+    #[test]
+    fn test_matrix_skips_unknown_protocol() {
+        assert!(
+            validate_wire_matrix(&[model("x", "foo", Some(Wire::Anthropic))]).is_ok(),
+            "unknown protocol must stay fail-late at factory layer"
+        );
+    }
+
+    #[test]
+    fn test_matrix_default_wire_never_rejected() {
+        let models: Vec<_> = REGISTRY_PROTOCOLS
+            .iter()
+            .map(|protocol| model(protocol, protocol, None))
+            .collect();
+        assert!(validate_wire_matrix(&models).is_ok());
     }
 }
