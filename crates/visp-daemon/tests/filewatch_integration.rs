@@ -1,8 +1,9 @@
 //! 文件监听运行时集成测试（步骤 6b / 验收 22）。
 //!
 //! 断言一律以「最终收敛」为准（有限时间轮询等待），不对事件序列或精确次数
-//! 做脆弱断言——本机 macOS 固定走 kqueue 后端，事件时序与 inotify 不同
-//! （计划备注 3）。debounce 时长注入为 50ms，不睡真实 200ms 的整数倍。
+//! 做脆弱断言——本机 macOS 走 fsevent 后端（工作区决策见根 Cargo.toml 注释，
+//! 未启用 macos_kqueue），事件时序与 kqueue/inotify 不同（计划备注 3）。
+//! debounce 时长注入为 50ms，不睡真实 200ms 的整数倍。
 
 use std::fs;
 use std::path::Path;

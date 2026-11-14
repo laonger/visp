@@ -104,6 +104,17 @@ pub(crate) trait MountBackend {
     fn watch(&mut self, path: &Path, kind: MountKind) -> Result<(), notify::Error>;
     /// 卸载；`watch_not_found` 由调用方按细则 1 忽略。
     fn unwatch(&mut self, path: &Path, kind: MountKind) -> Result<(), notify::Error>;
+    /// 是否需要 per-file 重挂恢复（细则 1/2a/3 的「先卸后挂」）。
+    ///
+    /// - kqueue：inode 制监听，inode 替换后旧 vnode 失效、目录 diff 不补发 Create，
+    ///   必须重挂 ⇒ `true`（默认，维持既有行为）。
+    /// - macOS fsevent：路径制监听，目录挂载天然覆盖新文件与 inode 替换；且 notify
+    ///   的 fsevent 实现对每次 watch/unwatch 都「停整个流再重启」，重挂窗口内
+    ///   **所有其他路径的在途事件会永久丢失**（并发负载下事件分批投递时必现）。
+    ///   故 fsevent 下应返回 `false`，跳过运行期 per-file 重挂。
+    fn needs_per_file_remount(&self) -> bool {
+        true
+    }
 }
 
 /// 事件路径别名：将后端报告的 canonical 路径还原为调用方使用的原始拼写。
@@ -231,6 +242,12 @@ struct NotifyBackend {
 }
 
 impl MountBackend for NotifyBackend {
+    /// 与工作区后端决策联动（根 Cargo.toml 注释）：未启用 `kqueue-backend`
+    /// feature ⇒ 运行 fsevent ⇒ 跳过运行期 per-file 重挂（见 trait 文档）。
+    fn needs_per_file_remount(&self) -> bool {
+        !(cfg!(target_os = "macos") && !cfg!(feature = "kqueue-backend"))
+    }
+
     fn watch(&mut self, path: &Path, kind: MountKind) -> Result<(), notify::Error> {
         let result = self
             .watcher
@@ -354,7 +371,11 @@ impl<B: MountBackend, E: Fn(&Path) -> bool> Core<B, E> {
             && (self.exists)(path)
             && self.should_recover(path)
         {
-            self.remount_file(path);
+            // fsevent：路径制监听不随 inode 替换失效，跳过重挂（避免停流窗口丢事件）；
+            // 「创建」补发照常——Remove 命中仍存在路径本身就是替换信号。
+            if self.backend.needs_per_file_remount() {
+                self.remount_file(path);
+            }
             if self.matches_any(path) {
                 messages.push(WatchMessage::Event(FileEvent {
                     path: path.clone(),
@@ -366,7 +387,11 @@ impl<B: MountBackend, E: Fn(&Path) -> bool> Core<B, E> {
 
         for (path, kind) in normalize(&raw, &self.dir_path_set()) {
             // Create / Rename（新名）涉及的直接子文件：无条件「先卸后挂」（幂等；细则 1/3）。
-            if kind == EventType::Created && self.is_remount_target(&path) {
+            // fsevent 下跳过：目录监听天然覆盖新文件，重挂反而制造停流丢事件窗口。
+            if kind == EventType::Created
+                && self.is_remount_target(&path)
+                && self.backend.needs_per_file_remount()
+            {
                 self.remount_file(&path);
             }
             if self.matches_any(&path) {

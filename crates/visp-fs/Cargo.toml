@@ -10,3 +10,12 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+# 镜像 notify 的 macOS 后端选择。工作区默认不启用（见根 Cargo.toml 注释：kqueue
+# 递归监听按文件/目录持常驻 fd，大项目撞 EMFILE）⇒ 运行 fsevent。
+# 启用本 feature 会同时启用 notify/macos_kqueue，使后端选择与运行时行为
+# （per-file 重挂策略，见 `MountBackend::needs_per_file_remount`）同步翻转。
+# 注意：应只经由本 feature 启用 kqueue，勿在别处直接启用 notify/macos_kqueue，
+# 否则后端与本层行为判定会失配。
+kqueue-backend = ["notify/macos_kqueue"]
