@@ -21,7 +21,11 @@ fn register_default(registry: &mut AgentRegistry) {
         model: None,
         temperature: None,
         steps: None,
-        permission: Vec::new(),
+        permission: vec![PermissionRule {
+            permission: "*".into(),
+            pattern: "*".into(),
+            action: PermissionAction::Allow,
+        }],
         allowed_sub_agents: Vec::new(),
         system_prompt: String::new(),
     };
@@ -132,14 +136,14 @@ fn register_fixer(registry: &mut AgentRegistry) {
         steps: None,
         permission: vec![
             PermissionRule {
-                permission: "task".into(),
-                pattern: "*".into(),
-                action: PermissionAction::Deny,
-            },
-            PermissionRule {
                 permission: "*".into(),
                 pattern: "*".into(),
                 action: PermissionAction::Allow,
+            },
+            PermissionRule {
+                permission: "agent".into(),
+                pattern: "*".into(),
+                action: PermissionAction::Deny,
             },
         ],
         allowed_sub_agents: Vec::new(),
@@ -238,3 +242,7 @@ fn register_vision(registry: &mut AgentRegistry) {
     };
     registry.register(vision).ok();
 }
+
+#[cfg(test)]
+#[path = "builtin_agents_tests.rs"]
+mod tests;
