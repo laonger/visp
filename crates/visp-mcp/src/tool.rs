@@ -165,6 +165,10 @@ impl Tool for McpToolAdapter {
     fn tool_type(&self) -> ToolType {
         ToolType::Mcp
     }
+
+    fn mcp_server(&self) -> Option<&str> {
+        Some(&self.server_name)
+    }
 }
 
 /// 根据 McpToolDefinition 列表批量创建 McpToolAdapter
@@ -289,6 +293,14 @@ mod tests {
         let session = create_mock_session();
         let adapter = McpToolAdapter::from_definition(&def, None, 60, session, "server");
         assert_eq!(adapter.category(), "mcp");
+    }
+
+    #[test]
+    fn test_adapter_mcp_server_returns_server_name() {
+        let def = make_tool_def("click", "Click");
+        let session = create_mock_session();
+        let adapter = McpToolAdapter::from_definition(&def, None, 60, session, "playwright");
+        assert_eq!(adapter.mcp_server(), Some("playwright"));
     }
 
     #[tokio::test]

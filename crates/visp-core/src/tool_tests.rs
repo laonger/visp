@@ -126,6 +126,20 @@ fn test_tool_default_category() {
     assert_eq!(tool.category(), "other");
 }
 
+// ── mcp_server() tests ────────────────────────────────────────────────────
+
+#[test]
+fn test_tool_default_mcp_server_is_none() {
+    let tool = NoApprovalTool;
+    assert_eq!(tool.mcp_server(), None);
+}
+
+#[test]
+fn test_tool_mcp_type_without_override_still_none() {
+    let tool = McpMockTool;
+    assert_eq!(tool.mcp_server(), None);
+}
+
 // ── tests_tool_type ──
 
 struct BuiltinMockTool;

@@ -100,6 +100,11 @@ pub trait Tool: Send + Sync {
     fn tool_type(&self) -> ToolType {
         ToolType::Builtin
     }
+
+    /// 该工具所属的 MCP server 名；非 MCP 工具返回 None
+    fn mcp_server(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[cfg(test)]
