@@ -2806,6 +2806,264 @@ fn find_subagent_id(orch: &Orchestrator, parent_id: &str) -> String {
         .session_id
 }
 
+// ── G2: spawn 前委派校验（allowed_sub_agents + 父规则） ─────────────
+
+/// 构造含父 agent "root" 与子 agent "default" 的 registry。
+fn make_registry_with_parent(parent_allowed_sub_agents: Vec<String>) -> AgentRegistry {
+    let mut registry = AgentRegistry::new();
+    registry
+        .register(make_registry_agent("default", "subagent"))
+        .ok();
+    let mut parent = make_registry_agent("root", "parent");
+    parent.mode = visp_core::agent_definition::AgentMode::Primary;
+    parent.allowed_sub_agents = parent_allowed_sub_agents;
+    registry.register(parent).ok();
+    registry
+}
+
+/// 以指定 agent 名与权限规则创建父 session（agent_name 决定父 AgentDefinition）。
+fn create_parent_session(
+    orch: &Orchestrator,
+    agent_name: &str,
+    permission: Vec<visp_core::agent_definition::PermissionRule>,
+) -> String {
+    orch.session_mgr
+        .create_sub(SubSessionParams {
+            parent_id: None,
+            agent_name: agent_name.to_string(),
+            permission,
+            session_id: None,
+            project_path: PathBuf::from("/tmp"),
+            config: visp_core::provider::LlmConfig::default(),
+            approved_tools: HashSet::new(),
+        })
+        .unwrap()
+        .id
+}
+
+/// 注册父 active agent，并返回其 inbox 以便断言 SubAgentError。
+fn register_parent_with_inbox(
+    orch: &mut Orchestrator,
+    parent_id: &str,
+) -> mpsc::Receiver<OrchestratorMessage> {
+    let (tx, rx) = mpsc::channel(16);
+    orch.active_agents.register(ActiveAgent {
+        session_id: parent_id.to_string(),
+        parent_session_id: None,
+        agent_name: "root".to_string(),
+        cancel_token: CancellationToken::new(),
+        inbox: tx,
+        pending_call_id: None,
+        started_at: Instant::now(),
+    });
+    rx
+}
+
+/// 名单非空且不含 subagent_type → 拒绝且不创建子 session。
+#[tokio::test]
+async fn test_spawn_rejected_when_not_in_parent_allowed_sub_agents() {
+    let (mut orch, _global_tx, _unused_parent) = make_orchestrator_for_spawn();
+    orch.agent_registry
+        .store(Arc::new(make_registry_with_parent(vec![
+            "explorer".to_string(),
+        ])));
+    let parent_id = create_parent_session(&orch, "root", vec![]);
+    let mut parent_rx = register_parent_with_inbox(&mut orch, &parent_id);
+    let sessions_before = orch.session_mgr.list().unwrap().len();
+
+    orch.spawn_sub_agent(
+        &parent_id,
+        "call-1",
+        "default",
+        "test description",
+        "test prompt",
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        orch.session_mgr.list().unwrap().len(),
+        sessions_before,
+        "委派被拒时不得创建子 session"
+    );
+    match parent_rx
+        .try_recv()
+        .expect("父 agent 应收到 SubAgentError")
+    {
+        OrchestratorMessage::SubAgentError { call_id, error } => {
+            assert_eq!(call_id, "call-1");
+            assert!(
+                error.contains("root"),
+                "错误信息应包含父 agent 名: {error}"
+            );
+            assert!(
+                error.contains("default"),
+                "错误信息应包含被拒 subagent_type: {error}"
+            );
+        }
+        _ => panic!("expected SubAgentError"),
+    }
+}
+
+/// 名单含 subagent_type → 校验通过，正常创建子 session。
+#[tokio::test]
+async fn test_spawn_allowed_when_in_parent_allowed_sub_agents() {
+    let (mut orch, _global_tx, _unused_parent) = make_orchestrator_for_spawn();
+    orch.agent_registry
+        .store(Arc::new(make_registry_with_parent(vec![
+            "default".to_string(),
+        ])));
+    let parent_id = create_parent_session(&orch, "root", vec![]);
+
+    orch.spawn_sub_agent(
+        &parent_id,
+        "call-1",
+        "default",
+        "test description",
+        "test prompt",
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(
+        orch.session_mgr
+            .list()
+            .unwrap()
+            .iter()
+            .any(|s| s.agent_name == "default"
+                && s.parent_id.as_deref() == Some(parent_id.as_str())),
+        "名单包含目标 agent 时应正常 spawn"
+    );
+}
+
+/// 名单为空 → 不限制（维持现状语义）。
+#[tokio::test]
+async fn test_spawn_allowed_when_parent_allowed_sub_agents_empty() {
+    let (mut orch, _global_tx, parent_id) = make_orchestrator_for_spawn();
+
+    orch.spawn_sub_agent(
+        &parent_id,
+        "call-1",
+        "default",
+        "test description",
+        "test prompt",
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(
+        orch.session_mgr
+            .list()
+            .unwrap()
+            .iter()
+            .any(|s| s.agent_name == "default"
+                && s.parent_id.as_deref() == Some(parent_id.as_str())),
+        "空名单应不限制 spawn"
+    );
+}
+
+/// 父规则对委派 deny（伪键轮）→ 拒绝且不创建子 session。
+#[tokio::test]
+async fn test_spawn_rejected_when_parent_rules_deny_delegation() {
+    use visp_core::agent_definition::{PermissionAction, PermissionRule};
+
+    let (mut orch, _global_tx, _unused_parent) = make_orchestrator_for_spawn();
+    orch.agent_registry
+        .store(Arc::new(make_registry_with_parent(Vec::new())));
+    let rules = vec![
+        PermissionRule {
+            permission: "*".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Allow,
+        },
+        PermissionRule {
+            permission: "agent".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Deny,
+        },
+    ];
+    let parent_id = create_parent_session(&orch, "root", rules);
+    let mut parent_rx = register_parent_with_inbox(&mut orch, &parent_id);
+    let sessions_before = orch.session_mgr.list().unwrap().len();
+
+    orch.spawn_sub_agent(
+        &parent_id,
+        "call-1",
+        "default",
+        "test description",
+        "test prompt",
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        orch.session_mgr.list().unwrap().len(),
+        sessions_before,
+        "父规则拒绝委派时不得创建子 session"
+    );
+    match parent_rx
+        .try_recv()
+        .expect("父 agent 应收到 SubAgentError")
+    {
+        OrchestratorMessage::SubAgentError { error, .. } => {
+            assert!(
+                error.contains("permission denied"),
+                "错误信息应包含拒绝原因: {error}"
+            );
+        }
+        _ => panic!("expected SubAgentError"),
+    }
+}
+
+/// 父规则 allow（通配轮）→ 校验通过，正常创建子 session。
+#[tokio::test]
+async fn test_spawn_allowed_when_parent_rules_allow_delegation() {
+    use visp_core::agent_definition::{PermissionAction, PermissionRule};
+
+    let (mut orch, _global_tx, _unused_parent) = make_orchestrator_for_spawn();
+    orch.agent_registry
+        .store(Arc::new(make_registry_with_parent(Vec::new())));
+    let parent_id = create_parent_session(
+        &orch,
+        "root",
+        vec![PermissionRule {
+            permission: "*".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Allow,
+        }],
+    );
+
+    orch.spawn_sub_agent(
+        &parent_id,
+        "call-1",
+        "default",
+        "test description",
+        "test prompt",
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(
+        orch.session_mgr
+            .list()
+            .unwrap()
+            .iter()
+            .any(|s| s.agent_name == "default"
+                && s.parent_id.as_deref() == Some(parent_id.as_str())),
+        "父规则允许委派时应正常 spawn"
+    );
+}
+
 /// 用例 1：并发达到上限 → 新 spawn 请求入队（不启动 subagent）
 #[tokio::test]
 async fn test_spawn_queued_when_concurrency_limit_reached() {

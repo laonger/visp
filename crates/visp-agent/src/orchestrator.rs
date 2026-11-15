@@ -21,7 +21,9 @@ use visp_core::agent::{
     AgentConfig, AgentEvent, AgentEventFrame, AgentKind, AgentLoopContext, AgentMessage, Envelope,
     OrchestratorMessage, UserQueryResult,
 };
-use visp_core::agent_definition::{AgentDefinition, merge_permissions};
+use visp_core::agent_definition::{
+    AgentDefinition, PermissionDecision, check_permission, merge_permissions,
+};
 use visp_core::agent_registry::AgentRegistry;
 use visp_core::bus::{BusEvent, EventPublisher};
 use visp_core::context::ContextTrimmer;
@@ -737,6 +739,60 @@ impl Orchestrator {
             parent_agent_permission,
             &agent_def.permission,
         );
+
+        // 4.5. 委派校验（G2，纵深防御）——任一失败即返回错误、不创建子 session。
+        // 第一道防线是工具可见性过滤；这里防 registry 漂移、过滤回归，以及主 agent
+        // 注册时不按自身 allowed_sub_agents 过滤工具表的缺口。
+        if let Some(parent_def) = parent_agent_def
+            && !parent_def.allowed_sub_agents.is_empty()
+            && !parent_def
+                .allowed_sub_agents
+                .iter()
+                .any(|a| a == subagent_type)
+        {
+            tracing::warn!(
+                parent_session_id,
+                parent_agent = %parent_def.name,
+                subagent_type,
+                "delegation denied: subagent not in parent's allowed_sub_agents"
+            );
+            self.send_sub_agent_error(
+                parent_session_id,
+                call_id,
+                &format!(
+                    "Delegation denied: agent '{}' is not allowed to spawn '{}'",
+                    parent_def.name, subagent_type
+                ),
+            )
+            .await;
+            return;
+        }
+
+        // 父 session 已合并规则对「委派工具」再做一次闸门（伪键 agent 轮生效）。
+        // 空规则 = 旧会话/未配置规则，维持不限制语义（与 spawn 现状兼容）。
+        if !parent_session.permission.is_empty() {
+            let delegation_args = serde_json::json!({ "prompt": prompt });
+            if let PermissionDecision::Denied(reason) = check_permission(
+                subagent_type,
+                &delegation_args,
+                &parent_session.permission,
+                true,
+            ) {
+                tracing::warn!(
+                    parent_session_id,
+                    subagent_type,
+                    reason = %reason,
+                    "delegation denied by parent session rules"
+                );
+                self.send_sub_agent_error(
+                    parent_session_id,
+                    call_id,
+                    &format!("Delegation denied by parent rules: {reason}"),
+                )
+                .await;
+                return;
+            }
+        }
 
         // 5. Generate session ID — pure UUID, parent/agent stored in session table
         let sub_session_id = uuid::Uuid::new_v4().to_string();
