@@ -98,48 +98,73 @@ pub fn merge_permissions(
     result
 }
 
-/// 检查工具调用是否被允许
-/// 两轮匹配：先精确匹配 permission，再通配匹配 "*"
-/// 无匹配时默认 Allow
+/// 检查工具调用是否被允许（严格白名单：未匹配 = 拒绝）
+///
+/// 三轮匹配，轮次优先于列表顺序：
+/// 1. 精确匹配 `permission == name`
+/// 2. 伪键匹配 `permission == "agent"`（仅当 `is_agent_tool` 为 true）
+/// 3. 通配匹配 `permission == "*"`
+///
+/// 每轮按列表顺序取第一条命中；全部轮次无命中时拒绝。
 pub fn check_permission(
     name: &str,
     args: &serde_json::Value,
     rules: &[PermissionRule],
+    is_agent_tool: bool,
 ) -> PermissionDecision {
     let args_str = args.to_string();
 
-    // 第一轮：精确匹配 permission
-    for rule in rules {
-        if rule.permission == name && (rule.pattern == "*" || args_str.contains(&rule.pattern)) {
-            match rule.action {
-                PermissionAction::Allow => return PermissionDecision::Allowed,
-                PermissionAction::Deny => {
-                    return PermissionDecision::Denied(format!(
-                        "permission denied: tool '{}' is blocked by rule '{}'",
-                        name, rule.permission
-                    ));
-                }
-            }
-        }
-    }
+    let matches_args = |rule: &PermissionRule| -> bool {
+        rule.pattern == "*" || args_str.contains(&rule.pattern)
+    };
 
-    // 第二轮：通配匹配 permission="*"
-    for rule in rules {
-        if rule.permission == "*" && (rule.pattern == "*" || args_str.contains(&rule.pattern)) {
-            match rule.action {
-                PermissionAction::Allow => return PermissionDecision::Allowed,
-                PermissionAction::Deny => {
-                    return PermissionDecision::Denied(format!(
+    let decide = |rule: &PermissionRule, wildcard: bool| -> PermissionDecision {
+        match rule.action {
+            PermissionAction::Allow => PermissionDecision::Allowed,
+            PermissionAction::Deny => {
+                if wildcard {
+                    PermissionDecision::Denied(format!(
                         "permission denied: tool '{}' blocked by wildcard rule",
                         name
-                    ));
+                    ))
+                } else {
+                    PermissionDecision::Denied(format!(
+                        "permission denied: tool '{}' is blocked by rule '{}'",
+                        name, rule.permission
+                    ))
                 }
+            }
+        }
+    };
+
+    // 第一轮：精确匹配 permission
+    for rule in rules {
+        if rule.permission == name && matches_args(rule) {
+            return decide(rule, false);
+        }
+    }
+
+    // 第二轮：伪键 permission="agent"（仅 agent 工具）
+    if is_agent_tool {
+        for rule in rules {
+            if rule.permission == "agent" && matches_args(rule) {
+                return decide(rule, false);
             }
         }
     }
 
-    // 无匹配 → 默认 Allow
-    PermissionDecision::Allowed
+    // 第三轮：通配匹配 permission="*"
+    for rule in rules {
+        if rule.permission == "*" && matches_args(rule) {
+            return decide(rule, true);
+        }
+    }
+
+    // 无匹配 → 拒绝（严格白名单）
+    PermissionDecision::Denied(format!(
+        "permission denied: no rule allows tool '{}'",
+        name
+    ))
 }
 
 #[cfg(test)]

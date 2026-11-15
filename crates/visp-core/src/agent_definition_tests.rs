@@ -187,7 +187,7 @@ fn test_check_exact_allow() {
         action: PermissionAction::Allow,
     }];
     assert_eq!(
-        check_permission("edit", &serde_json::json!({}), &rules),
+        check_permission("edit", &serde_json::json!({}), &rules, false),
         PermissionDecision::Allowed
     );
 }
@@ -200,7 +200,7 @@ fn test_check_exact_deny() {
         action: PermissionAction::Deny,
     }];
     assert!(matches!(
-        check_permission("bash", &serde_json::json!({}), &rules),
+        check_permission("bash", &serde_json::json!({}), &rules, false),
         PermissionDecision::Denied(_)
     ));
 }
@@ -213,7 +213,7 @@ fn test_check_wildcard_permission_match() {
         action: PermissionAction::Allow,
     }];
     assert_eq!(
-        check_permission("any_tool", &serde_json::json!({}), &rules),
+        check_permission("any_tool", &serde_json::json!({}), &rules, false),
         PermissionDecision::Allowed
     );
 }
@@ -233,13 +233,81 @@ fn test_check_exact_match_overrides_wildcard() {
         },
     ];
     assert!(matches!(
-        check_permission("danger", &serde_json::json!({}), &rules),
+        check_permission("danger", &serde_json::json!({}), &rules, false),
         PermissionDecision::Denied(_)
     ));
     assert_eq!(
-        check_permission("safe", &serde_json::json!({}), &rules),
+        check_permission("safe", &serde_json::json!({}), &rules, false),
         PermissionDecision::Allowed
     );
+}
+
+// ── check_permission: 伪键轮 + 严格白名单末尾拒绝（G3/M1） ─────────────
+
+#[test]
+fn test_check_agent_pseudo_key_matches_listed_agent() {
+    let rules = vec![
+        rule("explorer", "*", PermissionAction::Allow),
+        rule("agent", "*", PermissionAction::Deny),
+    ];
+    assert_eq!(
+        check_permission("explorer", &serde_json::json!({}), &rules, true),
+        PermissionDecision::Allowed
+    );
+    assert!(matches!(
+        check_permission("fixer", &serde_json::json!({}), &rules, true),
+        PermissionDecision::Denied(_)
+    ));
+}
+
+#[test]
+fn test_check_agent_pseudo_key_precedes_wildcard() {
+    let rules = vec![
+        rule("*", "*", PermissionAction::Allow),
+        rule("agent", "*", PermissionAction::Deny),
+    ];
+    assert!(matches!(
+        check_permission("explorer", &serde_json::json!({}), &rules, true),
+        PermissionDecision::Denied(_)
+    ));
+}
+
+#[test]
+fn test_check_agent_pseudo_key_ignored_for_regular_tools() {
+    let rules = vec![
+        rule("read_file", "*", PermissionAction::Allow),
+        rule("agent", "*", PermissionAction::Deny),
+    ];
+    assert_eq!(
+        check_permission("read_file", &serde_json::json!({}), &rules, false),
+        PermissionDecision::Allowed
+    );
+}
+
+#[test]
+fn test_check_unlisted_tool_denied() {
+    let rules = vec![rule("bash", "*", PermissionAction::Allow)];
+    match check_permission("read_file", &serde_json::json!({}), &rules, false) {
+        PermissionDecision::Denied(reason) => {
+            assert!(
+                reason.contains("no rule allows tool 'read_file'"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("expected Denied, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_check_empty_rules_denied() {
+    assert!(matches!(
+        check_permission("anything", &serde_json::json!({}), &[], false),
+        PermissionDecision::Denied(_)
+    ));
+    assert!(matches!(
+        check_permission("anything", &serde_json::json!({}), &[], true),
+        PermissionDecision::Denied(_)
+    ));
 }
 
 // ── allowed_sub_agents ──────────────────────────────────────────────
@@ -279,16 +347,21 @@ fn test_agent_definition_with_allowed_sub_agents() {
 }
 
 #[test]
-fn test_check_no_match_default_allow() {
+fn test_check_no_match_denied() {
     let rules = vec![PermissionRule {
         permission: "edit".into(),
         pattern: "*".into(),
         action: PermissionAction::Deny,
     }];
-    assert_eq!(
-        check_permission("unknown_tool", &serde_json::json!({}), &rules),
-        PermissionDecision::Allowed
-    );
+    match check_permission("unknown_tool", &serde_json::json!({}), &rules, false) {
+        PermissionDecision::Denied(reason) => {
+            assert!(
+                reason.contains("no rule allows tool 'unknown_tool'"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("expected Denied, got {other:?}"),
+    }
 }
 
 // ── AgentDefinition equality（reload 变化守卫的等值基础） ─────────────
