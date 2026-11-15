@@ -1326,6 +1326,7 @@ async fn execute_tool_calls(
         let tc = tc.clone();
         let sm = sm.clone();
         let permissions = ctx.permission_rules.clone();
+        let bash_confirm_mode = ctx.bash_confirm_mode;
         let sid2 = sid.to_string();
         let tool_visp_trace_id = visp_trace_id.to_string();
         let tool_iter_span_w3c_id = iter_span_w3c_id.to_string();
@@ -1457,7 +1458,11 @@ async fn execute_tool_calls(
 
                 let already_approved = sm.is_tool_approved(&session_id, &tc.name);
 
-                if requires_approval && !already_approved {
+                // G6: `bash_confirm_mode=false` 时仅对 bash 工具跳过审批。
+                // 权限闸门（上方）与工具内部 `is_blocked` 黑名单不受影响。
+                let skip_bash_approval = tc.name == "bash" && !bash_confirm_mode;
+
+                if requires_approval && !already_approved && !skip_bash_approval {
                     let (resp_tx, mut resp_rx) = mpsc::channel::<UserQueryResult>(1);
                     let args_display = format_tool_args(&tc.arguments);
                     let _ = tx

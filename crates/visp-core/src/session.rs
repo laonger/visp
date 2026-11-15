@@ -344,12 +344,37 @@ impl SessionManager {
     ///
     /// `global_tx` / `permission_rules` 用于多 Agent 模式；
     /// 单 Agent 模式（测试 / 旧路径）传 `None` 即可。
+    ///
+    /// bash 高危命令审批默认开启；需要按配置关闭时调用
+    /// [`Self::start_loop_with_bash_confirm_mode`]。
     pub fn start_loop(
         &self,
         id: &str,
         context_trimmer: &Arc<dyn crate::context::ContextTrimmer + Send + Sync>,
         global_tx: Option<mpsc::Sender<Envelope>>,
         permission_rules: Option<Arc<Vec<PermissionRule>>>,
+    ) -> Result<AgentLoopContext, SessionError> {
+        self.start_loop_with_bash_confirm_mode(
+            id,
+            context_trimmer,
+            global_tx,
+            permission_rules,
+            true,
+        )
+    }
+
+    /// 启动 agent 循环，并显式指定 `bash_confirm_mode`。
+    ///
+    /// `bash_confirm_mode=false` 时，agent loop 对 `bash` 工具跳过审批弹窗
+    /// 直接执行；权限闸门（deny）与 bash 工具内部的 `is_blocked` 黑名单
+    /// 仍然生效。
+    pub fn start_loop_with_bash_confirm_mode(
+        &self,
+        id: &str,
+        context_trimmer: &Arc<dyn crate::context::ContextTrimmer + Send + Sync>,
+        global_tx: Option<mpsc::Sender<Envelope>>,
+        permission_rules: Option<Arc<Vec<PermissionRule>>>,
+        bash_confirm_mode: bool,
     ) -> Result<AgentLoopContext, SessionError> {
         let token = CancellationToken::new();
 
@@ -381,6 +406,7 @@ impl SessionManager {
             context_trimmer: Arc::clone(context_trimmer),
             global_tx,
             permission_rules,
+            bash_confirm_mode,
             agent_kind: crate::agent::AgentKind::Primary,
             depth: 0,
             parent_session_id: session.parent_id.clone().unwrap_or_else(|| id.to_string()),

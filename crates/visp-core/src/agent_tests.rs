@@ -463,6 +463,7 @@ fn test_agent_loop_context_fields() {
         context_trimmer: trimmer,
         global_tx: None,
         permission_rules: None,
+        bash_confirm_mode: true,
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "sess-1".into(),

@@ -496,11 +496,12 @@ impl Orchestrator {
         let permissions = merge_permissions(&[], &[], &agent_def.permission);
 
         // Create loop context. 状态闸：非 Idle 会以 `SessionBusy` 失败。
-        let mut ctx = match self.session_mgr.start_loop(
+        let mut ctx = match self.session_mgr.start_loop_with_bash_confirm_mode(
             session_id,
             &self.context_trimmer,
             Some(self.global_tx.clone()),
             Some(Arc::new(permissions)),
+            self.agent_config.bash_confirm_mode,
         ) {
             Ok(ctx) => ctx,
             Err(e) => {
@@ -887,11 +888,12 @@ impl Orchestrator {
         });
 
         // 8. Start loop context (consumes inbox_rx)
-        let mut ctx = match self.session_mgr.start_loop(
+        let mut ctx = match self.session_mgr.start_loop_with_bash_confirm_mode(
             &sub_session_id,
             &self.context_trimmer,
             Some(self.global_tx.clone()),
             Some(Arc::new(merged_rules)),
+            self.agent_config.bash_confirm_mode,
         ) {
             Ok(ctx) => ctx,
             Err(e) => {

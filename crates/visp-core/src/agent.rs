@@ -421,6 +421,9 @@ pub struct AgentLoopContext {
     pub global_tx: Option<mpsc::Sender<Envelope>>,
     /// 权限规则集
     pub permission_rules: Option<Arc<Vec<PermissionRule>>>,
+    /// bash 高危命令确认模式：`false` 时跳过审批直接执行。
+    /// 权限闸门（deny 拒绝）与工具内 `is_blocked` 黑名单不受此配置影响。
+    pub bash_confirm_mode: bool,
     /// Agent kind (Primary or Sub), used for observability.
     pub agent_kind: AgentKind,
     /// Nesting depth (0 for root, incremented per sub-agent level).

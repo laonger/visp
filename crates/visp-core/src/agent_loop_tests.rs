@@ -64,6 +64,7 @@ async fn test_call_llm_with_retry_cancels_during_sleep() {
         context_trimmer: Arc::new(NoopTrimmer),
         global_tx: None,
         permission_rules: None,
+        bash_confirm_mode: true,
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
@@ -146,6 +147,7 @@ async fn test_call_llm_with_retry_503_succeeds_after_retries() {
         context_trimmer: Arc::new(NoopTrimmer),
         global_tx: None,
         permission_rules: None,
+        bash_confirm_mode: true,
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
@@ -185,6 +187,7 @@ async fn test_call_llm_with_retry_emits_retry_event() {
         context_trimmer: Arc::new(NoopTrimmer),
         global_tx: None,
         permission_rules: None,
+        bash_confirm_mode: true,
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
@@ -226,6 +229,7 @@ async fn test_call_llm_with_retry_503_exhausted() {
         context_trimmer: Arc::new(NoopTrimmer),
         global_tx: None,
         permission_rules: None,
+        bash_confirm_mode: true,
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
@@ -5464,4 +5468,267 @@ async fn test_permission_gate_emits_tool_result_event_on_denial() {
     assert!(is_error);
     assert_eq!(outcome, ToolOutcome::Failure, "reuse existing error style");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+// ── G6: bash_confirm_mode ────────────────────────────────────────────
+
+/// Mock bash tool mirroring the two `visp_tools::Bash` behaviours that matter
+/// here: destructive commands require approval, and blocked commands are
+/// rejected inside `execute` (independent of the approval path).
+struct BashConfirmMockTool {
+    calls: StdArc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::tool::Tool for BashConfirmMockTool {
+    fn name(&self) -> &str {
+        "bash"
+    }
+    fn description(&self) -> &str {
+        "bash confirm mode mock tool"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" }
+            },
+            "required": ["command"]
+        })
+    }
+    fn requires_approval_for(&self, arguments: &serde_json::Value) -> bool {
+        arguments
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(|cmd| cmd.contains("rm -rf"))
+            .unwrap_or(false)
+    }
+    async fn execute(
+        &self,
+        arguments: serde_json::Value,
+        _: &crate::tool::ToolContext,
+    ) -> crate::tool::ToolResult {
+        let cmd = arguments
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        // Mirrors `visp_tools::Bash::is_blocked` (`rm -rf /` / `sudo` ...).
+        if cmd.contains("rm -rf /") {
+            return crate::tool::ToolResult::error(format!(
+                "Command blocked by safety blacklist: {cmd}"
+            ));
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        crate::tool::ToolResult::success("executed")
+    }
+}
+
+fn bash_command(command: &str) -> String {
+    serde_json::json!({ "command": command }).to_string()
+}
+
+fn has_approval_query(events: &[AgentEvent]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::UserQuery { .. }))
+}
+
+/// G6-1：`bash_confirm_mode=false` → 高危 bash 命令不弹审批，直接执行。
+#[serial]
+#[tokio::test]
+async fn test_bash_confirm_mode_false_skips_approval() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.bash_confirm_mode = false;
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_done("bash", bash_command("rm -rf ./build")),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("clean the build dir"),
+        // 若错误地弹出审批，立即拒绝以避免测试挂起（120s 超时）。
+        ApprovalAction::Select(-1),
+    )
+    .await;
+
+    assert!(
+        !has_approval_query(&events),
+        "bash_confirm_mode=false 时不应弹出审批"
+    );
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1, "expected one ToolCallResult event");
+    assert_eq!(results[0].1, "executed");
+    assert!(!results[0].2, "command must succeed");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "bash must execute once");
+}
+
+/// G6-2：`bash_confirm_mode=true`（默认）→ 同类命令照常走审批。
+#[serial]
+#[tokio::test]
+async fn test_bash_confirm_mode_true_keeps_approval() {
+    let (session_mgr, _sid, ctx) = make_loop_env();
+    assert!(
+        ctx.bash_confirm_mode,
+        "make_loop_env 应保持默认 true（回归基线）"
+    );
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_done("bash", bash_command("rm -rf ./build")),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("clean the build dir"),
+        ApprovalAction::Select(0),
+    )
+    .await;
+
+    assert!(
+        has_approval_query(&events),
+        "bash_confirm_mode=true 时必须弹出审批"
+    );
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].1, "executed");
+    assert!(!results[0].2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// G6-3：false 模式下权限闸门仍先于审批：deny bash → 拒绝且不执行。
+#[serial]
+#[tokio::test]
+async fn test_bash_confirm_mode_false_still_honours_permission_deny() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.bash_confirm_mode = false;
+    ctx.permission_rules = Some(std::sync::Arc::new(vec![permission_rule(
+        "bash",
+        "*",
+        crate::agent_definition::PermissionAction::Deny,
+    )]));
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_done("bash", bash_command("rm -rf ./build")),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("clean the build dir"),
+        ApprovalAction::Select(-1),
+    )
+    .await;
+
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0].1.starts_with("Permission denied by agent rules:"),
+        "deny 规则必须优先于 bash 审批跳过，got: {}",
+        results[0].1
+    );
+    assert!(results[0].2, "permission denial must be is_error");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "tool must not execute");
+    assert!(
+        !has_approval_query(&events),
+        "permission denial must not open the approval dialog"
+    );
+}
+
+/// G6-4：`is_blocked` 黑名单独立于配置，两种模式下均照常拦截。
+#[serial]
+#[tokio::test]
+async fn test_bash_blacklist_blocks_in_both_confirm_modes() {
+    for mode in [true, false] {
+        let (session_mgr, _sid, mut ctx) = make_loop_env();
+        ctx.bash_confirm_mode = mode;
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let registry = StdArc::new(ToolRegistry::new());
+        registry
+            .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+            .unwrap();
+
+        let events = run_loop_capture(
+            one_tool_then_done("bash", bash_command("rm -rf /")),
+            registry,
+            session_mgr,
+            ctx,
+            AgentConfig::default(),
+            Message::user("dangerous command"),
+            if mode {
+                ApprovalAction::Select(0)
+            } else {
+                ApprovalAction::Select(-1)
+            },
+        )
+        .await;
+
+        let results = tool_results_of(&events);
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0]
+                .1
+                .starts_with("Command blocked by safety blacklist:"),
+            "mode={mode}: blacklist must block the command, got: {}",
+            results[0].1
+        );
+        assert!(results[0].2, "blocked command must be is_error");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "mode={mode}: blocked command must not execute"
+        );
+        assert_eq!(
+            has_approval_query(&events),
+            mode,
+            "mode={mode}: approval dialog only when confirm mode is on"
+        );
+    }
+}
+
+/// G6-5：非 bash 工具不受 `bash_confirm_mode=false` 影响，照常审批。
+#[serial]
+#[tokio::test]
+async fn test_non_bash_tool_still_requires_approval_when_confirm_mode_false() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.bash_confirm_mode = false;
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(ApprovalMockTool {
+            name: "needs_approval",
+        }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_done("needs_approval", "{}".into()),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("call the tool"),
+        ApprovalAction::Select(0),
+    )
+    .await;
+
+    assert!(
+        has_approval_query(&events),
+        "非 bash 工具在 false 模式下仍必须审批"
+    );
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].1, "ok");
+    assert!(!results[0].2);
 }
