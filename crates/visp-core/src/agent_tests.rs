@@ -138,6 +138,18 @@ struct TestSetup {
     rule_engine: StdArc<RuleEngine>,
 }
 
+/// 模拟 default 主 agent：内置规则 `*: Allow / *`。
+///
+/// G1 严格白名单闸门下，`permission_rules` 为 `None`/空列表表示全部拒绝；
+/// 测试环境需要显式 allow-all 才能让工具走正常执行/审批路径。
+fn allow_all_rules() -> StdArc<Vec<crate::agent_definition::PermissionRule>> {
+    StdArc::new(vec![crate::agent_definition::PermissionRule {
+        permission: "*".into(),
+        pattern: "*".into(),
+        action: crate::agent_definition::PermissionAction::Allow,
+    }])
+}
+
 fn test_setup() -> TestSetup {
     let session_mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
     let session = session_mgr
@@ -145,7 +157,7 @@ fn test_setup() -> TestSetup {
         .unwrap();
     let trimmer: StdArc<dyn ContextTrimmer + Send + Sync> = StdArc::new(MockTrimmer);
     let ctx = session_mgr
-        .start_loop(&session.id, &trimmer, None, None)
+        .start_loop(&session.id, &trimmer, None, Some(allow_all_rules()))
         .unwrap();
     let rule_engine = StdArc::new(RuleEngine::new(Path::new("/tmp")).unwrap());
     TestSetup {

@@ -43,6 +43,7 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use visp_core::ProviderMetadata;
 use visp_core::agent::{AgentConfig, AgentKind, AgentLoopContext, run_agent_loop};
+use visp_core::agent_definition::{PermissionAction, PermissionRule};
 use visp_core::context::NoopTrimmer;
 use visp_core::error::LlmError;
 use visp_core::message::{Message, ToolDefinition};
@@ -307,6 +308,18 @@ struct E2eTestHarness {
     config: AgentConfig,
 }
 
+/// 模拟 default 主 agent：内置规则 `*: Allow / *`。
+///
+/// G1 严格白名单闸门下，`permission_rules` 为 `None`/空列表表示全部拒绝；
+/// 这里显式 allow-all，确保工具调用能真正执行并产生 `visp.tool.execute` span。
+fn allow_all_rules() -> Arc<Vec<PermissionRule>> {
+    Arc::new(vec![PermissionRule {
+        permission: "*".into(),
+        pattern: "*".into(),
+        action: PermissionAction::Allow,
+    }])
+}
+
 fn build_harness(provider_phases: Vec<Vec<ChatEvent>>) -> E2eTestHarness {
     let tmp = tempfile::TempDir::new().expect("temp dir");
     let session_mgr = Arc::new(SessionManager::new(InMemorySessionStore::new()));
@@ -317,7 +330,7 @@ fn build_harness(provider_phases: Vec<Vec<ChatEvent>>) -> E2eTestHarness {
 
     let trimmer: Arc<dyn visp_core::context::ContextTrimmer + Send + Sync> = Arc::new(NoopTrimmer);
     let ctx = session_mgr
-        .start_loop(&session_id, &trimmer, None, None)
+        .start_loop(&session_id, &trimmer, None, Some(allow_all_rules()))
         .expect("start loop");
 
     let provider: Arc<dyn LlmProvider> = Arc::new(E2eMockProvider::new(provider_phases));
