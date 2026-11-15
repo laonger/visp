@@ -9,3 +9,7 @@ pub mod opencode;
 pub mod opencode_go;
 pub(crate) mod streaming;
 pub(crate) mod util;
+
+#[cfg(test)]
+#[path = "anthropic/profile_tests.rs"]
+mod profile_tests;
