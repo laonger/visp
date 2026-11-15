@@ -3094,16 +3094,17 @@ public = "notabool"
 
     // ── 6a: Collector 示例与示例配置 ─────────────────────────────────────
 
-    /// Helper: 从 crate 目录回溯到 workspace docs 目录
+    /// Helper: 从 crate 目录回溯到 workspace docs/examples 目录
     fn docs_dir() -> PathBuf {
         let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        // crate_dir = .../visp/crates/visp-daemon
+        // crate_dir = .../visp/crates/visp-config
         crate_dir
             .parent()
             .expect("crates")
             .parent()
             .expect("visp")
             .join("docs")
+            .join("examples")
     }
 
     #[test]
