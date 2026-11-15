@@ -102,9 +102,13 @@ fn test_parse_message_start_returns_usage_and_model() {
             output_tokens,
             cache_creation_input_tokens,
             cache_read_input_tokens,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
             model,
             stop_reason,
         } => {
+            assert_eq!(cache_creation_5m_input_tokens, None);
+            assert_eq!(cache_creation_1h_input_tokens, None);
             assert_eq!(input_tokens, 105);
             assert_eq!(output_tokens, 0);
             assert_eq!(cache_creation_input_tokens, 52);
@@ -550,6 +554,137 @@ async fn test_anthropic_usage_delta_emitted_and_totals_settle() {
         Some((100, 30, 20, 10)),
         "结算总量取流末累计值，不被 UsageDelta 重复累加"
     );
+}
+
+// --- 缓存创建字段：数值为主 + 对象明细 ---
+
+#[test]
+fn test_parse_message_start_numeric_cache_creation_has_no_detail() {
+    // 官方数值形态：聚合取 cache_creation_input_tokens，明细为 None
+    let data = r#"{"type":"message_start","message":{"id":"msg_n1","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0,"cache_creation_input_tokens":52,"cache_read_input_tokens":0}}}"#;
+    match parse_anthropic_event("message_start", data).unwrap() {
+        ParsedEvent::Usage {
+            cache_creation_input_tokens,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
+            ..
+        } => {
+            assert_eq!(cache_creation_input_tokens, 52);
+            assert_eq!(cache_creation_5m_input_tokens, None);
+            assert_eq!(cache_creation_1h_input_tokens, None);
+        }
+        other => panic!("expected Usage, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_parse_message_start_object_detail_with_numeric_aggregate_not_summed() {
+    // Kimi 形态：数值字段与对象同时存在（官方两形态恒等），聚合取数值，不与对象相加
+    let data = r#"{"type":"message_start","message":{"id":"msg_n2","type":"message","role":"assistant","content":[],"model":"kimi-k2","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0,"cache_creation_input_tokens":52,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":45,"ephemeral_1h_input_tokens":7}}}}"#;
+    match parse_anthropic_event("message_start", data).unwrap() {
+        ParsedEvent::Usage {
+            cache_creation_input_tokens,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
+            ..
+        } => {
+            assert_eq!(
+                cache_creation_input_tokens, 52,
+                "聚合取数值字段；45+7 相加会翻倍成 104"
+            );
+            assert_eq!(cache_creation_5m_input_tokens, Some(45));
+            assert_eq!(cache_creation_1h_input_tokens, Some(7));
+        }
+        other => panic!("expected Usage, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_parse_message_start_object_only_falls_back_to_sum() {
+    // GLM 容错路径：数值缺失且对象存在 → 聚合取对象两字段求和
+    let data = r#"{"type":"message_start","message":{"id":"msg_n3","type":"message","role":"assistant","content":[],"model":"glm-5.3","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":45,"ephemeral_1h_input_tokens":7}}}}"#;
+    match parse_anthropic_event("message_start", data).unwrap() {
+        ParsedEvent::Usage {
+            cache_creation_input_tokens,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
+            ..
+        } => {
+            assert_eq!(cache_creation_input_tokens, 52);
+            assert_eq!(cache_creation_5m_input_tokens, Some(45));
+            assert_eq!(cache_creation_1h_input_tokens, Some(7));
+        }
+        other => panic!("expected Usage, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_parse_message_start_missing_cache_creation() {
+    // 皆缺：聚合 0 + 明细 None
+    let data = r#"{"type":"message_start","message":{"id":"msg_n4","type":"message","role":"assistant","content":[],"model":"m","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}"#;
+    match parse_anthropic_event("message_start", data).unwrap() {
+        ParsedEvent::Usage {
+            cache_creation_input_tokens,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
+            ..
+        } => {
+            assert_eq!(cache_creation_input_tokens, 0);
+            assert_eq!(cache_creation_5m_input_tokens, None);
+            assert_eq!(cache_creation_1h_input_tokens, None);
+        }
+        other => panic!("expected Usage, got {other:?}"),
+    }
+}
+
+/// 明细透传：对象形态在 message_start 建立快照、message_delta 覆盖，
+/// 最终 UsageInfo 与 OutputMetadata(ProviderMetadata) 都携带明细。
+#[tokio::test]
+async fn test_anthropic_cache_creation_detail_propagates_to_usage_and_metadata() {
+    let message_start = r#"{"type":"message_start","message":{"id":"msg_n5","type":"message","role":"assistant","content":[],"model":"kimi-k2","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":100,"output_tokens":0,"cache_creation_input_tokens":52,"cache_read_input_tokens":300,"cache_creation":{"ephemeral_5m_input_tokens":45,"ephemeral_1h_input_tokens":7}}}}"#;
+    let message_delta = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":30,"cache_creation_input_tokens":58,"cache_creation":{"ephemeral_5m_input_tokens":50,"ephemeral_1h_input_tokens":8}}}"#;
+    let message_stop = r#"{"type":"message_stop"}"#;
+
+    let sse = format!(
+        "{}{}{}",
+        sse_line("message_start", message_start),
+        sse_line("message_delta", message_delta),
+        sse_line("message_stop", message_stop),
+    );
+    let events = collect_anthropic_events(vec![sse], "/tmp").await;
+
+    let usage = events
+        .iter()
+        .find_map(|e| match e {
+            ChatEvent::UsageInfo {
+                cache_creation_input_tokens,
+                cache_creation_5m_input_tokens,
+                cache_creation_1h_input_tokens,
+                ..
+            } => Some((
+                *cache_creation_input_tokens,
+                *cache_creation_5m_input_tokens,
+                *cache_creation_1h_input_tokens,
+            )),
+            _ => None,
+        })
+        .expect("should have UsageInfo event");
+    assert_eq!(
+        usage,
+        (58, Some(50), Some(8)),
+        "message_delta 覆盖 message_start 快照（累计口径），明细同步更新"
+    );
+
+    let meta = events
+        .iter()
+        .find_map(|e| match e {
+            ChatEvent::OutputMetadata(m) => Some(m),
+            _ => None,
+        })
+        .expect("should have OutputMetadata event");
+    assert_eq!(meta.cache_creation_input_tokens, Some(58));
+    assert_eq!(meta.cache_creation_5m_input_tokens, Some(50));
+    assert_eq!(meta.cache_creation_1h_input_tokens, Some(8));
 }
 
 #[tokio::test]

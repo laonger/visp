@@ -338,12 +338,55 @@ pub(crate) enum ParsedEvent {
         output_tokens: u32,
         cache_creation_input_tokens: u32,
         cache_read_input_tokens: u32,
+        /// 缓存创建 5 分钟档明细（`cache_creation.ephemeral_5m_input_tokens`；
+        /// 仅对象形态存在时 Some，不参与聚合）
+        cache_creation_5m_input_tokens: Option<u32>,
+        /// 缓存创建 1 小时档明细（`cache_creation.ephemeral_1h_input_tokens`；
+        /// 仅对象形态存在时 Some，不参与聚合）
+        cache_creation_1h_input_tokens: Option<u32>,
         /// 模型名称（仅 message_start 有值）
         model: Option<String>,
         /// 结束原因（仅 message_delta 有值；message_start 中通常为 null）
         stop_reason: Option<String>,
     },
     Skip,
+}
+
+/// 解析 Anthropic usage 中的缓存创建字段，返回
+/// `(聚合值, 5m 明细, 1h 明细)`。
+///
+/// - 聚合值：数值字段 `cache_creation_input_tokens` 优先；数值缺失且
+///   `cache_creation` 对象存在时用对象两字段求和兜底（GLM 等未公开形态
+///   厂商的容错路径）；两者皆缺为 0。数值存在时绝不与对象相加——官方
+///   两形态恒等，相加即翻倍。
+/// - 明细：`cache_creation` 对象存在时解析 `ephemeral_5m/1h_input_tokens`
+///   （缺失字段记 0，`Some(0)` 表示对象存在但该档为 0）；对象缺失为 None。
+fn parse_cache_creation_fields(usage: &serde_json::Value) -> (u32, Option<u32>, Option<u32>) {
+    let numeric = usage
+        .get("cache_creation_input_tokens")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let detail_obj = usage.get("cache_creation").filter(|v| v.is_object());
+    let detail_5m = detail_obj.map(|obj| {
+        obj.get("ephemeral_5m_input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32
+    });
+    let detail_1h = detail_obj.map(|obj| {
+        obj.get("ephemeral_1h_input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32
+    });
+    let total = numeric.unwrap_or_else(|| {
+        if detail_obj.is_some() {
+            detail_5m
+                .unwrap_or(0)
+                .saturating_add(detail_1h.unwrap_or(0))
+        } else {
+            0
+        }
+    });
+    (total, detail_5m, detail_1h)
 }
 
 /// Anthropic SSE 事件解析（带工具输入增量累积）
@@ -360,14 +403,12 @@ pub(crate) fn parse_anthropic_event(event_name: &str, data: &str) -> Result<Pars
         "message_start" => {
             let v: serde_json::Value = serde_json::from_str(data)
                 .map_err(|e| LlmError::Stream(format!("parse message_start: {e}")))?;
-            let input_tokens = v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0) as u32;
-            let output_tokens = v["message"]["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
-            let cache_creation = v["message"]["usage"]["cache_creation_input_tokens"]
-                .as_u64()
-                .unwrap_or(0) as u32;
-            let cache_read = v["message"]["usage"]["cache_read_input_tokens"]
-                .as_u64()
-                .unwrap_or(0) as u32;
+            let usage = &v["message"]["usage"];
+            let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0) as u32;
+            let output_tokens = usage["output_tokens"].as_u64().unwrap_or(0) as u32;
+            let cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0) as u32;
+            let (cache_creation, cache_creation_5m, cache_creation_1h) =
+                parse_cache_creation_fields(usage);
             let model = v["message"]["model"].as_str().map(|s| s.to_string());
             let stop_reason = v["message"]["stop_reason"].as_str().map(|s| s.to_string());
             Ok(ParsedEvent::Usage {
@@ -375,6 +416,8 @@ pub(crate) fn parse_anthropic_event(event_name: &str, data: &str) -> Result<Pars
                 output_tokens,
                 cache_creation_input_tokens: cache_creation,
                 cache_read_input_tokens: cache_read,
+                cache_creation_5m_input_tokens: cache_creation_5m,
+                cache_creation_1h_input_tokens: cache_creation_1h,
                 model,
                 stop_reason,
             })
@@ -382,13 +425,18 @@ pub(crate) fn parse_anthropic_event(event_name: &str, data: &str) -> Result<Pars
         "message_delta" => {
             let v: serde_json::Value = serde_json::from_str(data)
                 .map_err(|e| LlmError::Stream(format!("parse message_delta: {e}")))?;
-            let output_tokens = v["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
+            let usage = &v["usage"];
+            let output_tokens = usage["output_tokens"].as_u64().unwrap_or(0) as u32;
+            let (cache_creation, cache_creation_5m, cache_creation_1h) =
+                parse_cache_creation_fields(usage);
             let stop_reason = v["delta"]["stop_reason"].as_str().map(|s| s.to_string());
             Ok(ParsedEvent::Usage {
                 input_tokens: 0,
                 output_tokens,
-                cache_creation_input_tokens: 0,
+                cache_creation_input_tokens: cache_creation,
                 cache_read_input_tokens: 0,
+                cache_creation_5m_input_tokens: cache_creation_5m,
+                cache_creation_1h_input_tokens: cache_creation_1h,
                 model: None,
                 stop_reason,
             })
@@ -892,6 +940,12 @@ fn byte_stream_to_chat_events_with_provider(
         output_tokens: u32,
         cache_creation_input_tokens: u32,
         cache_read_input_tokens: u32,
+        /// 缓存创建 5 分钟档明细（对象形态 `cache_creation.ephemeral_5m_input_tokens`；
+        /// Some(0) 表示对象存在但该档为 0，None 表示对象缺失；不参与聚合）
+        cache_creation_5m_detail: Option<u32>,
+        /// 缓存创建 1 小时档明细（对象形态 `cache_creation.ephemeral_1h_input_tokens`；
+        /// Some(0) 表示对象存在但该档为 0，None 表示对象缺失；不参与聚合）
+        cache_creation_1h_detail: Option<u32>,
         /// 已上报给 UsageDelta 的累计值（与最终统计字段区分，仅供实时速率展示）
         reported_input_tokens: u32,
         reported_output_tokens: u32,
@@ -941,6 +995,8 @@ fn byte_stream_to_chat_events_with_provider(
         output_tokens: 0,
         cache_creation_input_tokens: 0,
         cache_read_input_tokens: 0,
+        cache_creation_5m_detail: None,
+        cache_creation_1h_detail: None,
         reported_input_tokens: 0,
         reported_output_tokens: 0,
         reported_cache_creation_input_tokens: 0,
@@ -986,8 +1042,8 @@ fn byte_stream_to_chat_events_with_provider(
                         cache_creation_input_tokens: state.cache_creation_input_tokens,
                         cache_read_input_tokens: state.cache_read_input_tokens,
                         cost: None,
-                        cache_creation_5m_input_tokens: None,
-                        cache_creation_1h_input_tokens: None,
+                        cache_creation_5m_input_tokens: state.cache_creation_5m_detail,
+                        cache_creation_1h_input_tokens: state.cache_creation_1h_detail,
                     }),
                     state,
                 ));
@@ -1071,8 +1127,13 @@ fn byte_stream_to_chat_events_with_provider(
                         } else {
                             None
                         },
-                        cache_creation_5m_input_tokens: None,
-                        cache_creation_1h_input_tokens: None,
+                        // 明细跟随聚合字段的 >0 才 Some 风格：仅当对象存在且该档 >0
+                        cache_creation_5m_input_tokens: state
+                            .cache_creation_5m_detail
+                            .filter(|v| *v > 0),
+                        cache_creation_1h_input_tokens: state
+                            .cache_creation_1h_detail
+                            .filter(|v| *v > 0),
                         latency_ms: latency,
                     })),
                     state,
@@ -1100,6 +1161,8 @@ fn byte_stream_to_chat_events_with_provider(
                 output_tokens: u32,
                 cache_creation_input_tokens: u32,
                 cache_read_input_tokens: u32,
+                cache_creation_5m_input_tokens: Option<u32>,
+                cache_creation_1h_input_tokens: Option<u32>,
                 model: Option<String>,
                 stop_reason: Option<String>,
             ) {
@@ -1111,6 +1174,14 @@ fn byte_stream_to_chat_events_with_provider(
                 }
                 if cache_creation_input_tokens > 0 {
                     state.cache_creation_input_tokens = cache_creation_input_tokens;
+                }
+                // 明细：对象存在（Some，含 0 值档）时覆盖快照；对象缺失（None）保留
+                // message_start 快照。message_delta 为累计口径，直接覆盖而非累加。
+                if cache_creation_5m_input_tokens.is_some() {
+                    state.cache_creation_5m_detail = cache_creation_5m_input_tokens;
+                }
+                if cache_creation_1h_input_tokens.is_some() {
+                    state.cache_creation_1h_detail = cache_creation_1h_input_tokens;
                 }
                 if cache_read_input_tokens > 0 {
                     state.cache_read_input_tokens = cache_read_input_tokens;
@@ -1179,8 +1250,8 @@ fn byte_stream_to_chat_events_with_provider(
                     cache_creation_input_tokens: state.cache_creation_input_tokens,
                     cache_read_input_tokens: state.cache_read_input_tokens,
                     cost: None,
-                    cache_creation_5m_input_tokens: None,
-                    cache_creation_1h_input_tokens: None,
+                    cache_creation_5m_input_tokens: state.cache_creation_5m_detail,
+                    cache_creation_1h_input_tokens: state.cache_creation_1h_detail,
                 }
             }
 
@@ -1221,6 +1292,8 @@ fn byte_stream_to_chat_events_with_provider(
                                 output_tokens,
                                 cache_creation_input_tokens,
                                 cache_read_input_tokens,
+                                cache_creation_5m_input_tokens,
+                                cache_creation_1h_input_tokens,
                                 model,
                                 stop_reason,
                             }) => {
@@ -1230,6 +1303,8 @@ fn byte_stream_to_chat_events_with_provider(
                                     output_tokens,
                                     cache_creation_input_tokens,
                                     cache_read_input_tokens,
+                                    cache_creation_5m_input_tokens,
+                                    cache_creation_1h_input_tokens,
                                     model,
                                     stop_reason,
                                 );
@@ -1418,6 +1493,8 @@ fn byte_stream_to_chat_events_with_provider(
                                         output_tokens,
                                         cache_creation_input_tokens,
                                         cache_read_input_tokens,
+                                        cache_creation_5m_input_tokens,
+                                        cache_creation_1h_input_tokens,
                                         model,
                                         stop_reason,
                                     }) => {
@@ -1427,6 +1504,8 @@ fn byte_stream_to_chat_events_with_provider(
                                             output_tokens,
                                             cache_creation_input_tokens,
                                             cache_read_input_tokens,
+                                            cache_creation_5m_input_tokens,
+                                            cache_creation_1h_input_tokens,
                                             model,
                                             stop_reason,
                                         );
