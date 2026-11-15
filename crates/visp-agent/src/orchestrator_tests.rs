@@ -2442,6 +2442,7 @@ use visp_core::tool::ToolType;
 struct MockTypedTool {
     name: String,
     kind: ToolType,
+    mcp_server: Option<String>,
 }
 
 #[async_trait]
@@ -2465,12 +2466,24 @@ impl visp_core::tool::Tool for MockTypedTool {
     fn tool_type(&self) -> ToolType {
         self.kind
     }
+    fn mcp_server(&self) -> Option<&str> {
+        self.mcp_server.as_deref()
+    }
 }
 
 fn mock_tool(name: &str, kind: ToolType) -> std::sync::Arc<dyn visp_core::tool::Tool> {
     std::sync::Arc::new(MockTypedTool {
         name: name.to_string(),
         kind,
+        mcp_server: None,
+    })
+}
+
+fn mock_mcp_tool(name: &str, server: &str) -> std::sync::Arc<dyn visp_core::tool::Tool> {
+    std::sync::Arc::new(MockTypedTool {
+        name: name.to_string(),
+        kind: ToolType::Mcp,
+        mcp_server: Some(server.to_string()),
     })
 }
 
@@ -2494,7 +2507,12 @@ fn test_sub_agent_no_allowed_sub_agents() {
         .register(mock_tool("skill-deploy", ToolType::Skill))
         .unwrap();
 
-    let filtered = filter_tools_for_sub_agent(&registry, &[]);
+    let filtered = filter_tools_for_sub_agent(
+        &registry,
+        &[],
+        "default",
+        &HashMap::new(),
+    );
     let names = filtered.names();
 
     assert!(names.contains(&"builtin-read".to_string()));
@@ -2522,13 +2540,180 @@ fn test_sub_agent_with_allowed_sub_agents() {
         .unwrap();
 
     let allowed = vec!["agent-fixer".to_string(), "agent-oracle".to_string()];
-    let filtered = filter_tools_for_sub_agent(&registry, &allowed);
+    let filtered = filter_tools_for_sub_agent(&registry, &allowed, "default", &HashMap::new());
     let names = filtered.names();
 
     assert!(names.contains(&"builtin-read".to_string()));
     assert!(names.contains(&"agent-fixer".to_string()));
     assert!(names.contains(&"agent-oracle".to_string()));
     assert!(!names.contains(&"agent-explorer".to_string()));
+}
+
+/// 构造 MCP server → allowed_agents 映射（仅含非空名单，模拟注入 Orchestrator 的形态）。
+fn mcp_allow_map(pairs: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
+    pairs
+        .iter()
+        .map(|(server, agents)| {
+            (
+                (*server).to_string(),
+                agents.iter().map(|a| (*a).to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn mcp_server_config(name: &str, allowed_agents: Vec<String>) -> visp_config::McpServerConfig {
+    visp_config::McpServerConfig {
+        name: name.to_string(),
+        transport: visp_config::McpTransport::Stdio {
+            command: "true".to_string(),
+            args: vec![],
+            env: HashMap::new(),
+        },
+        enabled: true,
+        tool_prefix: None,
+        tool_timeout_secs: 60,
+        allowed_agents,
+    }
+}
+
+/// Test: server 的 allowed_agents 非空且不含当前 agent → 该 server 工具不可见。
+#[test]
+fn test_sub_agent_mcp_tools_filtered_when_agent_not_allowed() {
+    let registry = ToolRegistry::new();
+    registry
+        .register(mock_mcp_tool("github-create_issue", "github"))
+        .unwrap();
+    registry.register(mock_mcp_tool("fs-read", "fs")).unwrap();
+    registry
+        .register(mock_tool("builtin-read", ToolType::Builtin))
+        .unwrap();
+
+    let allow_map = mcp_allow_map(&[("github", &["fixer"])]);
+    let filtered = filter_tools_for_sub_agent(&registry, &[], "explorer", &allow_map);
+    let names = filtered.names();
+
+    assert!(!names.contains(&"github-create_issue".to_string()));
+    // 其他 server 无名单限制 → 保留
+    assert!(names.contains(&"fs-read".to_string()));
+    assert!(names.contains(&"builtin-read".to_string()));
+}
+
+/// Test: allowed_agents 含当前 agent → 该 server 工具可见。
+#[test]
+fn test_sub_agent_mcp_tools_visible_when_agent_allowed() {
+    let registry = ToolRegistry::new();
+    registry
+        .register(mock_mcp_tool("github-create_issue", "github"))
+        .unwrap();
+    registry.register(mock_mcp_tool("fs-read", "fs")).unwrap();
+
+    let allow_map = mcp_allow_map(&[("github", &["explorer", "fixer"])]);
+    let filtered = filter_tools_for_sub_agent(&registry, &[], "fixer", &allow_map);
+    let names = filtered.names();
+
+    assert!(names.contains(&"github-create_issue".to_string()));
+    assert!(names.contains(&"fs-read".to_string()));
+}
+
+/// Test: 名单空/缺省 → 所有子 agent 可见该 server 工具。
+#[test]
+fn test_sub_agent_mcp_tools_visible_when_allowed_agents_empty() {
+    let registry = ToolRegistry::new();
+    registry
+        .register(mock_mcp_tool("github-create_issue", "github"))
+        .unwrap();
+
+    // 缺省：映射中无该 server 条目
+    let filtered = filter_tools_for_sub_agent(&registry, &[], "explorer", &HashMap::new());
+    assert!(
+        filtered
+            .names()
+            .contains(&"github-create_issue".to_string())
+    );
+
+    // 显式空名单同样不限制
+    let allow_map = mcp_allow_map(&[("github", &[])]);
+    let filtered = filter_tools_for_sub_agent(&registry, &[], "explorer", &allow_map);
+    assert!(
+        filtered
+            .names()
+            .contains(&"github-create_issue".to_string())
+    );
+}
+
+/// Test: 嵌套 spawn 逐层判断——每次 spawn 都以「当前被 spawn 的 agent 名」过滤。
+#[test]
+fn test_nested_spawn_mcp_filter_uses_each_agent_name() {
+    let registry = ToolRegistry::new();
+    registry
+        .register(mock_mcp_tool("github-create_issue", "github"))
+        .unwrap();
+
+    let allow_map = mcp_allow_map(&[("github", &["fixer"])]);
+
+    // 第一层：主 agent spawn fixer → 可见
+    let child_tools = filter_tools_for_sub_agent(&registry, &[], "fixer", &allow_map);
+    assert!(
+        child_tools
+            .names()
+            .contains(&"github-create_issue".to_string())
+    );
+
+    // 第二层：fixer spawn explorer → 按 explorer 重新判断，不可见
+    let grandchild_tools = filter_tools_for_sub_agent(&registry, &[], "explorer", &allow_map);
+    assert!(
+        !grandchild_tools
+            .names()
+            .contains(&"github-create_issue".to_string())
+    );
+}
+
+/// Test: 名单含不存在的 agent 名 → 仅告警，映射保留且不报错。
+#[test]
+fn test_mcp_allowed_agents_unknown_agent_warns_only() {
+    let (spans, events, tcs) = setup_tracing();
+    let _guard = make_tracing_guard(&spans, &events, &tcs);
+
+    let mut registry = AgentRegistry::new();
+    registry
+        .register(AgentDefinition {
+            name: "fixer".to_string(),
+            description: String::new(),
+            mode: AgentMode::Subagent,
+            model: None,
+            temperature: None,
+            steps: None,
+            permission: vec![],
+            allowed_sub_agents: Vec::new(),
+            system_prompt: String::new(),
+        })
+        .ok();
+
+    let config = visp_config::DaemonConfig {
+        mcp: visp_config::McpConfig {
+            servers: vec![mcp_server_config(
+                "github",
+                vec!["fixer".to_string(), "ghost".to_string()],
+            )],
+        },
+        ..Default::default()
+    };
+
+    let allow_map = collect_mcp_allowed_agents(&config, &registry);
+    assert_eq!(
+        allow_map.get("github"),
+        Some(&vec!["fixer".to_string(), "ghost".to_string()]),
+        "未知 agent 名仅告警，不应被移除或报错"
+    );
+
+    let events = events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("ghost") && e.contains("unknown agent")),
+        "expected warning about unknown agent 'ghost', got: {events:?}"
+    );
 }
 
 /// Test: compute_depth 检查在工具筛选后仍生效
@@ -3536,6 +3721,40 @@ fn count_event(hooks: &[HookEvent], name: HookEventName) -> usize {
 /// 构造可成功启动主 agent 的 orchestrator：注册 `default` agent + `Mock` provider，
 /// 并创建一个空历史的主会话。返回 (orch, 主 session_id)。
 fn make_orchestrator_for_main_agent(recorder: Arc<RecordingPublisher>) -> (Orchestrator, String) {
+    let provider: Arc<dyn LlmProvider> = Arc::new(visp_llm::mock::MockProvider::new(vec![]));
+    make_orchestrator_for_main_agent_with(
+        recorder,
+        Arc::new(ToolRegistry::new()),
+        provider,
+        daemon_config_with_models(vec![mock_model_config()]),
+    )
+}
+
+fn mock_model_config() -> visp_config::LlmModelConfig {
+    visp_config::LlmModelConfig {
+        name: "mock-model".to_string(),
+        protocol: "openai".to_string(),
+        wire: None,
+        provider: Some("Mock".to_string()),
+        model: "mock-model".to_string(),
+        api_key: None,
+        base_url: None,
+        temperature: None,
+        max_tokens: None,
+        max_context_tokens: None,
+        thinking_budget_tokens: None,
+        use_tool: None,
+        image_generation: None,
+        extra: HashMap::new(),
+    }
+}
+
+fn make_orchestrator_for_main_agent_with(
+    recorder: Arc<RecordingPublisher>,
+    tool_registry: Arc<ToolRegistry>,
+    provider: Arc<dyn LlmProvider>,
+    daemon_config: Arc<visp_config::DaemonConfig>,
+) -> (Orchestrator, String) {
     let (_cancel_tx, cancel_rx) = mpsc::channel(16);
     let (global_tx, global_rx) = mpsc::channel(256);
     let (_client_tx, client_rx) = mpsc::channel(64);
@@ -3563,30 +3782,11 @@ fn make_orchestrator_for_main_agent(recorder: Arc<RecordingPublisher>) -> (Orche
         .ok();
     let agent_registry = Arc::new(ArcSwap::from_pointee(agent_registry));
 
-    let tool_registry = Arc::new(ToolRegistry::new());
     let rule_engine = Arc::new(RuleEngine::new(&PathBuf::from(".")).unwrap());
     let context_trimmer: Arc<dyn ContextTrimmer + Send + Sync> = Arc::new(NoopTrimmer);
 
-    let provider: Arc<dyn LlmProvider> = Arc::new(visp_llm::mock::MockProvider::new(vec![]));
     let mut providers = HashMap::new();
     providers.insert("Mock/mock-model".to_string(), provider);
-
-    let daemon_config = daemon_config_with_models(vec![visp_config::LlmModelConfig {
-        name: "mock-model".to_string(),
-        protocol: "openai".to_string(),
-        wire: None,
-        provider: Some("Mock".to_string()),
-        model: "mock-model".to_string(),
-        api_key: None,
-        base_url: None,
-        temperature: None,
-        max_tokens: None,
-        max_context_tokens: None,
-        thinking_budget_tokens: None,
-        use_tool: None,
-        image_generation: None,
-        extra: HashMap::new(),
-    }]);
 
     let orch = Orchestrator::new(
         cancel_rx,
@@ -3605,6 +3805,92 @@ fn make_orchestrator_for_main_agent(recorder: Arc<RecordingPublisher>) -> (Orche
     );
 
     (orch, session_id)
+}
+
+/// 记录每次 provider 请求携带的工具名，用于断言主 agent 的工具可见性。
+#[derive(Default)]
+struct CapturingToolsProvider {
+    requests: std::sync::Mutex<Vec<Vec<String>>>,
+}
+
+#[async_trait]
+impl visp_core::provider::LlmProvider for CapturingToolsProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        tools: &[visp_core::message::ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &CancellationToken,
+    ) -> Result<
+        std::pin::Pin<
+            Box<
+                dyn futures::Stream<
+                        Item = Result<visp_core::provider::ChatEvent, visp_core::error::LlmError>,
+                    > + Send,
+            >,
+        >,
+        visp_core::error::LlmError,
+    > {
+        self.requests
+            .lock()
+            .unwrap()
+            .push(tools.iter().map(|t| t.name.clone()).collect());
+        Ok(Box::pin(futures::stream::iter(vec![Ok(
+            visp_core::provider::ChatEvent::Done,
+        )])))
+    }
+}
+
+/// Test: 主 agent 不受 MCP allowed_agents 配置影响，工具恒可见。
+#[tokio::test]
+async fn test_main_agent_mcp_tools_not_filtered_by_allowed_agents() {
+    let recorder = recording_publisher();
+    let capturing = Arc::new(CapturingToolsProvider::default());
+    let provider: Arc<dyn LlmProvider> = capturing.clone();
+
+    let tool_registry = Arc::new(ToolRegistry::new());
+    tool_registry
+        .register(mock_mcp_tool("github-create_issue", "github"))
+        .unwrap();
+
+    // server 名单不含主 agent（default），若误用过滤逻辑则工具会消失
+    let daemon_config = Arc::new(visp_config::DaemonConfig {
+        llm: visp_config::LlmSection {
+            models: vec![mock_model_config()],
+            ..Default::default()
+        },
+        mcp: visp_config::McpConfig {
+            servers: vec![mcp_server_config(
+                "github",
+                vec!["explorer".to_string(), "fixer".to_string()],
+            )],
+        },
+        ..Default::default()
+    });
+
+    let (mut orch, sid) = make_orchestrator_for_main_agent_with(
+        recorder,
+        tool_registry,
+        provider,
+        daemon_config,
+    );
+
+    orch.start_main_agent(&sid, "hello").await;
+
+    let mut captured = None;
+    for _ in 0..100 {
+        if let Some(first) = capturing.requests.lock().unwrap().first().cloned() {
+            captured = Some(first);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let names = captured.expect("main agent provider should be called");
+    assert!(
+        names.contains(&"github-create_issue".to_string()),
+        "主 agent 恒可见 MCP 工具，实际工具表: {names:?}"
+    );
 }
 
 /// 第 1 条：主 session 首次 `start_loop` 成功 → 发一次 `SessionStart`（字段齐备）。

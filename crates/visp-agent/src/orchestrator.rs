@@ -7,7 +7,7 @@
 //! - 管理子 Agent 的创建（spawn_sub_agent）、销毁（handle_done）、取消（cancel_agent）
 //! - 管理 pending_queries 将用户响应路由到对应 agent
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -45,10 +45,44 @@ use visp_observability::{LangfuseSpanConfig, init_span};
 
 use crate::active_agent::{ActiveAgent, ActiveAgentRegistry};
 
-/// 根据 allowed_sub_agents 筛选子 Agent 的工具列表
+/// 从 Daemon 配置提取 `MCP server 名 → allowed_agents` 映射（仅收录非空名单）。
+///
+/// 校验从宽：名单中出现 registry 里不存在的 agent 名只告警，不报错、不移除。
+fn collect_mcp_allowed_agents(
+    config: &DaemonConfig,
+    agent_registry: &AgentRegistry,
+) -> HashMap<String, Vec<String>> {
+    let known: HashSet<&str> = agent_registry.list().iter().map(|a| a.name.as_str()).collect();
+    let mut map = HashMap::new();
+    for server in &config.mcp.servers {
+        if server.allowed_agents.is_empty() {
+            continue;
+        }
+        for agent in &server.allowed_agents {
+            if !known.contains(agent.as_str()) {
+                tracing::warn!(
+                    server = %server.name,
+                    agent = %agent,
+                    "MCP server allowed_agents contains unknown agent name"
+                );
+            }
+        }
+        map.insert(server.name.clone(), server.allowed_agents.clone());
+    }
+    map
+}
+
+/// 根据 allowed_sub_agents 与 MCP `allowed_agents` 筛选子 Agent 的工具列表
+///
+/// - agent 工具：受父 agent 的 `allowed_sub_agents` 约束。
+/// - MCP 工具：按所属 server 的 `allowed_agents` 约束；空/缺省 = 不限制。
+///   每次 spawn 都以「当前被 spawn 的 agent 名」判断，嵌套 spawn 天然逐层生效。
+/// - 主 agent 不经过本函数，恒可见全部工具。
 fn filter_tools_for_sub_agent(
     tool_registry: &ToolRegistry,
     allowed_sub_agents: &[String],
+    agent_name: &str,
+    mcp_allowed_agents: &HashMap<String, Vec<String>>,
 ) -> Arc<ToolRegistry> {
     let filtered = ToolRegistry::new();
     for name in tool_registry.names() {
@@ -61,6 +95,15 @@ fn filter_tools_for_sub_agent(
                         allowed_sub_agents.iter().any(|a| a == tool.name())
                     }
                 }
+                ToolType::Mcp => match tool.mcp_server() {
+                    // 映射中仅收录非空名单；查不到 = 不限制
+                    Some(server) => mcp_allowed_agents
+                        .get(server)
+                        .is_none_or(|allowed| {
+                            allowed.is_empty() || allowed.iter().any(|a| a == agent_name)
+                        }),
+                    None => true,
+                },
                 _ => true,
             };
             if should_include {
@@ -195,6 +238,9 @@ pub struct Orchestrator {
     providers: HashMap<String, Arc<dyn LlmProvider>>,
     /// Daemon 配置（llm.models 等），用于解析 agent 模型 key → LlmModelConfig
     daemon_config: Arc<DaemonConfig>,
+    /// MCP `server 名 → allowed_agents`（仅非空名单），spawn 子 agent 时过滤工具可见性。
+    /// 主 agent 不使用该映射，恒可见全部工具。
+    mcp_allowed_agents: HashMap<String, Vec<String>>,
 }
 
 impl Orchestrator {
@@ -214,6 +260,10 @@ impl Orchestrator {
         providers: HashMap<String, Arc<dyn LlmProvider>>,
         bus: Arc<dyn EventPublisher>,
     ) -> Self {
+        // 从完整 daemon 配置提取 MCP 可见性映射；校验使用启动时的 agent registry 快照
+        //（内置 + 文件 agent 均已加载）。后续 reload 新增的 agent 不再重新校验。
+        let mcp_allowed_agents =
+            collect_mcp_allowed_agents(&daemon_config, &agent_registry.load_full());
         Self {
             cancel_rx,
             global_rx,
@@ -234,6 +284,7 @@ impl Orchestrator {
             agent_config,
             context_trimmer,
             daemon_config,
+            mcp_allowed_agents,
             providers,
         }
     }
@@ -981,8 +1032,12 @@ impl Orchestrator {
         });
 
         let provider = provider.clone();
-        let tool_registry =
-            filter_tools_for_sub_agent(&self.tool_registry, &agent_def.allowed_sub_agents);
+        let tool_registry = filter_tools_for_sub_agent(
+            &self.tool_registry,
+            &agent_def.allowed_sub_agents,
+            &agent_def.name,
+            &self.mcp_allowed_agents,
+        );
         let rule_engine = self.rule_engine.clone();
         let session_mgr = self.session_mgr.clone();
         let mut config = self.agent_config.clone();
