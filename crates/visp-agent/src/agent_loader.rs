@@ -85,6 +85,13 @@ pub fn load_agents_with_stats(
                 if path.extension().and_then(|e| e.to_str()) == Some("md") && path.is_file() {
                     match parse_agent_file(&path) {
                         Ok(def) => {
+                            if def.permission.is_empty() {
+                                tracing::warn!(
+                                    agent = %def.name,
+                                    "agent '{}' has no permission rules; under strict whitelist semantics it cannot use any tools",
+                                    def.name
+                                );
+                            }
                             // For existing agents (e.g. built-in), do field-level merge to
                             // preserve [[agent.builtin]] overrides (model/temperature/steps)
                             // when the .md file doesn't explicitly specify them.
@@ -93,6 +100,7 @@ pub fn load_agents_with_stats(
                                 existing.description = def.description;
                                 existing.mode = def.mode;
                                 existing.permission = def.permission;
+                                existing.allowed_sub_agents = def.allowed_sub_agents;
                                 existing.system_prompt = def.system_prompt;
 
                                 // Only overwrite if .md explicitly provides them:
@@ -139,6 +147,9 @@ pub fn load_agents_with_stats(
 /// model: gpt-4o    # optional
 /// temperature: 0.7 # optional
 /// steps: 50        # optional
+/// allowed_sub_agents: # optional YAML list; empty/absent means no restriction
+///   - explorer
+///   - fixer
 /// ---
 ///
 /// System prompt content (optional)
@@ -171,9 +182,13 @@ fn parse_agent_file(path: &Path) -> Result<AgentDefinition, String> {
     let mut temperature: Option<f32> = None;
     let mut steps: Option<u32> = None;
     let mut permission: Vec<PermissionRule> = Vec::new();
+    let mut allowed_sub_agents: Vec<String> = Vec::new();
 
-    for line in yaml_text.lines() {
-        let line = line.trim();
+    let lines: Vec<&str> = yaml_text.lines().collect();
+    let mut idx = 0;
+    while idx < lines.len() {
+        let line = lines[idx].trim();
+        idx += 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -194,6 +209,35 @@ fn parse_agent_file(path: &Path) -> Result<AgentDefinition, String> {
                 }
                 "steps" => {
                     steps = value.parse::<u32>().ok();
+                }
+                "allowed_sub_agents" => {
+                    // Format: YAML block list
+                    // allowed_sub_agents:
+                    //   - explorer
+                    //   - fixer
+                    if !value.is_empty() {
+                        return Err(format!(
+                            "invalid 'allowed_sub_agents'; expected a YAML list (block form with '-' items), got '{value}'"
+                        ));
+                    }
+                    while idx < lines.len() {
+                        let item = lines[idx].trim();
+                        if item.is_empty() {
+                            idx += 1;
+                            continue;
+                        }
+                        let Some(rest) = item.strip_prefix('-') else {
+                            break;
+                        };
+                        let item = rest.trim().trim_matches('"').trim();
+                        if item.is_empty() {
+                            return Err(
+                                "invalid empty item in 'allowed_sub_agents' list".to_string()
+                            );
+                        }
+                        allowed_sub_agents.push(item.to_string());
+                        idx += 1;
+                    }
                 }
                 "permission" => {
                     // Format: <action> <tool> [pattern]
@@ -243,7 +287,7 @@ fn parse_agent_file(path: &Path) -> Result<AgentDefinition, String> {
         temperature,
         steps,
         permission,
-        allowed_sub_agents: Vec::new(),
+        allowed_sub_agents,
         system_prompt: body,
     })
 }

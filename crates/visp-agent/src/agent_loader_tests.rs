@@ -485,3 +485,67 @@ You are a custom explorer with explicit model.
             .contains("You are a custom explorer with explicit model.")
     );
 }
+
+// ── G4: allowed_sub_agents 解析 + 零规则警告 ─────────────────────────
+
+#[test]
+fn test_parse_allowed_sub_agents() {
+    let dir = std::env::temp_dir().join(format!("agent_test_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let content = r#"---
+name: my-agent
+description: Agent with restricted sub agents
+mode: all
+allowed_sub_agents:
+  - explorer
+  - fixer
+---
+
+You orchestrate.
+"#;
+    let path = write_agent_file(&dir, "my-agent.md", content);
+    let def = parse_agent_file(&path).unwrap();
+
+    assert_eq!(
+        def.allowed_sub_agents,
+        vec!["explorer".to_string(), "fixer".to_string()]
+    );
+}
+
+#[test]
+fn test_parse_allowed_sub_agents_default_empty() {
+    let dir = std::env::temp_dir().join(format!("agent_test_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let content = r#"---
+name: no-restriction
+mode: all
+---
+"#;
+    let path = write_agent_file(&dir, "no-restriction.md", content);
+    let def = parse_agent_file(&path).unwrap();
+
+    assert!(def.allowed_sub_agents.is_empty());
+}
+
+#[test]
+fn test_parse_allowed_sub_agents_invalid_type_rejected() {
+    let dir = std::env::temp_dir().join(format!("agent_test_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let content = r#"---
+name: bad-list
+mode: all
+allowed_sub_agents: explorer
+---
+"#;
+    let path = write_agent_file(&dir, "bad-list.md", content);
+    let result = parse_agent_file(&path);
+
+    assert!(result.is_err());
+    assert!(
+        result.unwrap_err().contains("allowed_sub_agents"),
+        "error should mention allowed_sub_agents"
+    );
+}
