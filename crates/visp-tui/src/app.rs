@@ -1874,6 +1874,16 @@ impl AppState {
     /// 匹配条件：tool_name == agent_name 且尚未关联 session。
     /// 幂等：已升级的 AgentCall 不会被重复处理（sub_session_id 已设置）。
     fn try_upgrade_toolcall_to_agentcall(&mut self, agent_name: &str, session_id: &str) {
+        // 幂等守卫 2：该 session 已绑定过某个 AgentCall 时直接跳过。
+        // 否则同一 session 的后续帧会把同名的其他 ToolCall 抢绑到本 session
+        // （两个并行同名子 agent 时，第二个块会显示第一个块的 session id）。
+        let already_bound = self.tab_bar.tabs[0]
+            .messages
+            .iter()
+            .any(|m| m.sub_session_id.as_deref() == Some(session_id));
+        if already_bound {
+            return;
+        }
         if let Some(main_msg) = self.tab_bar.tabs[0].messages.iter_mut().find(|m| {
             matches!(&m.line_type, LineType::ToolCall { name } if name == agent_name)
                 && m.sub_session_id.is_none()

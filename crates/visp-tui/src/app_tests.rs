@@ -2629,6 +2629,44 @@ fn test_route_frame_sub_agent_does_not_convert_completed_toolcall() {
 }
 
 #[test]
+fn test_route_frame_second_frame_does_not_steal_second_toolcall() {
+    // 两个同名并行子 agent：第一个 session 的后续帧不得把第二个 ToolCall
+    // 抢绑到自己的 session id（否则两个块显示同一 session id）。
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.route_frame(tool_call(
+        "explorer",
+        "call-1",
+        r#"{"prompt":"task A"}"#,
+    ));
+    app.route_frame(tool_call(
+        "explorer",
+        "call-2",
+        r#"{"prompt":"task B"}"#,
+    ));
+
+    // 子 agent A：首帧绑定 ToolCall#1
+    app.route_frame(make_text_delta_frame("sid-A", "explorer", "a1"));
+    // 子 agent A：第二帧——修复前会把 ToolCall#2 抢绑到 sid-A
+    app.route_frame(make_text_delta_frame("sid-A", "explorer", "a2"));
+    // 子 agent B：首帧绑定 ToolCall#2
+    app.route_frame(make_text_delta_frame("sid-B", "explorer", "b1"));
+
+    assert_eq!(
+        app.tab_bar.tabs[0].messages[0].sub_session_id.as_deref(),
+        Some("sid-A")
+    );
+    assert_eq!(
+        app.tab_bar.tabs[0].messages[1].sub_session_id.as_deref(),
+        Some("sid-B")
+    );
+    // 两个块都已升级为 AgentCall
+    assert!(matches!(
+        &app.tab_bar.tabs[0].messages[1].line_type,
+        LineType::AgentCall { name } if name == "explorer"
+    ));
+}
+
+#[test]
 fn test_route_frame_thinking_first_then_text_upgrades_toolcall() {
     // 子 agent 首帧是 ThinkingBlock（无 agent_name），
     // 第二帧 TextDelta 带 agent_name，应延迟升级 ToolCall -> AgentCall
