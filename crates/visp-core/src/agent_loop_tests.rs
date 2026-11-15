@@ -5002,3 +5002,64 @@ async fn test_pre_tool_use_not_emitted_on_truncated_arguments() {
         "truncated arguments should still emit a Truncated ToolCallResult"
     );
 }
+
+/// 子 agent 输出 `[USER_QUERY]` 时必须降级为 `[BLOCKED]` 终结结果：
+/// 不发 UserQuery 事件（无人应答会挂到父 agent 委派超时），
+/// 而是以 Done 结束并把问题/选项写进最终 assistant 消息供父 agent 决策。
+#[serial]
+#[tokio::test]
+async fn test_subagent_user_query_downgraded_to_blocked() {
+    let (session_mgr, sid, mut ctx) = make_loop_env();
+    ctx.agent_kind = AgentKind::Sub;
+    ctx.depth = 1;
+
+    let marker_text =
+        "Need a decision.\n[USER_QUERY]\nWhich database?\n- SQLite\n- PostgreSQL[/USER_QUERY]";
+    let provider = StdArc::new(SimpleProvider::new(vec![vec![
+        ChatEvent::TextDelta(marker_text.into()),
+        ChatEvent::Done,
+    ]]));
+    let registry = StdArc::new(ToolRegistry::new());
+    let observed = session_mgr.clone();
+
+    let events = run_loop_capture(
+        provider,
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("do the task"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::UserQuery { .. })),
+        "sub-agent must not emit UserQuery events"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done)),
+        "sub-agent must finish with Done so the parent delegation resolves"
+    );
+
+    let session = observed.get(&sid).unwrap();
+    assert_eq!(session.status, SessionStatus::Completed);
+
+    let final_content = session
+        .history
+        .iter()
+        .rev()
+        .find(|m| m.role == crate::message::Role::Assistant && !m.content.is_empty())
+        .map(|m| m.content.clone())
+        .expect("blocked assistant message should be saved");
+    assert!(
+        final_content.starts_with("[BLOCKED]"),
+        "final content must start with [BLOCKED], got: {final_content}"
+    );
+    assert!(final_content.contains("Which database?"));
+    assert!(final_content.contains("PostgreSQL"));
+    assert!(final_content.contains("Need a decision."));
+}
+

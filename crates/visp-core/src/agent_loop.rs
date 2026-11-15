@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use crate::ProviderMetadata;
 use crate::agent::{
-    AgentConfig, AgentEvent, AgentLoopContext, AgentMessage, Envelope, PermissionKind,
-    ToolExecResult, ToolOutcome, UserQueryResult, cleanup_orphan_tool_uses, extract_thinking_text,
-    format_tool_args, llm_error_to_code, parse_user_query_marker, render_tool_guide,
-    strip_user_query_marker,
+    AgentConfig, AgentEvent, AgentKind, AgentLoopContext, AgentMessage, Envelope, PermissionKind,
+    ToolExecResult, ToolOutcome, UserQueryMarker, UserQueryResult, cleanup_orphan_tool_uses,
+    extract_thinking_text, format_tool_args, llm_error_to_code, parse_user_query_marker,
+    render_tool_guide, strip_user_query_marker,
 };
 use crate::error::AgentErrorCode;
 use crate::error::LlmError;
@@ -276,6 +276,7 @@ async fn setup_iteration(
         &ctx.history,
         &ctx.working_dir,
         &date_str,
+        ctx.agent_kind,
         Some(ctx.config.max_context_tokens),
         ctx.config.max_tokens,
         ctx.context_trimmer.as_ref(),
@@ -656,6 +657,31 @@ fn provider_claims_tool_calls(meta: Option<&ProviderMetadata>) -> bool {
     })
 }
 
+/// Render a sub-agent's `[USER_QUERY]` question as a terminal `[BLOCKED]`
+/// result: the question, the options considered, and the text produced before
+/// the marker, so the parent agent can decide on its behalf.
+fn format_blocked_user_query(clean_text: &str, marker: &UserQueryMarker) -> String {
+    let mut text = String::from("[BLOCKED] ");
+    if clean_text.is_empty() {
+        text.push_str(&marker.message);
+    } else {
+        text.push_str(clean_text);
+        text.push_str("\n\n");
+        text.push_str(&marker.message);
+    }
+    if !marker.options.is_empty() {
+        text.push_str("\n\nOptions considered:");
+        for option in &marker.options {
+            text.push_str("\n- ");
+            text.push_str(option);
+        }
+    }
+    if marker.allow_other {
+        text.push_str("\n\n(A free-form \"Other\" answer was also allowed.)");
+    }
+    text
+}
+
 /// Drain pending sub-agent spawns into error ToolExecResults.
 /// Used on cancel/inbox-close paths to prevent orphan tool_uses.
 /// f. Handle stream result: check [USER_QUERY] marker or return Done/Continue
@@ -716,6 +742,81 @@ async fn handle_stream_result(
                     let _ = sm.finish_loop(sid, SessionStatus::Error);
                     return Err(());
                 }
+            }
+
+            // Sub-agents cannot reach the user: a [USER_QUERY] marker would never
+            // be answered (the event is not forwarded to the orchestrator), so the
+            // sub-agent loop would hang until the parent's delegation timeout.
+            // Downgrade the question to a final `[BLOCKED]` result that the parent
+            // agent can read and act on. Primary agents keep the dialog path below.
+            if ctx.agent_kind == AgentKind::Sub {
+                let blocked_text = format_blocked_user_query(&clean_text, &marker);
+                tracing::warn!(
+                    session_id = %sid,
+                    question = %marker.message,
+                    "sub-agent emitted a [USER_QUERY] marker; downgraded to [BLOCKED] result"
+                );
+
+                let mut blocked_msg = Message::assistant_with_metadata(
+                    blocked_text.clone(),
+                    provider_metadata.clone(),
+                );
+                blocked_msg.extra_blocks = if thinking_blocks.is_empty() {
+                    None
+                } else {
+                    Some(thinking_blocks.clone())
+                };
+                blocked_msg.actual_tokens_input = Some(input_tokens);
+                blocked_msg.actual_tokens_output = Some(output_tokens);
+                blocked_msg.actual_cache_read = Some(cache_read_input_tokens);
+                blocked_msg.actual_cache_write = Some(cache_creation_input_tokens);
+                ctx.history.push(blocked_msg.clone());
+                if let Err(e) = sm.append_message(sid, blocked_msg) {
+                    send_event(
+                        tx,
+                        sm,
+                        sid,
+                        &ctx.global_tx,
+                        &ctx.session_id,
+                        AgentEvent::Error {
+                            code: AgentErrorCode::Internal,
+                            message: format!("Failed to append assistant message: {e}"),
+                        },
+                    )
+                    .await?;
+                    let _ = sm.finish_loop(sid, SessionStatus::Error);
+                    return Err(());
+                }
+
+                // Terminate as a normal final answer: the orchestrator only
+                // resolves the parent's delegation on `Done`, so send it here.
+                send_event(
+                    tx,
+                    sm,
+                    sid,
+                    &ctx.global_tx,
+                    &ctx.session_id,
+                    AgentEvent::UsageInfo {
+                        input_tokens,
+                        output_tokens,
+                        tool_calls: total_tool_calls,
+                        cache_creation_input_tokens,
+                        cache_read_input_tokens,
+                        cost,
+                    },
+                )
+                .await?;
+                send_event(
+                    tx,
+                    sm,
+                    sid,
+                    &ctx.global_tx,
+                    &ctx.session_id,
+                    AgentEvent::Done,
+                )
+                .await?;
+                let _ = sm.finish_loop(sid, SessionStatus::Completed);
+                return Ok(StreamDecision::Done);
             }
 
             // Save text message if present

@@ -303,7 +303,11 @@ impl crate::tool::Tool for AgentTool {
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "The detailed, self-contained task to delegate to the sub-agent"
+                    "description": "The detailed, self-contained task to delegate to the sub-agent. \
+If a sub-agent result starts with [BLOCKED], answer the question from your own context \
+and re-dispatch the remaining task with the answer included; if you cannot answer, \
+escalate to the user via your own [USER_QUERY]. Avoid batching a decision-dependent task \
+with long-running independent tasks in the same parallel dispatch."
                 }
             },
             "required": ["prompt"]

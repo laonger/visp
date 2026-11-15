@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::AgentKind;
 use crate::context::ContextTrimmer;
 use crate::message::Role;
 use std::path::Path;
@@ -39,6 +40,7 @@ fn test_system_message() {
         &[],
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -71,6 +73,7 @@ fn test_history_order() {
         &history,
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -96,6 +99,7 @@ fn test_empty_rules() {
         &[],
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -114,6 +118,7 @@ fn test_empty_template() {
         &[],
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -136,6 +141,7 @@ fn test_empty_both() {
         &[],
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -161,6 +167,7 @@ fn test_skip_context_messages_filtered() {
         &history,
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -182,6 +189,54 @@ fn test_user_query_instruction_present() {
 }
 
 #[test]
+fn test_sub_agent_prompt_forbids_user_query() {
+    let trimmer = MockTrimmer::new();
+    let messages = PromptBuilder::build(
+        "You are helpful",
+        "",
+        &[],
+        Path::new("/tmp"),
+        "2026-06-09",
+        AgentKind::Sub,
+        None,
+        4096,
+        &trimmer,
+    );
+    let system = &messages[0].content;
+    assert!(
+        system.contains("[BLOCKED]"),
+        "sub-agent prompt must explain the [BLOCKED] escalation path"
+    );
+    assert!(
+        !system.contains("[USER_QUERY]"),
+        "sub-agent prompt must not mention the [USER_QUERY] marker"
+    );
+    assert!(
+        system.contains("Assumption:"),
+        "sub-agent prompt must tell the agent to record assumptions"
+    );
+}
+
+#[test]
+fn test_primary_prompt_keeps_user_query_instruction() {
+    let trimmer = MockTrimmer::new();
+    let messages = PromptBuilder::build(
+        "You are helpful",
+        "",
+        &[],
+        Path::new("/tmp"),
+        "2026-06-09",
+        AgentKind::Primary,
+        None,
+        4096,
+        &trimmer,
+    );
+    let system = &messages[0].content;
+    assert!(system.contains("[USER_QUERY]"));
+    assert!(!system.contains("[BLOCKED]"));
+}
+
+#[test]
 fn test_build_no_context_trimming() {
     let trimmer = MockTrimmer::new();
     let history = vec![
@@ -195,6 +250,7 @@ fn test_build_no_context_trimming() {
         &history,
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -219,6 +275,7 @@ fn test_build_with_context_trimming() {
         &history,
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         Some(3000),
         4096,
         &trimmer,
@@ -242,6 +299,7 @@ fn test_build_passes_through_tool_output_when_no_trimming() {
         &history,
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,
@@ -268,6 +326,7 @@ fn test_build_skip_context_excluded() {
         &history,
         Path::new("/tmp"),
         "2026-06-09",
+        AgentKind::Primary,
         None,
         4096,
         &trimmer,

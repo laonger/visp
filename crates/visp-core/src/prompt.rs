@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::agent::AgentKind;
 use crate::message::Message;
 
 pub struct PromptBuilder;
@@ -39,6 +40,17 @@ How should we fix this bug?\n\
 - One [USER_QUERY] marker must contain exactly ONE question. If you have multiple questions, ask them one at a time and wait for the user's answer before asking the next.\n\
 - An \"Other\" button is always shown for free-form input";
 
+/// 子 agent 专用：不允许向用户提问（无 UI 通道），改为自行假设或 `[BLOCKED]` 上报。
+const SUB_AGENT_INSTRUCTION: &str = "\n\n## IMPORTANT: You are a sub-agent\n\
+\n\
+You are a sub-agent. Do NOT emit any user-query marker - you cannot reach the user directly.\n\
+\n\
+When you face ambiguity:\n\
+1) Prefer making a reasonable decision yourself and record it as an explicit \"Assumption:\" note in your final result.\n\
+2) Only if you truly cannot proceed, end your final response with a section starting with `[BLOCKED]` describing the question, the options you considered, and all progress completed so far, so the parent agent can decide.\n\
+\n\
+Never end with an open-ended question.";
+
 #[allow(clippy::too_many_arguments)]
 impl PromptBuilder {
     pub fn build(
@@ -47,16 +59,21 @@ impl PromptBuilder {
         history: &[Message],
         working_dir: &Path,
         date_str: &str,
+        agent_kind: AgentKind,
         max_context_tokens: Option<u32>,
         output_tokens: u32,
         trimmer: &dyn crate::context::ContextTrimmer,
     ) -> Vec<Message> {
+        let kind_instruction = match agent_kind {
+            AgentKind::Primary => USER_QUERY_INSTRUCTION,
+            AgentKind::Sub => SUB_AGENT_INSTRUCTION,
+        };
         let mut system_content = match (system_template.is_empty(), rules.is_empty()) {
-            (true, true) => USER_QUERY_INSTRUCTION.trim_start().to_string(),
-            (true, false) => format!("## Instructions\n\n{rules}{USER_QUERY_INSTRUCTION}"),
-            (false, true) => format!("{system_template}{USER_QUERY_INSTRUCTION}"),
+            (true, true) => kind_instruction.trim_start().to_string(),
+            (true, false) => format!("## Instructions\n\n{rules}{kind_instruction}"),
+            (false, true) => format!("{system_template}{kind_instruction}"),
             (false, false) => {
-                format!("{system_template}\n\n## Instructions\n\n{rules}{USER_QUERY_INSTRUCTION}")
+                format!("{system_template}\n\n## Instructions\n\n{rules}{kind_instruction}")
             }
         };
 
