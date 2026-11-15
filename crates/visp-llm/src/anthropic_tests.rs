@@ -1834,8 +1834,8 @@ impl AnthropicCompatProfile for NoCacheProfile {
     }
 }
 
-fn assert_default_profile(profile: &dyn AnthropicCompatProfile) {
-    assert_eq!(profile.default_base_url(), None);
+fn assert_default_profile(profile: &dyn AnthropicCompatProfile, expected_base_url: Option<&str>) {
+    assert_eq!(profile.default_base_url(), expected_base_url);
     assert_eq!(
         profile.cache_marker_strategy(),
         CacheMarkerStrategy::InMessages
@@ -1848,8 +1848,8 @@ fn assert_default_profile(profile: &dyn AnthropicCompatProfile) {
 
 #[test]
 fn test_profile_trait_defaults() {
-    assert_default_profile(&OfficialProfile::new());
-    assert_default_profile(&GenericProfile::new());
+    assert_default_profile(&OfficialProfile::new(), Some("https://api.anthropic.com"));
+    assert_default_profile(&GenericProfile::new(), None);
 }
 
 fn profile_request_config() -> LlmConfig {

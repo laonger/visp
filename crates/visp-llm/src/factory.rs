@@ -20,6 +20,7 @@ use visp_core::provider::LlmProvider;
 use crate::aliyun::AliyunProvider;
 use crate::anthropic::AnthropicProvider;
 use crate::anthropic::profile::AnthropicCompatProfile;
+use crate::anthropic::profiles as anthropic_profiles;
 use crate::anthropic::profiles::OfficialProfile;
 use crate::bigmodel::BigModelProvider;
 use crate::openai::OpenAiProvider;
@@ -70,9 +71,9 @@ pub fn create_llm_provider(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvide
         .wire
         .unwrap_or_else(|| default_wire(&config.protocol));
     match wire {
-        // vendor + anthropic wire 必须显式 base_url；官方 anthropic 协议
-        // 允许使用默认端点（与 build_anthropic 现状一致）。
-        Wire::Anthropic => build_anthropic_with_wire(config, config.protocol != "anthropic"),
+        // vendor + anthropic wire 同样走 Anthropic 报文；base_url 由 Profile
+        // 默认端点兜底，generic（无默认端点）仍需显式配置。
+        Wire::Anthropic => build_anthropic_with_wire(config),
         Wire::OpenAi => builder(config, wire),
     }
 }
@@ -167,32 +168,54 @@ fn build_aliyun(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvid
 }
 
 fn build_anthropic(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
-    build_anthropic_with_wire(config, false)
+    build_anthropic_with_wire(config)
+}
+
+/// 由 vendor 选择 Anthropic Profile。
+///
+/// `config.provider` 命中已知厂商时优先；否则按 `config.protocol` 分发
+/// （存量配置通常只写 protocol）。两者都未知（含 `anthropic` 自身）→
+/// [`OfficialProfile`] 兜底。
+fn anthropic_profile(config: &LlmModelConfig) -> Box<dyn AnthropicCompatProfile> {
+    let explicit_provider = config.provider.as_deref().map(str::to_ascii_lowercase);
+    let vendor = match explicit_provider.as_deref() {
+        Some(vendor @ ("ark" | "bigmodel" | "deepseek" | "kimi" | "opencode" | "generic")) => {
+            vendor.to_string()
+        }
+        _ => config.protocol.to_ascii_lowercase(),
+    };
+    match vendor.as_str() {
+        "ark" => Box::new(anthropic_profiles::ArkProfile::new()),
+        "bigmodel" => Box::new(anthropic_profiles::BigModelProfile::new()),
+        "deepseek" => Box::new(anthropic_profiles::DeepSeekProfile::new()),
+        "kimi" => Box::new(anthropic_profiles::KimiProfile::new()),
+        "opencode" => Box::new(anthropic_profiles::OpencodeProfile::new()),
+        "generic" => Box::new(anthropic_profiles::GenericProfile::new()),
+        _ => Box::new(OfficialProfile::new()),
+    }
 }
 
 /// Anthropic Messages 报文构造路径。
 ///
-/// `must_have_base_url` 为真时强制显式 base_url（vendor + anthropic wire
-/// 场景：厂商提供的是 Messages 兼容端点，无官方默认端点可回落）。
-fn build_anthropic_with_wire(
-    config: &LlmModelConfig,
-    must_have_base_url: bool,
-) -> Result<Arc<dyn LlmProvider>, String> {
+/// base_url 三级解析：显式 `config.base_url` → Profile `default_base_url()`
+/// → 报错（仅 `generic` 等无默认端点的 vendor 会走到第三级）。
+fn build_anthropic_with_wire(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "ANTHROPIC_API_KEY")?;
-    let base_url = if must_have_base_url {
-        Some(require_base_url(config)?)
-    } else {
-        config.base_url.clone()
-    };
-    // 步骤 2a：接入 Profile 扩展点；分发到厂商 Profile 由步骤 4a 落地，
-    // 当前所有 anthropic wire 场景统一使用 official 行为（= 重构前行为）。
-    let profile: Box<dyn AnthropicCompatProfile> = Box::new(OfficialProfile::new());
-    let provider = match base_url {
-        Some(base_url) => AnthropicProvider::with_base_url(api_key, base_url, profile),
-        None => AnthropicProvider::new(api_key, profile),
-    };
+    let profile = anthropic_profile(config);
+    let base_url = config
+        .base_url
+        .clone()
+        .or_else(|| profile.default_base_url().map(str::to_string))
+        .ok_or_else(|| {
+            format!(
+                "generic wire requires explicit base_url for protocol '{}' \
+                 (configure base_url in daemon.toml)",
+                config.protocol
+            )
+        })?;
+    let provider = AnthropicProvider::with_base_url(api_key, base_url, profile);
     Ok(Arc::new(provider.with_provider_metadata(
-        "anthropic",
+        &config.protocol,
         config.provider.clone(),
         "anthropic",
     )))

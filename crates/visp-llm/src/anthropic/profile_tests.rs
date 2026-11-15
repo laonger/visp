@@ -61,7 +61,10 @@ fn ephemeral() -> serde_json::Value {
 
 #[test]
 fn test_default_base_urls_per_vendor() {
-    assert_eq!(OfficialProfile::new().default_base_url(), None);
+    assert_eq!(
+        OfficialProfile::new().default_base_url(),
+        Some("https://api.anthropic.com")
+    );
     assert_eq!(GenericProfile::new().default_base_url(), None);
 
     assert_eq!(

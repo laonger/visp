@@ -35,7 +35,9 @@ pub type ExtraHeaders = Vec<(String, String)>;
 /// Anthropic 兼容 Provider 的厂商差异扩展点。
 ///
 /// 全部方法带默认实现，默认即 Anthropic 官方行为；子类（Profile）按需覆盖。
-pub trait AnthropicCompatProfile: Send + Sync {
+///
+/// 继承 [`std::any::Any`] 以便测试对工厂挂载的 Profile 做 `TypeId` 校验。
+pub trait AnthropicCompatProfile: Send + Sync + std::any::Any {
     /// 厂商默认端点；`None` = 必须显式配置（generic）。
     ///
     /// 优先级：`config.base_url` 优先 → Profile 默认 → 均无则报必填错。

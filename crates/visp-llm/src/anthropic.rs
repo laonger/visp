@@ -668,6 +668,18 @@ impl AnthropicProvider {
         &self.wire
     }
 
+    /// 已挂载 Profile 的 `TypeId`（测试用：校验工厂按 vendor 分发）。
+    #[cfg(test)]
+    pub(crate) fn profile_type_id(&self) -> std::any::TypeId {
+        self.profile.as_ref().type_id()
+    }
+
+    /// 构造期解析出的 base_url（测试用：校验三级解析结果）。
+    #[cfg(test)]
+    pub(crate) fn base_url_for_test(&self) -> &str {
+        &self.api_url
+    }
+
     /// 构建请求头：基础头 + Profile 在**每个请求**返回的额外头（per-session）。
     fn build_request_headers(&self, config: &LlmConfig) -> reqwest::header::HeaderMap {
         let mut headers = build_anthropic_headers(&self.api_key);
