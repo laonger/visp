@@ -443,7 +443,9 @@ async fn test_tool_execution_records_duration_ms_in_history() {
     let sid = session.id.clone();
     let trimmer: std::sync::Arc<dyn crate::context::ContextTrimmer + Send + Sync> =
         std::sync::Arc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let provider: std::sync::Arc<dyn LlmProvider> = std::sync::Arc::new(OneToolCallProvider {
         call_count: AtomicUsize::new(0),
@@ -2523,7 +2525,9 @@ async fn test_tool_execute_success_level_default() {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let provider: StdArc<dyn LlmProvider> = StdArc::new(OneToolCallProvider {
         call_count: AtomicUsize::new(0),
@@ -2641,7 +2645,9 @@ async fn test_tool_execute_error_level_error_with_status_message() {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let provider: StdArc<dyn LlmProvider> = StdArc::new(ErrorToolProvider {
         call_count: AtomicUsize::new(0),
@@ -2723,7 +2729,9 @@ async fn test_tool_execute_duration_ms_uses_authoritative_value() {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     // Use the tool that records duration in history
     let provider: StdArc<dyn LlmProvider> = StdArc::new(OneToolCallProvider {
@@ -2854,7 +2862,9 @@ async fn test_tool_execute_is_error_true_on_failure() {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let provider: StdArc<dyn LlmProvider> = StdArc::new(ErrorToolProvider {
         call_count: AtomicUsize::new(0),
@@ -2981,7 +2991,9 @@ async fn test_no_task_name_interception() {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let provider: StdArc<dyn LlmProvider> = StdArc::new(TaskNameProvider {
         call_count: AtomicUsize::new(0),
@@ -3100,7 +3112,9 @@ async fn test_cancel_aborts_agent_tool() {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
     let cancel_token = ctx.cancel_token.clone();
 
     let provider: StdArc<dyn LlmProvider> = StdArc::new(SlowToolProvider {
@@ -3278,7 +3292,9 @@ async fn run_image_marker_agent(
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let rule_engine = StdArc::new(RuleEngine::new(Path::new("/tmp")).unwrap());
     let registry = ToolRegistry::new();
@@ -4413,7 +4429,9 @@ async fn test_malformed_arguments_do_not_trigger_doom_loop() {
     let sid = session.id.clone();
     let trimmer: std::sync::Arc<dyn crate::context::ContextTrimmer + Send + Sync> =
         std::sync::Arc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     let provider: std::sync::Arc<dyn LlmProvider> = std::sync::Arc::new(MalformedArgsProvider {
         call_count: AtomicUsize::new(0),
@@ -4474,7 +4492,9 @@ async fn test_empty_arguments_normalized_for_parameterless_tool() {
     let sid = session.id.clone();
     let trimmer: std::sync::Arc<dyn crate::context::ContextTrimmer + Send + Sync> =
         std::sync::Arc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
 
     // Iteration 1: tool call with empty arguments; iteration 2: stop.
     let provider: std::sync::Arc<dyn LlmProvider> = std::sync::Arc::new(SimpleProvider::new(vec![
@@ -4654,7 +4674,11 @@ fn make_loop_env() -> (StdArc<SessionManager>, String, AgentLoopContext) {
     let sid = session.id.clone();
     let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
         StdArc::new(Phase2MockTrimmer);
-    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+    // Mirror the real default primary agent: explicit `*: Allow` (the gate is a
+    // strict whitelist, so `None` would deny every tool).
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
     (session_mgr, sid, ctx)
 }
 
@@ -5067,3 +5091,377 @@ async fn test_subagent_user_query_downgraded_to_blocked() {
     assert!(final_content.contains("Need a decision."));
 }
 
+// ── G1: pre-execution permission gate ─────────────────────────────────
+
+/// Mock tool that records how many times it was executed and can opt into
+/// requiring approval. `tool_type` lets a test register it as an agent tool.
+struct PermissionMockTool {
+    name: &'static str,
+    tool_type: crate::tool::ToolType,
+    requires_approval: bool,
+    calls: StdArc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::tool::Tool for PermissionMockTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        "permission gate mock tool"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({})
+    }
+    fn requires_approval(&self) -> bool {
+        self.requires_approval
+    }
+    fn tool_type(&self) -> crate::tool::ToolType {
+        self.tool_type
+    }
+    async fn execute(
+        &self,
+        _: serde_json::Value,
+        _: &crate::tool::ToolContext,
+    ) -> crate::tool::ToolResult {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        crate::tool::ToolResult::success("executed")
+    }
+}
+
+fn permission_rule(
+    permission: &str,
+    pattern: &str,
+    action: crate::agent_definition::PermissionAction,
+) -> crate::agent_definition::PermissionRule {
+    crate::agent_definition::PermissionRule {
+        permission: permission.into(),
+        pattern: pattern.into(),
+        action,
+    }
+}
+
+fn allow_all_rules() -> std::sync::Arc<Vec<crate::agent_definition::PermissionRule>> {
+    std::sync::Arc::new(vec![permission_rule(
+        "*",
+        "*",
+        crate::agent_definition::PermissionAction::Allow,
+    )])
+}
+
+fn tool_results_of(events: &[AgentEvent]) -> Vec<(String, String, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallResult {
+                tool_name,
+                content,
+                is_error,
+                ..
+            } => Some((tool_name.clone(), content.clone(), *is_error)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 两轮 provider：首轮请求 `tool`，次轮返回一段正文（证明循环继续）。
+fn one_tool_then_text(tool: &str) -> StdArc<dyn LlmProvider> {
+    StdArc::new(SimpleProvider::new(vec![
+        vec![
+            ChatEvent::ToolCall {
+                id: format!("call_{tool}"),
+                name: tool.into(),
+                arguments: "{}".into(),
+            },
+            ChatEvent::Done,
+        ],
+        vec![
+            ChatEvent::TextDelta("recovered".into()),
+            ChatEvent::Done,
+        ],
+    ]))
+}
+
+/// 测试 G1-1：permission_rules 为 None → 严格白名单拒绝，工具不执行。
+#[serial]
+#[tokio::test]
+async fn test_permission_gate_none_rules_denies_all_tools() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = None;
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "read_file",
+            tool_type: crate::tool::ToolType::Builtin,
+            requires_approval: false,
+            calls: calls.clone(),
+        }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_text("read_file"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("read it"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1, "expected one ToolCallResult event");
+    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(results[0].2, "permission denial must be is_error");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "tool must not execute");
+}
+
+/// 测试 G1-2：permission_rules 为空列表 → 同样全部拒绝。
+#[serial]
+#[tokio::test]
+async fn test_permission_gate_empty_rules_denies_all_tools() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = Some(std::sync::Arc::new(Vec::new()));
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "read_file",
+            tool_type: crate::tool::ToolType::Builtin,
+            requires_approval: false,
+            calls: calls.clone(),
+        }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_text("read_file"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("read it"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(results[0].2);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// 测试 G1-3：显式 deny 规则 → 不执行、不弹审批，循环继续。
+#[serial]
+#[tokio::test]
+async fn test_permission_gate_deny_rule_skips_approval_and_continues() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = Some(std::sync::Arc::new(vec![permission_rule(
+        "read_file",
+        "*",
+        crate::agent_definition::PermissionAction::Deny,
+    )]));
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "read_file",
+            tool_type: crate::tool::ToolType::Builtin,
+            requires_approval: true,
+            calls: calls.clone(),
+        }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_text("read_file"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("read it"),
+        ApprovalAction::Select(0),
+    )
+    .await;
+
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(results[0].2);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "tool must not execute");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::UserQuery { .. })),
+        "permission denial must not open the approval dialog"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TextDelta(t) if t == "recovered")),
+        "loop must continue after a permission denial"
+    );
+}
+
+/// 测试 G1-4：allow 规则 → 进入原有执行/审批流程。
+#[serial]
+#[tokio::test]
+async fn test_permission_gate_allow_rule_executes_tool() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = Some(std::sync::Arc::new(vec![permission_rule(
+        "read_file",
+        "*",
+        crate::agent_definition::PermissionAction::Allow,
+    )]));
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "read_file",
+            tool_type: crate::tool::ToolType::Builtin,
+            requires_approval: false,
+            calls: calls.clone(),
+        }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_text("read_file"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("read it"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].1, "executed");
+    assert!(!results[0].2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "allowed tool must execute");
+}
+
+/// 测试 G1-5：agent 工具走伪键 `agent` 轮，普通工具走通配轮。
+#[serial]
+#[tokio::test]
+async fn test_permission_gate_agent_tool_uses_agent_pseudo_key() {
+    let rules = std::sync::Arc::new(vec![
+        permission_rule("*", "*", crate::agent_definition::PermissionAction::Allow),
+        permission_rule("agent", "*", crate::agent_definition::PermissionAction::Deny),
+    ]);
+
+    // Agent 工具被 agent: Deny 拒掉
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = Some(rules.clone());
+    let agent_calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "explorer",
+            tool_type: crate::tool::ToolType::Agent,
+            requires_approval: false,
+            calls: agent_calls.clone(),
+        }))
+        .unwrap();
+    let events = run_loop_capture(
+        one_tool_then_text("explorer"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("delegate"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(results[0].2);
+    assert_eq!(agent_calls.load(Ordering::SeqCst), 0);
+
+    // 普通工具走 `*: Allow`
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = Some(rules);
+    let builtin_calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "read_file",
+            tool_type: crate::tool::ToolType::Builtin,
+            requires_approval: false,
+            calls: builtin_calls.clone(),
+        }))
+        .unwrap();
+    let events = run_loop_capture(
+        one_tool_then_text("read_file"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("read"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+    let results = tool_results_of(&events);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].1, "executed");
+    assert!(!results[0].2);
+    assert_eq!(builtin_calls.load(Ordering::SeqCst), 1);
+}
+
+/// 测试 G1-6：拒绝结果通过既有 ToolCallResult 通道发出（Failure 样式）。
+#[serial]
+#[tokio::test]
+async fn test_permission_gate_emits_tool_result_event_on_denial() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.permission_rules = Some(std::sync::Arc::new(vec![permission_rule(
+        "bash",
+        "*",
+        crate::agent_definition::PermissionAction::Deny,
+    )]));
+    let calls = StdArc::new(AtomicUsize::new(0));
+    let registry = StdArc::new(ToolRegistry::new());
+    registry
+        .register(StdArc::new(PermissionMockTool {
+            name: "bash",
+            tool_type: crate::tool::ToolType::Builtin,
+            requires_approval: false,
+            calls: calls.clone(),
+        }))
+        .unwrap();
+
+    let events = run_loop_capture(
+        one_tool_then_text("bash"),
+        registry,
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user("run"),
+        ApprovalAction::Ignore,
+    )
+    .await;
+
+    let denied = events.iter().find_map(|e| match e {
+        AgentEvent::ToolCallResult {
+            call_id,
+            tool_name,
+            content,
+            is_error,
+            outcome,
+        } if tool_name == "bash" => Some((
+            call_id.clone(),
+            content.clone(),
+            *is_error,
+            *outcome,
+        )),
+        _ => None,
+    });
+    let (call_id, content, is_error, outcome) =
+        denied.expect("denial must emit a ToolCallResult event");
+    assert_eq!(call_id, "call_bash");
+    assert!(content.starts_with("Permission denied by agent rules:"));
+    assert!(is_error);
+    assert_eq!(outcome, ToolOutcome::Failure, "reuse existing error style");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

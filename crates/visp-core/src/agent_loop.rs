@@ -10,6 +10,7 @@ use crate::agent::{
     extract_thinking_text, format_tool_args, llm_error_to_code, parse_user_query_marker,
     render_tool_guide, strip_user_query_marker,
 };
+use crate::agent_definition::{PermissionDecision, check_permission};
 use crate::error::AgentErrorCode;
 use crate::error::LlmError;
 use crate::message::{
@@ -53,6 +54,7 @@ use crate::session::SessionManager;
 use crate::session::SessionStatus;
 use crate::tool::ToolContext;
 use crate::tool::ToolResult;
+use crate::tool::ToolType;
 use crate::tool_registry::ToolRegistry;
 use crate::trace_context::generate_w3c_span_id;
 
@@ -819,6 +821,8 @@ async fn handle_stream_result(
                         cache_creation_input_tokens,
                         cache_read_input_tokens,
                         cost,
+                        cache_creation_5m_input_tokens,
+                        cache_creation_1h_input_tokens,
                     },
                 )
                 .await?;
@@ -1403,9 +1407,49 @@ async fn execute_tool_calls(
                     })
                     .await;
 
-                // Check if tool requires approval (with arguments)
+                // Permission gate: strict whitelist, evaluated before approval.
+                // No rules (or empty rules) deny every tool; `default` agents
+                // carry a built-in `*: Allow` rule.
                 let args_value: serde_json::Value =
                     serde_json::from_str(&tc.arguments).unwrap_or_default();
+                let rules: &[crate::agent_definition::PermissionRule] = permissions
+                    .as_deref()
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                let is_agent_tool = registry
+                    .get(&tc.name)
+                    .map(|t| t.tool_type() == ToolType::Agent)
+                    .unwrap_or(false);
+                if let PermissionDecision::Denied(reason) =
+                    check_permission(&tc.name, &args_value, rules, is_agent_tool)
+                {
+                    let result =
+                        ToolResult::error(format!("Permission denied by agent rules: {reason}"));
+                    let outcome = ToolOutcome::Failure;
+                    forward_global!(AgentMessage::ToolCallResult {
+                        call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        content: result.content.clone(),
+                        is_error: result.is_error,
+                    });
+                    let _ = tx
+                        .send(AgentEvent::ToolCallResult {
+                            call_id: tc.id.clone(),
+                            tool_name: tc.name.clone(),
+                            content: result.content.clone(),
+                            outcome,
+                            is_error: outcome.into_is_error(),
+                        })
+                        .await;
+                    return ToolExecResult {
+                        index: i,
+                        call_id: tc.id,
+                        result,
+                        duration_ms: None,
+                    };
+                }
+
+                // Check if tool requires approval (with arguments)
                 let requires_approval = registry
                     .get(&tc.name)
                     .map(|t| t.requires_approval_for(&args_value))
