@@ -4,14 +4,17 @@ use super::*;
 
 #[test]
 fn test_provider_with_base_url() {
-    let provider =
-        AnthropicProvider::with_base_url("test-key".into(), "https://custom.api.com".into());
+    let provider = AnthropicProvider::with_base_url(
+        "test-key".into(),
+        "https://custom.api.com".into(),
+        Box::new(OfficialProfile::new()),
+    );
     assert_eq!(provider.api_url, "https://custom.api.com");
 }
 
 #[test]
 fn test_provider_default_url() {
-    let provider = AnthropicProvider::new("test-key".into());
+    let provider = AnthropicProvider::new("test-key".into(), Box::new(OfficialProfile::new()));
     assert_eq!(provider.api_url, "https://api.anthropic.com");
 }
 
@@ -420,6 +423,8 @@ async fn test_anthropic_response_records_configured_provider() {
         tracing::Span::current(),
         "test-model".to_string(),
         "my-anthropic".to_string(),
+        "anthropic".to_string(),
+        "anthropic".to_string(),
         "/tmp".to_string(),
         false,
         20000,
@@ -1671,4 +1676,134 @@ fn test_anthropic_thinking_temperature_idempotent() {
     let config = make_anthropic_config(1.0, 8000, Some("4096"));
     let req = build_anthropic_request(&[Message::user("Hi")], &[], &config);
     assert_eq!(req["temperature"].as_f64(), Some(1.0));
+}
+
+// --- AnthropicCompatProfile 扩展点（步骤 2a） ---
+
+use crate::anthropic::profile::{AnthropicCompatProfile, CacheMarkerStrategy};
+use crate::anthropic::profiles::{GenericProfile, OfficialProfile};
+
+/// 仅顶层注入缓存标记的测试 Profile（模拟 Kimi）。
+struct TopLevelOnlyProfile;
+impl AnthropicCompatProfile for TopLevelOnlyProfile {
+    fn cache_marker_strategy(&self) -> CacheMarkerStrategy {
+        CacheMarkerStrategy::TopLevelOnly
+    }
+}
+
+/// 不注入缓存标记的测试 Profile（模拟 DeepSeek）。
+struct NoCacheProfile;
+impl AnthropicCompatProfile for NoCacheProfile {
+    fn cache_marker_strategy(&self) -> CacheMarkerStrategy {
+        CacheMarkerStrategy::None
+    }
+}
+
+fn assert_default_profile(profile: &dyn AnthropicCompatProfile) {
+    assert_eq!(profile.default_base_url(), None);
+    assert_eq!(
+        profile.cache_marker_strategy(),
+        CacheMarkerStrategy::InMessages
+    );
+    let mut body = serde_json::json!({ "model": "x" });
+    profile.adjust_request_body(&mut body);
+    assert_eq!(body, serde_json::json!({ "model": "x" }));
+    assert!(profile.extra_headers(&LlmConfig::default()).is_empty());
+}
+
+#[test]
+fn test_profile_trait_defaults() {
+    assert_default_profile(&OfficialProfile::new());
+    assert_default_profile(&GenericProfile::new());
+}
+
+fn profile_request_config() -> LlmConfig {
+    LlmConfig {
+        use_tool: true,
+        ..Default::default()
+    }
+}
+
+fn profile_test_tools() -> Vec<ToolDefinition> {
+    vec![ToolDefinition {
+        name: "get_weather".to_string(),
+        description: "Get weather".to_string(),
+        parameters: serde_json::json!({ "type": "object" }),
+        category: "test".to_string(),
+    }]
+}
+
+fn profile_test_messages() -> Vec<Message> {
+    vec![Message::system("You are helpful."), Message::user("Hi")]
+}
+
+#[test]
+fn test_official_profile_in_messages_cache_baseline() {
+    let req = build_anthropic_request_with_profile(
+        &profile_test_messages(),
+        &profile_test_tools(),
+        &profile_request_config(),
+        &OfficialProfile::new(),
+    );
+    assert_eq!(
+        req["system"][0]["cache_control"],
+        serde_json::json!({ "type": "ephemeral" })
+    );
+    assert_eq!(
+        req["tools"][0]["cache_control"],
+        serde_json::json!({ "type": "ephemeral" })
+    );
+    assert!(req.get("cache_control").is_none());
+}
+
+#[test]
+fn test_top_level_only_cache_strategy() {
+    let req = build_anthropic_request_with_profile(
+        &profile_test_messages(),
+        &profile_test_tools(),
+        &profile_request_config(),
+        &TopLevelOnlyProfile,
+    );
+    assert!(req["system"][0].get("cache_control").is_none());
+    assert!(req["tools"][0].get("cache_control").is_none());
+    assert_eq!(
+        req["cache_control"],
+        serde_json::json!({ "type": "ephemeral" })
+    );
+}
+
+#[test]
+fn test_none_cache_strategy() {
+    let req = build_anthropic_request_with_profile(
+        &profile_test_messages(),
+        &profile_test_tools(),
+        &profile_request_config(),
+        &NoCacheProfile,
+    );
+    assert!(req.get("cache_control").is_none());
+    assert!(req["system"][0].get("cache_control").is_none());
+    assert!(req["tools"][0].get("cache_control").is_none());
+    assert!(
+        !serde_json::to_string(&req)
+            .unwrap()
+            .contains("cache_control")
+    );
+}
+
+#[test]
+fn test_provider_constructors_accept_profile_and_metadata() {
+    let provider = AnthropicProvider::new("test-key".into(), Box::new(OfficialProfile::new()));
+    assert_eq!(provider.api_url, "https://api.anthropic.com");
+    assert_eq!(provider.metadata_labels(), ("anthropic", "anthropic"));
+    assert_eq!(provider.metadata_wire(), "anthropic");
+
+    let provider = AnthropicProvider::with_base_url(
+        "test-key".into(),
+        "https://custom.api.com".into(),
+        Box::new(GenericProfile::new()),
+    )
+    .with_provider_metadata("anthropic", Some("vendor".to_string()), "anthropic");
+    assert_eq!(provider.api_url, "https://custom.api.com");
+    assert_eq!(provider.metadata_labels(), ("anthropic", "vendor"));
+    assert_eq!(provider.metadata_wire(), "anthropic");
 }

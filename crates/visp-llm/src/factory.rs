@@ -19,6 +19,8 @@ use visp_core::provider::LlmProvider;
 
 use crate::aliyun::AliyunProvider;
 use crate::anthropic::AnthropicProvider;
+use crate::anthropic::profile::AnthropicCompatProfile;
+use crate::anthropic::profiles::OfficialProfile;
 use crate::bigmodel::BigModelProvider;
 use crate::openai::OpenAiProvider;
 use crate::openai::profile::OpenAiCompatProfile;
@@ -182,11 +184,18 @@ fn build_anthropic_with_wire(
     } else {
         config.base_url.clone()
     };
+    // 步骤 2a：接入 Profile 扩展点；分发到厂商 Profile 由步骤 4a 落地，
+    // 当前所有 anthropic wire 场景统一使用 official 行为（= 重构前行为）。
+    let profile: Box<dyn AnthropicCompatProfile> = Box::new(OfficialProfile::new());
     let provider = match base_url {
-        Some(base_url) => AnthropicProvider::with_base_url(api_key, base_url),
-        None => AnthropicProvider::new(api_key),
+        Some(base_url) => AnthropicProvider::with_base_url(api_key, base_url, profile),
+        None => AnthropicProvider::new(api_key, profile),
     };
-    Ok(Arc::new(provider))
+    Ok(Arc::new(provider.with_provider_metadata(
+        "anthropic",
+        config.provider.clone(),
+        "anthropic",
+    )))
 }
 
 /// `ark` / `deepseek` / `kimi` / `generic` 的构造：各自 Profile。

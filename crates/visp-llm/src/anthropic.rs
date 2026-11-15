@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use futures::stream::{self, Stream, StreamExt};
 use std::pin::Pin;
+use std::sync::Arc;
 use tracing::Instrument;
 use tracing::field;
 use visp_config::LlmConfig;
@@ -9,14 +10,34 @@ use visp_core::message::{Message, Role, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 use visp_observability::{LangfuseSpanConfig, init_span};
 
+use crate::anthropic::profile::{AnthropicCompatProfile, CacheMarkerStrategy};
 use crate::image_util;
 use crate::util::{build_client, parse_retry_after};
 
-/// 构建 Anthropic API 请求体
+pub mod profile;
+pub mod profiles;
+
+/// 构建 Anthropic API 请求体（官方 Profile 语义）。
+///
+/// 等价于 [`build_anthropic_request_with_profile`] 传入
+/// [`profiles::OfficialProfile`]，供不需要厂商差异的调用方/测试使用。
 pub fn build_anthropic_request(
     messages: &[Message],
     tools: &[ToolDefinition],
     config: &LlmConfig,
+) -> serde_json::Value {
+    build_anthropic_request_with_profile(messages, tools, config, &profiles::OfficialProfile::new())
+}
+
+/// 构建 Anthropic API 请求体（按 Profile 扩展点注入厂商差异）。
+///
+/// 缓存标记注入位置由 [`AnthropicCompatProfile::cache_marker_strategy`]
+/// 决定；请求体完成后调用 [`AnthropicCompatProfile::adjust_request_body`]。
+pub fn build_anthropic_request_with_profile(
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    config: &LlmConfig,
+    profile: &dyn AnthropicCompatProfile,
 ) -> serde_json::Value {
     // 1. 提取 system 文本
     let system_text: String = messages
@@ -82,19 +103,25 @@ pub fn build_anthropic_request(
         "temperature": temperature,
     });
 
+    let strategy = profile.cache_marker_strategy();
+
     if !system_text.is_empty() {
-        // 使用数组格式 + cache_control 启用 prompt caching
-        request["system"] = serde_json::json!([{
+        // 使用数组格式；cache_control 仅在 InMessages 策略下注入
+        let mut system_block = serde_json::json!({
             "type": "text",
             "text": system_text,
-            "cache_control": { "type": "ephemeral" }
-        }]);
+        });
+        if strategy == CacheMarkerStrategy::InMessages {
+            system_block["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+        }
+        request["system"] = serde_json::Value::Array(vec![system_block]);
     }
 
     if config.use_tool && !anthropic_tools.is_empty() {
-        // 给 tools 定义也加上 cache_control，缓存工具描述
+        // InMessages：给 tools 定义也加上 cache_control，缓存工具描述
         let mut tools_with_cache = anthropic_tools;
-        if let Some(last) = tools_with_cache.last_mut()
+        if strategy == CacheMarkerStrategy::InMessages
+            && let Some(last) = tools_with_cache.last_mut()
             && let Some(obj) = last.as_object_mut()
         {
             obj.insert(
@@ -103,6 +130,12 @@ pub fn build_anthropic_request(
             );
         }
         request["tools"] = serde_json::Value::Array(tools_with_cache);
+    }
+
+    // TopLevelOnly：仅在请求体顶层注入缓存标记（Kimi 忽略消息体内标记）。
+    // TODO(3a): Kimi Profile 落地后由 cache_marker_strategy 驱动实测校准。
+    if strategy == CacheMarkerStrategy::TopLevelOnly {
+        request["cache_control"] = serde_json::json!({ "type": "ephemeral" });
     }
 
     if let Some(budget) = thinking_field {
@@ -114,6 +147,9 @@ pub fn build_anthropic_request(
 
     // Anthropic API 流式请求
     request["stream"] = serde_json::Value::Bool(true);
+
+    // 厂商请求体强制修正（默认恒等）。
+    profile.adjust_request_body(&mut request);
 
     request
 }
@@ -508,27 +544,100 @@ fn is_versioned_base_url(url: &str) -> bool {
 }
 
 /// Anthropic API 提供器
+///
+/// 基类持有 [`AnthropicCompatProfile`]，厂商差异（默认 base_url、缓存标记
+/// 注入位置、请求体修正、额外头）全部通过 Profile 扩展点接入。
 pub struct AnthropicProvider {
     api_key: String,
     api_url: String,
     client: reqwest::Client,
+    /// 厂商差异扩展点（默认 = Anthropic 官方行为）。
+    profile: Arc<dyn AnthropicCompatProfile>,
+    /// 写入 [`visp_core::ProviderMetadata::protocol`] 的协议标识。
+    protocol: String,
+    /// 写入 [`visp_core::ProviderMetadata::provider`] 的厂商名（缺省回落 protocol）。
+    provider: String,
+    /// 写入 [`visp_core::ProviderMetadata::wire`] 的报文协议标识。
+    ///
+    /// wire 为构造期属性：工厂解析出最终 wire 后注入，流式收尾原样透传。
+    wire: String,
 }
 
 impl AnthropicProvider {
-    pub fn new(api_key: String) -> Self {
+    pub fn new(api_key: String, profile: Box<dyn AnthropicCompatProfile>) -> Self {
         Self {
             api_key,
             api_url: "https://api.anthropic.com".to_string(),
             client: build_client(),
+            profile: Arc::from(profile),
+            protocol: "anthropic".to_string(),
+            provider: "anthropic".to_string(),
+            wire: "anthropic".to_string(),
         }
     }
 
-    pub fn with_base_url(api_key: String, base_url: String) -> Self {
+    pub fn with_base_url(
+        api_key: String,
+        base_url: String,
+        profile: Box<dyn AnthropicCompatProfile>,
+    ) -> Self {
         Self {
             api_key,
             api_url: base_url,
             client: build_client(),
+            profile: Arc::from(profile),
+            protocol: "anthropic".to_string(),
+            provider: "anthropic".to_string(),
+            wire: "anthropic".to_string(),
         }
+    }
+
+    /// 指定写入 [`visp_core::ProviderMetadata`] 的 protocol/provider/wire 标签。
+    ///
+    /// `protocol` 来自 `LlmModelConfig.protocol`；`provider` 来自
+    /// `LlmModelConfig.provider`，缺省时回落为 protocol（与配置层一致）；
+    /// `wire` 为工厂解析出的最终报文协议。
+    pub fn with_provider_metadata(
+        mut self,
+        protocol: impl Into<String>,
+        provider: Option<String>,
+        wire: impl Into<String>,
+    ) -> Self {
+        let protocol = protocol.into();
+        self.provider = provider.unwrap_or_else(|| protocol.clone());
+        self.protocol = protocol;
+        self.wire = wire.into();
+        self
+    }
+
+    /// 本 provider 将写入 ProviderMetadata 的 `(protocol, provider)`（诊断/测试用）。
+    pub fn metadata_labels(&self) -> (&str, &str) {
+        (&self.protocol, &self.provider)
+    }
+
+    /// 本 provider 将写入 ProviderMetadata 的 `wire`（诊断/测试用）。
+    pub fn metadata_wire(&self) -> &str {
+        &self.wire
+    }
+
+    /// 构建请求头：基础头 + Profile 在**每个请求**返回的额外头（per-session）。
+    fn build_request_headers(&self, config: &LlmConfig) -> reqwest::header::HeaderMap {
+        let mut headers = build_anthropic_headers(&self.api_key);
+        for (name, value) in self.profile.extra_headers(config) {
+            let Ok(name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else {
+                tracing::warn!(header = %name, "invalid extra header name, skipping");
+                continue;
+            };
+            match reqwest::header::HeaderValue::from_str(&value) {
+                Ok(v) => {
+                    headers.insert(name, v);
+                }
+                Err(e) => {
+                    tracing::warn!(header = %name, error = %e, "invalid extra header value, skipping");
+                }
+            }
+        }
+        headers
     }
 }
 
@@ -574,8 +683,9 @@ impl LlmProvider for AnthropicProvider {
         } else {
             format!("{base}/v1/messages")
         };
-        let body = build_anthropic_request(messages, tools, config);
-        let headers = build_anthropic_headers(&self.api_key);
+        let body =
+            build_anthropic_request_with_profile(messages, tools, config, self.profile.as_ref());
+        let headers = self.build_request_headers(config);
 
         // Langfuse generation capture: record input if enabled
         let capture_enabled = config.langfuse_capture_input || config.langfuse_capture_output;
@@ -666,6 +776,8 @@ impl LlmProvider for AnthropicProvider {
                 span,
                 config.model.clone(),
                 provider_name.to_string(),
+                self.protocol.clone(),
+                self.wire.clone(),
                 project_path,
                 config.langfuse_capture_output,
                 config.langfuse_capture_max_chars,
@@ -733,6 +845,8 @@ fn byte_stream_to_chat_events(
         span,
         request_model,
         "anthropic".to_string(),
+        "anthropic".to_string(),
+        "anthropic".to_string(),
         project_path,
         langfuse_capture_output,
         langfuse_capture_max_chars,
@@ -747,6 +861,8 @@ fn byte_stream_to_chat_events_with_provider(
     span: tracing::Span,
     request_model: String,
     provider_name: String,
+    protocol: String,
+    wire: String,
     project_path: String,
     langfuse_capture_output: bool,
     langfuse_capture_max_chars: usize,
@@ -787,6 +903,10 @@ fn byte_stream_to_chat_events_with_provider(
         request_model: String,
         /// 厂商名称（来自配置 provider 字段，缺省为 "anthropic"）
         provider_name: String,
+        /// 写入 OutputMetadata 的协议标识（构造期）
+        protocol: String,
+        /// 写入 OutputMetadata 的报文协议标识（构造期）
+        wire: String,
         /// 项目根路径（用于保存 base64 图片）
         project_path: String,
         /// 响应结束原因（从 message_delta 提取）
@@ -828,6 +948,8 @@ fn byte_stream_to_chat_events_with_provider(
         model: String::new(),
         request_model,
         provider_name,
+        protocol,
+        wire,
         project_path,
         stop_reason: String::new(),
         start_time,
@@ -931,10 +1053,10 @@ fn byte_stream_to_chat_events_with_provider(
 
                 return Some((
                     Ok(ChatEvent::OutputMetadata(visp_core::ProviderMetadata {
-                        protocol: "anthropic".to_string(),
+                        protocol: state.protocol.clone(),
                         provider: state.provider_name.clone(),
                         // wire 是构造期属性：Anthropic Messages 报文。
-                        wire: "anthropic".to_string(),
+                        wire: state.wire.clone(),
                         model: effective_model.clone(),
                         finish_reasons,
                         input_tokens: state.input_tokens,
