@@ -22,6 +22,9 @@ pub struct ActiveAgent {
     pub inbox: mpsc::Sender<OrchestratorMessage>,
     /// 当前正在等待的 tool_call_id（如果有）
     pub pending_call_id: Option<String>,
+    /// 父 agent 委派给本 agent 的原始任务 prompt（根 agent 为 None）。
+    /// 用于 `[BLOCKED]` 结果的上下文回填：父 agent 重派时无需凭记忆复述原任务。
+    pub delegated_prompt: Option<String>,
     /// 启动时间
     pub started_at: Instant,
 }

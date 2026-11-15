@@ -10,6 +10,7 @@ fn make_agent(session_id: &str, parent_id: Option<&str>) -> ActiveAgent {
         cancel_token: CancellationToken::new(),
         inbox: _tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     }
 }

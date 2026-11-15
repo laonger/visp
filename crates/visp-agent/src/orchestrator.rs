@@ -552,6 +552,7 @@ impl Orchestrator {
             cancel_token: Default::default(),
             inbox: inbox_tx,
             pending_call_id: None,
+            delegated_prompt: None,
             started_at: std::time::Instant::now(),
         });
 
@@ -825,6 +826,7 @@ impl Orchestrator {
             cancel_token: Default::default(),
             inbox: inbox_tx,
             pending_call_id: Some(call_id.to_string()),
+            delegated_prompt: Some(prompt.to_string()),
             started_at: std::time::Instant::now(),
         });
 
@@ -1014,13 +1016,14 @@ impl Orchestrator {
                 let pending_call_id = a.pending_call_id.clone();
                 let parent_id = a.parent_session_id.clone();
                 let agent_name = a.agent_name.clone();
+                let delegated_prompt = a.delegated_prompt.clone();
                 tracing::info!(
                     session_id,
                     agent_name = %a.agent_name,
                     parent_id = ?a.parent_session_id,
                     "sub-agent done received"
                 );
-                (pending_call_id, parent_id, agent_name)
+                (pending_call_id, parent_id, agent_name, delegated_prompt)
             }
             None => {
                 tracing::warn!(session_id, "handle_done: agent not in registry, ignoring");
@@ -1028,7 +1031,7 @@ impl Orchestrator {
             }
         };
 
-        let (pending_call_id, parent_id, agent_name) = agent_info;
+        let (pending_call_id, parent_id, agent_name, delegated_prompt) = agent_info;
 
         // G5 收尾归属判据：主会话存在「新回合覆盖旧回合」的竞争——旧回合 `Done`
         // 迟到时若会话已被新回合改写为 `Running`，本次收尾为幂等空操作，避免移除
@@ -1053,6 +1056,13 @@ impl Orchestrator {
         // Check pending_responses first (oneshot path)
         if let Some(tx) = self.pending_responses.remove(session_id) {
             let content = self.extract_result(session_id);
+            let content = self.finalize_sub_result(
+                content,
+                delegated_prompt.as_deref(),
+                session_id,
+                parent_id.as_deref(),
+                &agent_name,
+            );
             let _ = tx.send(content);
             return;
         }
@@ -1060,6 +1070,13 @@ impl Orchestrator {
         // Send result to parent if this is a sub-agent
         if let Some(ref parent_id) = parent_id {
             let content = self.extract_result(session_id);
+            let content = self.finalize_sub_result(
+                content,
+                delegated_prompt.as_deref(),
+                session_id,
+                Some(parent_id.as_str()),
+                &agent_name,
+            );
             let call_id = pending_call_id.unwrap_or_default();
 
             if let Some(parent) = self.active_agents.get(parent_id) {
@@ -1247,6 +1264,39 @@ impl Orchestrator {
             }
         }
         String::new()
+    }
+
+    /// `[BLOCKED]` 结果收口：遥测 + 附加原始委派 prompt 供父 agent 重派。
+    /// 非 `[BLOCKED]` 结果原样返回。
+    fn finalize_sub_result(
+        &self,
+        content: String,
+        delegated_prompt: Option<&str>,
+        session_id: &str,
+        parent_id: Option<&str>,
+        agent_name: &str,
+    ) -> String {
+        if !content.starts_with("[BLOCKED]") {
+            return content;
+        }
+
+        // 按字符边界截断，避免多字节字符中间截断导致 panic。
+        let excerpt: String = content.chars().take(200).collect();
+        tracing::warn!(
+            target: "visp.orchestrator.blocked",
+            session_id,
+            parent_id = ?parent_id,
+            agent_name,
+            excerpt = %excerpt,
+            "sub-agent blocked, awaiting parent decision"
+        );
+
+        match delegated_prompt {
+            Some(prompt) => {
+                format!("{content}\n\n[Delegation Context] Original task prompt:\n{prompt}")
+            }
+            None => content,
+        }
     }
 
     /// 取消 Agent（递归取消所有子孙）

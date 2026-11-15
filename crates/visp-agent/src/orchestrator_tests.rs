@@ -688,6 +688,7 @@ async fn test_orchestrator_tracks_sub_agent_join_handles() {
         cancel_token: cancel.clone(),
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
     orch.active_agents.register(ActiveAgent {
@@ -697,6 +698,7 @@ async fn test_orchestrator_tracks_sub_agent_join_handles() {
         cancel_token: cancel.clone(),
         inbox: mpsc::channel(16).0,
         pending_call_id: Some("call-1".to_string()),
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -727,6 +729,7 @@ async fn test_handle_done_emits_completion_log() {
         cancel_token: cancel.clone(),
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -738,6 +741,7 @@ async fn test_handle_done_emits_completion_log() {
         cancel_token: cancel.clone(),
         inbox: mpsc::channel(16).0,
         pending_call_id: Some("call-task-1".to_string()),
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -762,6 +766,122 @@ async fn test_handle_done_emits_completion_log() {
     }
 }
 
+/// `[BLOCKED]` 子 agent 结果：父 inbox 收到内容应保留 `[BLOCKED]` 正文，
+/// 并在末尾附加原始委派 prompt，供父 agent 重派时复用。
+#[tokio::test]
+async fn test_blocked_sub_result_appends_delegation_context() {
+    let (mut orch, _global_tx, _client_tx) = make_orchestrator();
+    let cancel = CancellationToken::new();
+
+    let child_session = orch
+        .session_mgr
+        .create(&PathBuf::from("/tmp"), LlmConfig::default())
+        .unwrap();
+    let child_id = child_session.id.clone();
+
+    let (parent_inbox_tx, mut parent_inbox_rx) = mpsc::channel(16);
+    orch.active_agents.register(ActiveAgent {
+        session_id: "parent-1".to_string(),
+        parent_session_id: None,
+        agent_name: "root".to_string(),
+        cancel_token: cancel.clone(),
+        inbox: parent_inbox_tx,
+        pending_call_id: None,
+        delegated_prompt: None,
+        started_at: Instant::now(),
+    });
+    orch.active_agents.register(ActiveAgent {
+        session_id: child_id.clone(),
+        parent_session_id: Some("parent-1".to_string()),
+        agent_name: "sub-agent".to_string(),
+        cancel_token: cancel.clone(),
+        inbox: mpsc::channel(16).0,
+        pending_call_id: Some("call-1".to_string()),
+        delegated_prompt: Some("Find the auth module".to_string()),
+        started_at: Instant::now(),
+    });
+
+    let blocked = "[BLOCKED] Which auth module do you mean?\n\nOptions considered:\n- src/auth.rs\n- crates/auth";
+    orch.session_mgr
+        .append_message(&child_id, Message::assistant(blocked))
+        .unwrap();
+
+    orch.handle_done(&child_id).await;
+
+    let msg = parent_inbox_rx
+        .try_recv()
+        .expect("parent inbox should contain SubAgentComplete");
+    match msg {
+        OrchestratorMessage::SubAgentComplete { call_id, content, .. } => {
+            assert_eq!(call_id, "call-1");
+            assert!(
+                content.contains(blocked),
+                "content should retain the original [BLOCKED] body, got: {content}"
+            );
+            assert!(
+                content.contains("[Delegation Context] Original task prompt:\nFind the auth module"),
+                "content should append the original delegation prompt, got: {content}"
+            );
+        }
+        _ => panic!("expected SubAgentComplete, got a different variant"),
+    }
+}
+
+/// 非 `[BLOCKED]` 子 agent 结果应原样透传，不附加任何委派上下文。
+#[tokio::test]
+async fn test_normal_sub_result_unchanged() {
+    let (mut orch, _global_tx, _client_tx) = make_orchestrator();
+    let cancel = CancellationToken::new();
+
+    let child_session = orch
+        .session_mgr
+        .create(&PathBuf::from("/tmp"), LlmConfig::default())
+        .unwrap();
+    let child_id = child_session.id.clone();
+
+    let (parent_inbox_tx, mut parent_inbox_rx) = mpsc::channel(16);
+    orch.active_agents.register(ActiveAgent {
+        session_id: "parent-1".to_string(),
+        parent_session_id: None,
+        agent_name: "root".to_string(),
+        cancel_token: cancel.clone(),
+        inbox: parent_inbox_tx,
+        pending_call_id: None,
+        delegated_prompt: None,
+        started_at: Instant::now(),
+    });
+    orch.active_agents.register(ActiveAgent {
+        session_id: child_id.clone(),
+        parent_session_id: Some("parent-1".to_string()),
+        agent_name: "sub-agent".to_string(),
+        cancel_token: cancel.clone(),
+        inbox: mpsc::channel(16).0,
+        pending_call_id: Some("call-1".to_string()),
+        delegated_prompt: Some("Find the auth module".to_string()),
+        started_at: Instant::now(),
+    });
+
+    let normal = "Auth module found at src/auth.rs";
+    orch.session_mgr
+        .append_message(&child_id, Message::assistant(normal))
+        .unwrap();
+
+    orch.handle_done(&child_id).await;
+
+    let msg = parent_inbox_rx
+        .try_recv()
+        .expect("parent inbox should contain SubAgentComplete");
+    match msg {
+        OrchestratorMessage::SubAgentComplete { content, .. } => {
+            assert_eq!(
+                content, normal,
+                "non-blocked result should pass through unchanged"
+            );
+        }
+        _ => panic!("expected SubAgentComplete, got a different variant"),
+    }
+}
+
 /// W2: sub-agent 发 AgentMessage::Error（如 panic 转发）时，
 /// orchestrator 应通过 SubAgentError 通知父 agent，而非走 SubAgentComplete 的空内容路径。
 #[tokio::test]
@@ -781,6 +901,7 @@ async fn test_handle_agent_error_forwards_sub_agent_error_to_parent() {
         cancel_token: cancel.clone(),
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -792,6 +913,7 @@ async fn test_handle_agent_error_forwards_sub_agent_error_to_parent() {
         cancel_token: cancel.clone(),
         inbox: mpsc::channel(16).0,
         pending_call_id: Some("call-task-1".to_string()),
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -1755,6 +1877,7 @@ async fn test_handle_agent_error_cancel_unifies_text() {
         cancel_token: cancel.clone(),
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
     orch.active_agents.register(ActiveAgent {
@@ -1764,6 +1887,7 @@ async fn test_handle_agent_error_cancel_unifies_text() {
         cancel_token: cancel.clone(),
         inbox: mpsc::channel(16).0,
         pending_call_id: Some("call-cancel-1".to_string()),
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -2137,6 +2261,7 @@ async fn test_handle_done_response_tx_none() {
         cancel_token: cancel,
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -2216,6 +2341,7 @@ async fn test_handle_agent_error_response_tx_none() {
         cancel_token: cancel,
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -2424,6 +2550,7 @@ async fn test_sub_agent_depth_limit_still_applies() {
         cancel_token: cancel,
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -2560,6 +2687,7 @@ async fn test_end_to_end_agent_tool_spawn() {
         cancel_token: cancel.clone(),
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
@@ -2663,6 +2791,7 @@ fn register_parent(orch: &mut Orchestrator, parent_id: &str) {
         cancel_token: cancel,
         inbox: parent_inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 }
@@ -3539,6 +3668,7 @@ fn register_root_agent(orch: &mut Orchestrator, sid: &str) {
         cancel_token: CancellationToken::new(),
         inbox: inbox_tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 }
@@ -3719,6 +3849,7 @@ async fn test_sub_agent_completion_emits_no_session_level_hook() {
             cancel_token: CancellationToken::new(),
             inbox: child_inbox_tx,
             pending_call_id: Some("call-1".to_string()),
+            delegated_prompt: None,
             started_at: Instant::now(),
         });
 
@@ -4078,6 +4209,7 @@ async fn test_sub_session_error_is_not_treated_as_stale() {
         cancel_token: CancellationToken::new(),
         inbox: child_inbox_tx,
         pending_call_id: Some("call-1".to_string()),
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
 
