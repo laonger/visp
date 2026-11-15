@@ -53,7 +53,13 @@ pub enum PermissionDecision {
     Denied(String),
 }
 
+/// 是否为通配兜底 deny 规则 `*: Deny / *`
+fn is_deny_all(rule: &PermissionRule) -> bool {
+    rule.permission == "*" && rule.pattern == "*" && rule.action == PermissionAction::Deny
+}
+
 /// 合并三组权限规则：父 session deny → 父 agent deny → 子 agent 规则 → 兜底 `*: deny`
+/// 父级通配兜底 deny 不复制（由末尾兜底保证），避免子 agent 全部被拒。
 pub fn merge_permissions(
     parent_session_permission: &[PermissionRule],
     parent_agent_permission: &[PermissionRule],
@@ -62,15 +68,17 @@ pub fn merge_permissions(
     let mut result = Vec::new();
 
     // 1. 父 session 的 deny 规则
+    //    跳过父级通配兜底 `*: Deny / *`：父级全拒由子规则末尾兜底天然保证，
+    //    若复制到前部会让子 agent 通配轮先命中 deny 而全部工具被拒。
     for rule in parent_session_permission {
-        if rule.action == PermissionAction::Deny {
+        if rule.action == PermissionAction::Deny && !is_deny_all(rule) {
             result.push(rule.clone());
         }
     }
 
-    // 2. 父 agent 的 deny 规则
+    // 2. 父 agent 的 deny 规则（同样跳过通配兜底）
     for rule in parent_agent_permission {
-        if rule.action == PermissionAction::Deny {
+        if rule.action == PermissionAction::Deny && !is_deny_all(rule) {
             result.push(rule.clone());
         }
     }
@@ -79,10 +87,7 @@ pub fn merge_permissions(
     result.extend(subagent_permission.iter().cloned());
 
     // 4. 兜底 *: deny（如果没有显式 *: deny）
-    if !result
-        .iter()
-        .any(|r| r.permission == "*" && r.pattern == "*" && r.action == PermissionAction::Deny)
-    {
+    if !result.iter().any(is_deny_all) {
         result.push(PermissionRule {
             permission: "*".to_string(),
             pattern: "*".to_string(),

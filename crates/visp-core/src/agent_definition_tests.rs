@@ -92,6 +92,91 @@ fn test_merge_explicit_deny_all_preserved() {
     );
 }
 
+// ── merge_permissions: 父级通配兜底 deny 不复制（G8） ─────────────────
+
+fn rule(permission: &str, pattern: &str, action: PermissionAction) -> PermissionRule {
+    PermissionRule {
+        permission: permission.into(),
+        pattern: pattern.into(),
+        action,
+    }
+}
+
+#[test]
+fn test_merge_skips_parent_session_deny_all() {
+    let session_rules = vec![rule("*", "*", PermissionAction::Deny)];
+    let sub_rules = vec![rule("bash", "*", PermissionAction::Allow)];
+    let result = merge_permissions(&session_rules, &[], &sub_rules);
+
+    // 父兜底未被复制到第 0 位
+    assert_ne!(result[0].action, PermissionAction::Deny);
+    assert_eq!(result[0].permission, "bash");
+
+    // 子 Allow 之前不存在任何通配 deny
+    let bash_index = result
+        .iter()
+        .position(|r| r.permission == "bash")
+        .expect("sub allow rule must be present");
+    assert!(
+        !result[..bash_index]
+            .iter()
+            .any(|r| r.permission == "*" && r.action == PermissionAction::Deny)
+    );
+
+    // 兜底仍存在，且在末尾
+    let last = result.last().expect("result must not be empty");
+    assert_eq!(last.permission, "*");
+    assert_eq!(last.pattern, "*");
+    assert_eq!(last.action, PermissionAction::Deny);
+}
+
+#[test]
+fn test_merge_keeps_parent_specific_deny() {
+    let session_rules = vec![rule("bash", "rm", PermissionAction::Deny)];
+    let sub_rules = vec![rule("bash", "*", PermissionAction::Allow)];
+    let result = merge_permissions(&session_rules, &[], &sub_rules);
+
+    assert!(
+        result
+            .iter()
+            .any(|r| r.permission == "bash"
+                && r.pattern == "rm"
+                && r.action == PermissionAction::Deny),
+        "parent specific deny must be inherited"
+    );
+    // 具体 deny 位于子规则之前
+    assert_eq!(result[0].permission, "bash");
+    assert_eq!(result[0].pattern, "rm");
+}
+
+#[test]
+fn test_merge_fallback_deny_all_appended_last() {
+    let sub_rules = vec![rule("read", "*", PermissionAction::Allow)];
+    let result = merge_permissions(&[], &[], &sub_rules);
+
+    let last = result.last().expect("result must not be empty");
+    assert_eq!(last.permission, "*");
+    assert_eq!(last.pattern, "*");
+    assert_eq!(last.action, PermissionAction::Deny);
+}
+
+#[test]
+fn test_merge_skips_parent_agent_deny_all() {
+    let agent_rules = vec![rule("*", "*", PermissionAction::Deny)];
+    let session_rules = vec![rule("*", "*", PermissionAction::Deny)];
+    let sub_rules = vec![rule("read", "*", PermissionAction::Allow)];
+    let result = merge_permissions(&session_rules, &agent_rules, &sub_rules);
+
+    // 显式父级通配 deny 未被复制：只在末尾出现一次兜底
+    let deny_all_count = result
+        .iter()
+        .filter(|r| r.permission == "*" && r.pattern == "*" && r.action == PermissionAction::Deny)
+        .count();
+    assert_eq!(deny_all_count, 1);
+    assert_eq!(result.last().unwrap().permission, "*");
+    assert_eq!(result[0].permission, "read");
+}
+
 // ── check_permission ─────────────────────────────────────────────────
 
 #[test]
