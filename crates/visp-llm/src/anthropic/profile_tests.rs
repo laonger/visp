@@ -97,7 +97,12 @@ fn test_kimi_top_level_only_cache_strategy() {
 
     // 消息体内不得出现缓存标记
     assert!(req["system"][0].get("cache_control").is_none());
-    for (i, tool) in req["tools"].as_array().expect("tools array").iter().enumerate() {
+    for (i, tool) in req["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .enumerate()
+    {
         assert!(
             tool.get("cache_control").is_none(),
             "kimi tools[{i}] 不应携带 cache_control"
@@ -106,9 +111,11 @@ fn test_kimi_top_level_only_cache_strategy() {
 
     // 顶层注入标记
     assert_eq!(req["cache_control"], ephemeral());
-    assert!(!serde_json::to_string(&req["messages"])
-        .unwrap()
-        .contains("cache_control"));
+    assert!(
+        !serde_json::to_string(&req["messages"])
+            .unwrap()
+            .contains("cache_control")
+    );
 }
 
 // --- 3. DeepSeek：None ---

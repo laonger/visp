@@ -234,6 +234,53 @@ fn test_anthropic_wire_dispatches_vendor_profiles() {
 }
 
 #[test]
+fn test_anthropic_wire_unknown_protocol_errors_without_fallback() {
+    // 矩阵-工厂一致性：未知 protocol 走 anthropic wire 时报错，不静默回退
+    // official 行为（防止 WIRE_MATRIX 新增条目漏写 Profile 分支被掩盖）。
+    // registry 校验在 create_llm_provider 上游，这里直接测构造函数。
+    let mut cfg = with_wire(config("some-future-vendor"), Wire::Anthropic);
+    cfg.base_url = None;
+    let err = match super::build_anthropic_with_wire(&cfg) {
+        Err(err) => err,
+        Ok(_) => panic!("unknown protocol must error"),
+    };
+    assert!(
+        err.contains("no Anthropic Profile branch"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_anthropic_wire_matrix_declares_profile_for_every_anthropic_protocol() {
+    // WIRE_MATRIX 中声明 anthropic wire 的每个 protocol 在工厂均有 Profile
+    // 分支（经 create_llm_provider 完整路径逐一构造验证）。
+    for protocol in [
+        "anthropic",
+        "kimi",
+        "deepseek",
+        "opencode",
+        "generic",
+        "ark",
+        "bigmodel",
+    ] {
+        let wires = supported_wires(protocol)
+            .unwrap_or_else(|| panic!("{protocol} missing from WIRE_MATRIX"));
+        assert!(
+            wires.contains(&Wire::Anthropic),
+            "{protocol} should declare anthropic wire"
+        );
+        let mut cfg = with_wire(config(protocol), Wire::Anthropic);
+        if protocol == "generic" {
+            // generic 无 Profile 默认端点，需显式 base_url（三级解析第三级）。
+            cfg.base_url = Some("https://gateway.example".to_string());
+        } else if protocol != "anthropic" {
+            cfg.base_url = None; // 非 official vendor 验证 Profile 默认端点路径
+        }
+        create_llm_provider(&cfg).unwrap_or_else(|e| panic!("{protocol} anthropic wire: {e}"));
+    }
+}
+
+#[test]
 fn test_anthropic_official_fallback_uses_official_endpoint() {
     // provider = "anthropic" 且无显式 base_url → OfficialProfile + 官方端点。
     let mut cfg = with_wire(config("anthropic"), Wire::Anthropic);

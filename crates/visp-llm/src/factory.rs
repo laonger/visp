@@ -174,9 +174,10 @@ fn build_anthropic(config: &LlmModelConfig, _wire: Wire) -> Result<Arc<dyn LlmPr
 /// 由 vendor 选择 Anthropic Profile。
 ///
 /// `config.provider` 命中已知厂商时优先；否则按 `config.protocol` 分发
-/// （存量配置通常只写 protocol）。两者都未知（含 `anthropic` 自身）→
-/// [`OfficialProfile`] 兜底。
-fn anthropic_profile(config: &LlmModelConfig) -> Box<dyn AnthropicCompatProfile> {
+/// （存量配置通常只写 protocol）。`anthropic` 自身 → [`OfficialProfile`]；
+/// 未知 protocol → 报错不回退（矩阵-工厂一致性保证：WIRE_MATRIX 新增
+/// anthropic 条目而漏写 Profile 分支时显式暴露，而非静默套用 official 行为）。
+fn anthropic_profile(config: &LlmModelConfig) -> Result<Box<dyn AnthropicCompatProfile>, String> {
     let explicit_provider = config.provider.as_deref().map(str::to_ascii_lowercase);
     let vendor = match explicit_provider.as_deref() {
         Some(vendor @ ("ark" | "bigmodel" | "deepseek" | "kimi" | "opencode" | "generic")) => {
@@ -184,15 +185,21 @@ fn anthropic_profile(config: &LlmModelConfig) -> Box<dyn AnthropicCompatProfile>
         }
         _ => config.protocol.to_ascii_lowercase(),
     };
-    match vendor.as_str() {
+    Ok(match vendor.as_str() {
         "ark" => Box::new(anthropic_profiles::ArkProfile::new()),
         "bigmodel" => Box::new(anthropic_profiles::BigModelProfile::new()),
         "deepseek" => Box::new(anthropic_profiles::DeepSeekProfile::new()),
         "kimi" => Box::new(anthropic_profiles::KimiProfile::new()),
         "opencode" => Box::new(anthropic_profiles::OpencodeProfile::new()),
         "generic" => Box::new(anthropic_profiles::GenericProfile::new()),
-        _ => Box::new(OfficialProfile::new()),
-    }
+        "anthropic" => Box::new(OfficialProfile::new()),
+        _ => {
+            return Err(format!(
+                "no Anthropic Profile branch for protocol '{vendor}' \
+                 (WIRE_MATRIX declares anthropic wire but factory.rs lacks a profile)"
+            ));
+        }
+    })
 }
 
 /// Anthropic Messages 报文构造路径。
@@ -201,7 +208,7 @@ fn anthropic_profile(config: &LlmModelConfig) -> Box<dyn AnthropicCompatProfile>
 /// → 报错（仅 `generic` 等无默认端点的 vendor 会走到第三级）。
 fn build_anthropic_with_wire(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "ANTHROPIC_API_KEY")?;
-    let profile = anthropic_profile(config);
+    let profile = anthropic_profile(config)?;
     let base_url = config
         .base_url
         .clone()
