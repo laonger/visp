@@ -341,3 +341,28 @@ Agent 循环在等待 UserQuery 确认时 panic，mpsc sender 被 drop，daemon 
 - **`opencode.allowance` 响应头**：opencode zen 在响应头返回剩余额度
   （`crates/visp-llm/src/opencode.rs:146` TODO(visp)），当前未解析。待额度
   消费端需求明确后，作为 `extract_cost` / metadata 的后续扩展接入。
+
+---
+
+## Anthropic 兼容 Profile 已知限制（2026-11-15 实施收尾）
+
+> 来源：`docs/design/2026-11-15-visp-design-anthropic-compat-profiles.md`
+> 与 `docs/learn/anthropic-compat-vendors.md` 调研。全部为「未实证/预留」项，
+> 不影响当前功能正确性；逐项注明实证后的最小改动路径。
+
+- **bigmodel 缓存标记生效性未实证**（`anthropic/profiles/bigmodel.rs`）：
+  InMessages 策略沿用 official 基线，GLM anthropic 端点是否真正消费
+  cache_control 未实测。实测后若需切换 TopLevelOnly，只改该文件一行。
+- **opencode 会话头未实证**（`anthropic/profiles/opencode.rs`）：调研提示
+  zen 端点可能需要 session_id 类请求头维持会话亲和，未实测。实证后经
+  Profile `extra_headers` 扩展点启用，无需改基类。
+- **1h ttl 档位独立配置预留**：Kimi 等厂商的 1h 缓存档需 beta header
+  （调研 §5），本期只解析 5m/1h 明细、不提供 1h 档位开关。需求出现时在
+  Profile 扩展点（`extra_headers` / `adjust_request_body`）接入。
+- **GLM anthropic wire usage 字段容错路径待实测确认**：官方未公开字段
+  形态，走基类容错（数值优先、对象求和兜底、皆缺为 0）。实测确认后决定
+  是否需要 Profile 扩展点特判（设计 §9 既定不做预判）。
+- **`adjust_request_body` 本期无已知用例**：扩展点已就位（anthropic/
+  profile.rs），当前所有 Profile 均为恒等实现。首个真实用例出现时再启用。
+- **ark 端点路径**：`default_base_url = https://ark.cn-beijing.volces.com/api/v3`
+  （基类拼 `/messages` → 实测端点 `/api/v3/messages`），与设计 §4.3 一致。
