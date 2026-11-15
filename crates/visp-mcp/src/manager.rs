@@ -329,6 +329,7 @@ mod tests {
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         }
     }
 
@@ -407,6 +408,7 @@ mod tests {
             enabled: false, // 禁用的服务器不应启动
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         };
         let mgr = Arc::new(McpManager::new(vec![config]));
 
@@ -454,6 +456,7 @@ mod tests {
             enabled: false,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         };
         let mgr = Arc::new(McpManager::new(vec![config]));
         let result = mgr.restart("disabled").await;

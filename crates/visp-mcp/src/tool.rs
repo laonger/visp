@@ -207,6 +207,7 @@ mod tests {
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         };
         Arc::new(Mutex::new(McpSession::new(&config)))
     }

@@ -310,6 +310,7 @@ mod tests {
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         }
     }
 
@@ -325,6 +326,7 @@ mod tests {
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         }
     }
 
@@ -338,6 +340,7 @@ mod tests {
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         }
     }
 
@@ -388,6 +391,7 @@ mod tests {
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
+            allowed_agents: Vec::new(),
         };
         let mut session = McpSession::new(&config);
         let result = session.connect().await;

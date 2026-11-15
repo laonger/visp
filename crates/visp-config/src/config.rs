@@ -27,6 +27,13 @@ pub struct McpServerConfig {
     /// 工具调用超时秒数（默认 60）
     #[serde(default = "default_tool_timeout")]
     pub tool_timeout_secs: u64,
+    /// 允许使用该 MCP server 工具的子 agent 名单；空/缺省 = 不限制
+    ///
+    /// 语义：spawn 子 agent 时按名单过滤该 server 工具的可见性；
+    /// 空/缺省表示不限制（所有 agent 均可见）；主 agent 恒可用。
+    /// 名单含不存在的 agent 名仅在消费方（orchestrator）告警，不报错。
+    #[serde(default)]
+    pub allowed_agents: Vec<String>,
 }
 
 fn default_enabled() -> bool {
@@ -5006,5 +5013,66 @@ mod tests_wire {
             .map(|protocol| model(protocol, protocol, None))
             .collect();
         assert!(validate_wire_matrix(&models).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests_mcp_server_config {
+    use super::*;
+
+    #[test]
+    fn test_mcp_server_allowed_agents_from_toml() {
+        let toml_str = r#"
+[[mcp.servers]]
+name = "github"
+allowed_agents = ["explorer", "fixer"]
+transport = { type = "stdio", command = "npx" }
+"#;
+        let config: DaemonConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.mcp.servers.len(), 1);
+        assert_eq!(
+            config.mcp.servers[0].allowed_agents,
+            vec!["explorer".to_string(), "fixer".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_mcp_server_allowed_agents_default_is_empty() {
+        // 缺省：无该字段时 serde default 生效，名单为空（= 不限制）
+        let toml_str = r#"
+[[mcp.servers]]
+name = "github"
+transport = { type = "stdio", command = "npx" }
+"#;
+        let config: DaemonConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.mcp.servers[0].allowed_agents.is_empty());
+    }
+
+    #[test]
+    fn test_mcp_server_allowed_agents_roundtrip() {
+        let original = McpConfig {
+            servers: vec![McpServerConfig {
+                name: "github".into(),
+                transport: McpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec![],
+                    env: HashMap::new(),
+                },
+                enabled: true,
+                tool_prefix: None,
+                tool_timeout_secs: 60,
+                allowed_agents: vec!["explorer".into(), "fixer".into()],
+            }],
+        };
+
+        let serialized = toml::to_string(&original).unwrap();
+        let parsed: McpConfig = toml::from_str(&serialized).unwrap();
+
+        assert_eq!(parsed.servers.len(), 1);
+        assert_eq!(
+            parsed.servers[0].allowed_agents,
+            vec!["explorer".to_string(), "fixer".to_string()]
+        );
+        assert_eq!(parsed.servers[0].name, "github");
     }
 }
