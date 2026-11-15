@@ -855,7 +855,7 @@ impl LlmProvider for AnthropicProvider {
             || status == reqwest::StatusCode::FORBIDDEN
         {
             let body_text = response.text().await.unwrap_or_default();
-            Err(LlmError::Auth(body_text))
+            Err(LlmError::Auth(parse_error_message(&body_text)))
         } else {
             span.in_scope(|| {
                 tracing::error!(target: "gen_ai.client.error", error_type = "api_error", status = status.as_u16(), "API error");
@@ -863,9 +863,31 @@ impl LlmProvider for AnthropicProvider {
             let body_text = response.text().await.unwrap_or_default();
             Err(LlmError::Api {
                 status: status.as_u16(),
-                message: body_text,
+                message: parse_error_message(&body_text),
             })
         }
+    }
+}
+
+/// 错误信封自适应解析（调研 §5：anthropic wire 上两种信封风格并存，
+/// 不能只按 wire 判定信封格式）。
+///
+/// - `error` 为对象且含字符串 `message` → 提取厂商 message（Anthropic 风格
+///   `{"type":"error","error":{...}}` 与 OpenAI 风格 `{"error":{...}}` 共用
+///   该键，一条规则覆盖双格式）；
+/// - 其余形态（Kimi 字符串变体 `{"code":5,"error":"url.not_found"}`、
+///   非 JSON body）→ 原始 body_text 兜底：不 panic、信息不丢、不新增解析分支。
+fn parse_error_message(body_text: &str) -> String {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body_text) else {
+        return body_text.to_string();
+    };
+    match v
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+    {
+        Some(msg) => msg.to_string(),
+        None => body_text.to_string(),
     }
 }
 

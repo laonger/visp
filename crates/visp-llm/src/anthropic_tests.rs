@@ -1942,3 +1942,49 @@ fn test_provider_constructors_accept_profile_and_metadata() {
     assert_eq!(provider.metadata_labels(), ("anthropic", "vendor"));
     assert_eq!(provider.metadata_wire(), "anthropic");
 }
+
+// --- 错误信封双格式自适应解析（计划 3-A2）---
+
+#[test]
+fn test_parse_error_message_anthropic_style() {
+    // Anthropic 风格：{"type":"error","error":{...}} → 提取厂商 message。
+    let body =
+        r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+    assert_eq!(super::parse_error_message(body), "invalid x-api-key");
+}
+
+#[test]
+fn test_parse_error_message_openai_style() {
+    // OpenAI 风格（Ark/Kimi/GLM）：{"error":{...}} → 同一规则提取。
+    let body =
+        r#"{"error":{"code":"AuthenticationError","message":"Invalid API key","type":"401"}}"#;
+    assert_eq!(super::parse_error_message(body), "Invalid API key");
+}
+
+#[test]
+fn test_parse_error_message_kimi_string_variant_falls_back() {
+    // Kimi 字符串变体（调研 404 探测实测形态）：error 为字符串非对象 →
+    // body_text 兜底，不 panic、信息不丢、不新增解析分支。
+    let body = r#"{"code":5,"error":"url.not_found","message":"Not Found"}"#;
+    assert_eq!(super::parse_error_message(body), body);
+}
+
+#[test]
+fn test_parse_error_message_non_json_passthrough() {
+    // 非 JSON（HTML 错误页等）→ body_text 原样透传。
+    let body = "<html>502 Bad Gateway</html>";
+    assert_eq!(super::parse_error_message(body), body);
+}
+
+#[test]
+fn test_parse_error_message_json_without_error_message_field() {
+    // JSON 但 error.message 非字符串（缺失/对象/数值）→ body_text 兜底。
+    assert_eq!(
+        super::parse_error_message(r#"{"error":{"code":5}}"#),
+        r#"{"error":{"code":5}}"#
+    );
+    assert_eq!(
+        super::parse_error_message(r#"{"foo":"bar"}"#),
+        r#"{"foo":"bar"}"#
+    );
+}
