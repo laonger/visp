@@ -864,6 +864,8 @@ fn byte_stream_to_chat_events_with_provider(
                         cache_creation_input_tokens: state.cache_creation_input_tokens,
                         cache_read_input_tokens: state.cache_read_input_tokens,
                         cost: None,
+                        cache_creation_5m_input_tokens: None,
+                        cache_creation_1h_input_tokens: None,
                     }),
                     state,
                 ));
@@ -947,6 +949,8 @@ fn byte_stream_to_chat_events_with_provider(
                         } else {
                             None
                         },
+                        cache_creation_5m_input_tokens: None,
+                        cache_creation_1h_input_tokens: None,
                         latency_ms: latency,
                     })),
                     state,
@@ -1053,6 +1057,8 @@ fn byte_stream_to_chat_events_with_provider(
                     cache_creation_input_tokens: state.cache_creation_input_tokens,
                     cache_read_input_tokens: state.cache_read_input_tokens,
                     cost: None,
+                    cache_creation_5m_input_tokens: None,
+                    cache_creation_1h_input_tokens: None,
                 }
             }
 

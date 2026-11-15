@@ -1753,6 +1753,7 @@ fn agent_event_to_server_message(
             cache_creation_input_tokens,
             cache_read_input_tokens,
             cost,
+            ..
         } => Some(proto::ServerMessage {
             payload: Some(proto::server_message::Payload::UsageInfo(
                 proto::UsageInfo {

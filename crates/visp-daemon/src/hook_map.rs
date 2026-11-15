@@ -466,6 +466,8 @@ mod tests {
                 cache_creation_input_tokens: 0,
                 cache_read_input_tokens: 0,
                 cost: None,
+                cache_creation_5m_input_tokens: None,
+                cache_creation_1h_input_tokens: None,
             }),
             frame(AgentEvent::UsageDelta {
                 input_tokens: 1,

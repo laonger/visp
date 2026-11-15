@@ -1133,6 +1133,8 @@ fn byte_stream_to_chat_events_with_profile(
                                     as u32,
                                 cache_read_input_tokens: totals.cache_read_input_tokens as u32,
                                 cost: state.usage.cost(),
+                                cache_creation_5m_input_tokens: None,
+                                cache_creation_1h_input_tokens: None,
                             }),
                             state,
                         ));
@@ -1211,6 +1213,8 @@ fn byte_stream_to_chat_events_with_profile(
                                 } else {
                                     None
                                 },
+                                cache_creation_5m_input_tokens: None,
+                                cache_creation_1h_input_tokens: None,
                                 latency_ms: latency,
                             })),
                             state,

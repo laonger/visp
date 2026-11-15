@@ -33,6 +33,14 @@ pub enum ChatEvent {
         cache_read_input_tokens: u32,
         /// 本次请求的累计成本（provider 提供时才有值，如 opencode zen 的 cost 字段）
         cost: Option<f64>,
+        /// 缓存创建 5 分钟档明细（Anthropic 兼容厂商的
+        /// `cache_creation.ephemeral_5m_input_tokens` 对象形态明细；数值形态厂商为 None。
+        /// 不参与聚合，聚合值仍由 `cache_creation_input_tokens` 承载）
+        cache_creation_5m_input_tokens: Option<u32>,
+        /// 缓存创建 1 小时档明细（Anthropic 兼容厂商的
+        /// `cache_creation.ephemeral_1h_input_tokens` 对象形态明细；数值形态厂商为 None。
+        /// 不参与聚合，聚合值仍由 `cache_creation_input_tokens` 承载）
+        cache_creation_1h_input_tokens: Option<u32>,
     },
     /// 逐 chunk 的 token 增量（用于实时速率显示，不参与最终总量结算）
     UsageDelta {

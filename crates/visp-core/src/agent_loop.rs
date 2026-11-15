@@ -81,6 +81,8 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
             cache_creation_input_tokens,
             cache_read_input_tokens,
             cost,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
         } => Some(AgentMessage::UsageInfo {
             input_tokens: *input_tokens,
             output_tokens: *output_tokens,
@@ -88,6 +90,8 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
             cache_creation_input_tokens: *cache_creation_input_tokens,
             cache_read_input_tokens: *cache_read_input_tokens,
             cost: *cost,
+            cache_creation_5m_input_tokens: *cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens: *cache_creation_1h_input_tokens,
         }),
         AgentEvent::UsageDelta {
             input_tokens,
@@ -422,6 +426,10 @@ struct StreamOutput {
     cache_read_input_tokens: u32,
     /// provider 上报的本次调用成本（未提供为 None）
     cost: Option<f64>,
+    /// provider 上报的缓存创建 5 分钟档明细（对象形态厂商才有值）
+    cache_creation_5m_input_tokens: Option<u32>,
+    /// provider 上报的缓存创建 1 小时档明细（对象形态厂商才有值）
+    cache_creation_1h_input_tokens: Option<u32>,
     provider_metadata: Option<ProviderMetadata>,
 }
 
@@ -458,6 +466,8 @@ async fn collect_stream_events(
     let mut cache_creation_input_tokens: u32 = 0;
     let mut cache_read_input_tokens: u32 = 0;
     let mut cost: Option<f64> = None;
+    let mut cache_creation_5m_input_tokens: Option<u32> = None;
+    let mut cache_creation_1h_input_tokens: Option<u32> = None;
     let mut pending_metadata: Option<ProviderMetadata> = None;
 
     tracing::info!(
@@ -543,12 +553,14 @@ async fn collect_stream_events(
                             ).await.ok()?;
                         }
                     }
-                    Some(Ok(ChatEvent::UsageInfo { input_tokens: it, output_tokens: ot, cache_creation_input_tokens: ccit, cache_read_input_tokens: crit, cost: c, .. })) => {
+                    Some(Ok(ChatEvent::UsageInfo { input_tokens: it, output_tokens: ot, cache_creation_input_tokens: ccit, cache_read_input_tokens: crit, cost: c, cache_creation_5m_input_tokens: c5, cache_creation_1h_input_tokens: c1, .. })) => {
                         input_tokens = it;
                         output_tokens = ot;
                         cache_creation_input_tokens = ccit;
                         cache_read_input_tokens = crit;
                         cost = c;
+                        cache_creation_5m_input_tokens = c5;
+                        cache_creation_1h_input_tokens = c1;
                     }
                     Some(Ok(ChatEvent::UsageDelta { input_tokens: dit, output_tokens: dot, cache_creation_input_tokens: dccit, cache_read_input_tokens: dcrit })) => {
                         // 逐 chunk 增量：立即转发用于实时速率显示，不累加进本地统计
@@ -625,6 +637,8 @@ async fn collect_stream_events(
         cache_creation_input_tokens,
         cache_read_input_tokens,
         cost,
+        cache_creation_5m_input_tokens,
+        cache_creation_1h_input_tokens,
         provider_metadata: pending_metadata,
     })
 }
@@ -702,6 +716,8 @@ async fn handle_stream_result(
     let cache_creation_input_tokens = output.cache_creation_input_tokens;
     let cache_read_input_tokens = output.cache_read_input_tokens;
     let cost = output.cost;
+    let cache_creation_5m_input_tokens = output.cache_creation_5m_input_tokens;
+    let cache_creation_1h_input_tokens = output.cache_creation_1h_input_tokens;
     let provider_metadata = &output.provider_metadata;
 
     tracing::info!(
@@ -1129,6 +1145,8 @@ async fn handle_stream_result(
                 cache_creation_input_tokens,
                 cache_read_input_tokens,
                 cost,
+                cache_creation_5m_input_tokens,
+                cache_creation_1h_input_tokens,
             },
         )
         .await?;

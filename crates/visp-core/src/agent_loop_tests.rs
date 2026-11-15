@@ -285,6 +285,8 @@ impl LlmProvider for TokenProvider {
                 cache_creation_input_tokens: self.cache_write,
                 cache_read_input_tokens: self.cache_read,
                 cost: None,
+                cache_creation_5m_input_tokens: None,
+                cache_creation_1h_input_tokens: None,
             }),
             Ok(ChatEvent::Done),
         ];
@@ -4558,6 +4560,8 @@ async fn test_empty_stream_with_output_tokens_reports_error() {
                 cache_creation_input_tokens: 0,
                 cache_read_input_tokens: 0,
                 cost: None,
+                cache_creation_5m_input_tokens: None,
+                cache_creation_1h_input_tokens: None,
             },
             ChatEvent::Done,
         ]]));

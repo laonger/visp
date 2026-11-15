@@ -39,6 +39,16 @@ pub struct ProviderMetadata {
     /// 缓存创建的输入 token 数（Anthropic prompt caching）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_creation_input_tokens: Option<u32>,
+    /// 缓存创建 5 分钟档明细（Anthropic 兼容厂商的
+    /// `cache_creation.ephemeral_5m_input_tokens` 对象形态明细；数值形态厂商为 None。
+    /// 不参与聚合，聚合值仍由 `cache_creation_input_tokens` 承载）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_5m_input_tokens: Option<u32>,
+    /// 缓存创建 1 小时档明细（Anthropic 兼容厂商的
+    /// `cache_creation.ephemeral_1h_input_tokens` 对象形态明细；数值形态厂商为 None。
+    /// 不参与聚合，聚合值仍由 `cache_creation_input_tokens` 承载）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_1h_input_tokens: Option<u32>,
     /// 端到端延迟（毫秒），从请求发出到响应完全接收
     pub latency_ms: u64,
 }
