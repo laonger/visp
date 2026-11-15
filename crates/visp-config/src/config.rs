@@ -215,22 +215,25 @@ impl Wire {
 
 /// 厂商 wire 能力矩阵（protocol → 支持的 wire 列表）。
 ///
-/// 依据：`docs/design/2026-11-14-visp-design-wire-vendor-split.md` §3.1。
+/// 依据：`docs/design/2026-11-14-visp-design-wire-vendor-split.md` §3.1，
+/// anthropic 条目依据 `docs/learn/anthropic-compat-vendors.md`（端点实测）。
 /// `aliyun` 不收录（不走 chat wire，wire 语义另行处理）。
 const WIRE_MATRIX: &[(&str, &[Wire])] = &[
     ("openai", &[Wire::OpenAi]),
-    ("bigmodel", &[Wire::OpenAi]),
-    // anthropic 支持依据调研文档、未经实测
+    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
+    ("bigmodel", &[Wire::OpenAi, Wire::Anthropic]),
+    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
     ("opencode", &[Wire::OpenAi, Wire::Anthropic]),
     // Go 通道未实测，仅收录 openai
     ("opencode-go", &[Wire::OpenAi]),
     ("anthropic", &[Wire::Anthropic]),
-    ("ark", &[Wire::OpenAi]),
-    // anthropic 支持依据调研文档、未经实测
+    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
+    ("ark", &[Wire::OpenAi, Wire::Anthropic]),
+    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
     ("deepseek", &[Wire::OpenAi, Wire::Anthropic]),
-    // anthropic 支持依据调研文档、未经实测
+    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
     ("kimi", &[Wire::OpenAi, Wire::Anthropic]),
-    // anthropic 支持依据调研文档、未经实测
+    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
     ("generic", &[Wire::OpenAi, Wire::Anthropic]),
 ];
 
@@ -4895,7 +4898,7 @@ mod tests_wire {
 
     #[test]
     fn test_supported_wires() {
-        for protocol in ["kimi", "deepseek", "opencode", "generic"] {
+        for protocol in ["kimi", "deepseek", "opencode", "generic", "ark", "bigmodel"] {
             let wires = supported_wires(protocol).expect("known protocol");
             assert!(
                 wires.contains(&Wire::Anthropic),
@@ -4903,7 +4906,7 @@ mod tests_wire {
             );
             assert!(wires.contains(&Wire::OpenAi));
         }
-        for protocol in ["bigmodel", "ark", "opencode-go", "openai"] {
+        for protocol in ["opencode-go", "openai"] {
             assert_eq!(
                 supported_wires(protocol),
                 Some(&[Wire::OpenAi][..]),
@@ -4911,6 +4914,7 @@ mod tests_wire {
             );
         }
         assert_eq!(supported_wires("anthropic"), Some(&[Wire::Anthropic][..]));
+        assert_eq!(supported_wires("aliyun"), None, "aliyun 不收录于 wire 矩阵");
         assert_eq!(supported_wires("foo"), None);
     }
 
@@ -4951,6 +4955,8 @@ mod tests_wire {
             model("generic-openai", "generic", Some(Wire::OpenAi)),
             model("kimi-openai", "kimi", Some(Wire::OpenAi)),
             model("anthropic", "anthropic", Some(Wire::Anthropic)),
+            model("ark-anthropic", "ark", Some(Wire::Anthropic)),
+            model("bigmodel-anthropic", "bigmodel", Some(Wire::Anthropic)),
         ];
         assert!(validate_wire_matrix(&models).is_ok());
     }
@@ -4962,6 +4968,16 @@ mod tests_wire {
         assert_eq!(
             err,
             "model 'x': protocol 'anthropic' does not support wire 'openai' (supported: anthropic)"
+        );
+    }
+
+    #[test]
+    fn test_matrix_rejects_openai_anthropic() {
+        let err = validate_wire_matrix(&[model("x", "openai", Some(Wire::Anthropic))])
+            .expect_err("openai protocol must reject anthropic wire");
+        assert_eq!(
+            err,
+            "model 'x': protocol 'openai' does not support wire 'anthropic' (supported: openai)"
         );
     }
 
