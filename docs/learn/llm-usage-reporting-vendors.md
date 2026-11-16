@@ -1,5 +1,8 @@
 # 主流 LLM 服务流式 token 用量返回机制（云端服务商 + 本地推理引擎）
 
+> Anthropic 兼容端点（wire = anthropic）专项调研见
+> `docs/learn/anthropic-compat-vendors.md`（2026-11-15）。
+
 > 调查日期：2026-11-12。目的：为 visp 的 LLM provider 层增加 usage 统计兼容。
 > 调研范围：
 > 云端服务商——OpenAI 官方、Volcengine Ark（豆包方舟）、阿里云 DashScope（百炼/Qwen）、
