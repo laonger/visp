@@ -1,13 +1,13 @@
 //! `OpenAiCompatProfile` 默认实现的测试（计划步骤 1b）。
 
 use reqwest::header::HeaderMap;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use visp_config::LlmConfig;
 
 use super::OpenAiCompatProfile;
 use super::UsageRequestOptions;
-use crate::openai::usage::UsageSemantics;
 use crate::openai::ReasoningEchoPolicy;
+use crate::openai::usage::UsageSemantics;
 
 /// 全部走默认实现的 Profile（= OpenAI 官方行为）。
 struct Defaults;

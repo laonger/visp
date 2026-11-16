@@ -9,7 +9,10 @@ fn test_deepseek_profile_defaults() {
     let p = super::DeepSeekProfile::new();
     // 形态 B（usage 挂在尾内容 chunk）由默认 extract 兼容；语义仍为 Cumulative。
     assert_eq!(p.usage_semantics(), UsageSemantics::Cumulative);
-    assert_eq!(p.usage_request_options(), UsageRequestOptions::StreamOptions);
+    assert_eq!(
+        p.usage_request_options(),
+        UsageRequestOptions::StreamOptions
+    );
 }
 
 #[test]

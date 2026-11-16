@@ -1,16 +1,19 @@
 use serde_json::json;
 
 use super::*;
+use crate::openai::ReasoningEchoPolicy;
 use crate::openai::profile::UsageRequestOptions;
 use crate::openai::usage::UsageSemantics;
-use crate::openai::ReasoningEchoPolicy;
 
 #[test]
 fn test_kimi_profile_defaults() {
     let p = super::KimiProfile::new();
     // 标准 OpenAI 流式形态：独立用量块 + running-total，默认扩展点即适用。
     assert_eq!(p.usage_semantics(), UsageSemantics::Cumulative);
-    assert_eq!(p.usage_request_options(), UsageRequestOptions::StreamOptions);
+    assert_eq!(
+        p.usage_request_options(),
+        UsageRequestOptions::StreamOptions
+    );
     assert_eq!(p.reasoning_echo_policy(), ReasoningEchoPolicy::Passthrough);
 }
 

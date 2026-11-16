@@ -18,10 +18,7 @@ fn test_ark_profile_defaults() {
     );
     // 其余同默认：快照语义用 Cumulative 差分收敛，不得用 Delta 逐块相加。
     assert_eq!(p.usage_semantics(), UsageSemantics::Cumulative);
-    assert_eq!(
-        p.reasoning_echo_policy(),
-        ReasoningEchoPolicy::Passthrough
-    );
+    assert_eq!(p.reasoning_echo_policy(), ReasoningEchoPolicy::Passthrough);
     assert_eq!(p.default_base_url(), None);
 }
 
@@ -70,7 +67,10 @@ fn test_cumulative_snapshots_converge_via_diff() {
         // 提取阶段 cache 两字段恒为 0（D7），raw_usage 原样透传。
         assert_eq!(raw.cache_read_input_tokens, 0);
         assert_eq!(raw.cache_creation_input_tokens, 0);
-        assert_eq!(raw.raw_usage["total_tokens"], chunk["usage"]["total_tokens"]);
+        assert_eq!(
+            raw.raw_usage["total_tokens"],
+            chunk["usage"]["total_tokens"]
+        );
         deltas.push(acc.push(&raw).expect("累计快照应有增量"));
     }
 
