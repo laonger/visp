@@ -1499,6 +1499,8 @@ pub struct AppState {
     pub model: String,
     pub model_key: String,
     pub session_id: String,
+    /// 主循环退出标志：`/exit` 命令置 true，主循环体末尾检查后 break。
+    /// （Ctrl-D 走 `exit_rx` 分支直接 break，不经过该字段。）
     pub should_quit: bool,
     /// 连接状态机当前状态（设计 §5.9，逻辑集中在 event loop）。
     /// 重连期间用于输入保护（Enter 提示不发送）与状态提示。

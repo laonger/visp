@@ -4,7 +4,7 @@
 //! all built-in slash commands.  Three execution paths exist:
 //!
 //! 1. **Local commands** — handled entirely in the CLI without contacting
-//!    the daemon: [`/clear`], [`/help`].
+//!    the daemon: [`/clear`], [`/help`], [`/exit`].
 //!
 //! 2. **Daemon passthrough commands** — sent as `UserInput` text to the
 //!    daemon, which intercepts and processes them: [`/init`],
@@ -34,6 +34,13 @@ pub fn handle(text: &str, app: &mut AppState, chat_handle: &mut ChatHandle) {
         }
         "/help" => {
             app.show_help = !app.show_help;
+            return;
+        }
+        "/exit" => {
+            // 与 Ctrl-D 行为一致：先发 Cancel 让 daemon 优雅停止在途生成，
+            // 再由主循环检查 should_quit 退出。
+            chat_handle.send_cancel();
+            app.should_quit = true;
             return;
         }
         _ => {}
@@ -142,3 +149,7 @@ pub fn handle(text: &str, app: &mut AppState, chat_handle: &mut ChatHandle) {
         visp_command::Command::None => {}
     }
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

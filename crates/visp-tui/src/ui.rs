@@ -1420,6 +1420,7 @@ fn render_status_bar(app: &mut AppState, f: &mut Frame, area: Rect) {
 fn render_help_popup(f: &mut Frame, area: Rect) {
     let cmd_items = [
         ("/clear", "Clear chat history"),
+        ("/exit", "Exit visp"),
         ("/help", "Show this help popup"),
         ("/list", "List all sessions"),
         ("/sessions <id>", "Switch to a session by short-id"),
