@@ -22,15 +22,12 @@ use crate::anthropic::AnthropicProvider;
 use crate::anthropic::profile::AnthropicCompatProfile;
 use crate::anthropic::profiles as anthropic_profiles;
 use crate::anthropic::profiles::OfficialProfile;
-use crate::bigmodel::BigModelProvider;
 use crate::openai::OpenAiProvider;
 use crate::openai::profile::OpenAiCompatProfile;
 use crate::openai::profiles::{
-    ArkProfile, CommandCodeProfile, DeepSeekProfile, KimiProfile,
-    OpenAiOfficialProfile,
+    ArkProfile, BigModelProfile, CommandCodeProfile, DeepSeekProfile, KimiProfile,
+    OpenAiOfficialProfile, OpencodeProfile,
 };
-use crate::opencode::OpencodeProvider;
-use crate::opencode_go::OpencodeGoProvider;
 
 type ProviderBuilder = fn(&LlmModelConfig, Wire) -> Result<Arc<dyn LlmProvider>, String>;
 
@@ -113,45 +110,41 @@ fn build_openai(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvid
     )))
 }
 
+/// 智谱 bigmodel：OpenAiProvider + [`BigModelProfile`]，无显式 base_url 时
+/// 使用智谱默认端点。
 fn build_bigmodel(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
     let api_key = require_api_key(config, "BIGMODEL_API_KEY")?;
+    let base_url = config
+        .base_url
+        .clone()
+        .unwrap_or_else(|| crate::openai::profiles::bigmodel::DEFAULT_BASE_URL.to_string());
     Ok(Arc::new(
-        BigModelProvider::new(api_key, config.base_url.clone()).with_provider_metadata(
+        OpenAiProvider::with_base_url(api_key, base_url, Box::new(BigModelProfile::new()))
+            .with_provider_metadata(
+                &config.protocol,
+                config.provider.clone(),
+                wire.as_str(),
+            ),
+    ))
+}
+
+/// opencode / opencode-go：同一 [`OpencodeProfile`]，仅默认端点不同。
+fn build_opencode(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+    let api_key = require_api_key(config, "OPENCODE_API_KEY")?;
+    let profile = OpencodeProfile::for_protocol(&config.protocol);
+    // 显式 base_url 优先；否则取协议对应的默认端点。
+    let base_url = config
+        .base_url
+        .clone()
+        .or_else(|| profile.default_base_url().map(str::to_string))
+        .ok_or_else(|| "OPENCODE base_url not set".to_string())?;
+    Ok(Arc::new(
+        OpenAiProvider::with_base_url(api_key, base_url, Box::new(profile)).with_provider_metadata(
             &config.protocol,
             config.provider.clone(),
             wire.as_str(),
         ),
     ))
-}
-
-fn build_opencode(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
-    let api_key = require_api_key(config, "OPENCODE_API_KEY")?;
-    if let Some(base_url) = &config.base_url {
-        Ok(Arc::new(
-            OpencodeProvider::new(api_key, Some(base_url.clone())).with_provider_metadata(
-                &config.protocol,
-                config.provider.clone(),
-                wire.as_str(),
-            ),
-        ))
-    } else if config.protocol == "opencode-go" {
-        // "opencode-go" 默认指向 Go 通道 v1 端点
-        Ok(Arc::new(
-            OpencodeGoProvider::new(api_key, None).with_provider_metadata(
-                &config.protocol,
-                config.provider.clone(),
-                wire.as_str(),
-            ),
-        ))
-    } else {
-        Ok(Arc::new(
-            OpencodeProvider::new(api_key, None).with_provider_metadata(
-                &config.protocol,
-                config.provider.clone(),
-                wire.as_str(),
-            ),
-        ))
-    }
 }
 
 fn build_aliyun(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {

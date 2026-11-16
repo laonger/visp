@@ -1,8 +1,9 @@
-//! Opencode Zen LLM 提供器。
+//! Opencode Zen Profile（`opencode` / `opencode-go` 双协议）。
 //!
 //! opencode zen 网关（https://opencode.ai/zen/）是 OpenAI 兼容 API，
-//! 复用 [`OpenAiProvider`] 的完整实现（SSE 解析、reasoning_content、
-//! tool_calls、finish_reason 容错）。厂商差异由 [`OpencodeProfile`] 声明：
+//! 复用 [`crate::openai::OpenAiProvider`] 的完整实现（SSE 解析、
+//! reasoning_content、tool_calls、finish_reason 容错）。厂商差异由
+//! [`OpencodeProfile`] 声明：
 //!
 //! - 请求不携带 usage 参数（`usage_request_options = None`，避免严格网关 400）；
 //! - 每个流式 chunk 携带自身增量 usage（`usage_semantics = Delta`，直接累加）；
@@ -10,29 +11,32 @@
 //! - cost 位于帧顶层（数字或字符串），流末尾单值；
 //! - 每请求注入 `x-opencode-session` 头（来自 per-session `LlmConfig.session_id`）；
 //! - 双协议默认端点：`opencode` → [`DEFAULT_BASE_URL`]，
-//!   `opencode-go` → [`GO_DEFAULT_BASE_URL`]（见 `opencode_go.rs`）。
+//!   `opencode-go` → [`GO_DEFAULT_BASE_URL`]。
+//!
+//! models.dev 上 OpenCode Zen 有两个通道：主通道 `opencode`
+//! （https://opencode.ai/zen/v1）与 Go 通道 `opencode-go`
+//! （https://opencode.ai/zen/go/v1），两者都是 OpenAI 兼容 API、共用
+//! OPENCODE_API_KEY，行为完全一致。
+//!
+//! 按 D4 两个 protocol 合并到同一个 [`OpencodeProfile`]："opencode-go" 只是
+//! 默认 base_url 不同的协议字符串。
 //!
 //! 已知差异：网关在每个流式 chunk 都附带增量 usage 对象（违反 OpenAI 官方
 //! 约定），`openai.rs` 的解析层已兼容该行为，Profile 只声明累加语义。
-
-use async_trait::async_trait;
-use futures::Stream;
-use std::pin::Pin;
+//!
+//! Provider 由工厂直接构造 [`crate::openai::OpenAiProvider`] + 本 Profile，
+//! 不再保留薄包装文件。
 
 use serde_json::Value;
-use visp_config::LlmConfig;
-use visp_core::error::LlmError;
-use visp_core::message::{Message, ToolDefinition};
-use visp_core::provider::{ChatEvent, LlmProvider};
 
 use crate::openai::profile::{ExtraHeaders, OpenAiCompatProfile, UsageRequestOptions};
 use crate::openai::usage::UsageSemantics;
-use crate::openai::{OpenAiProvider, ReasoningEchoPolicy};
+use crate::openai::ReasoningEchoPolicy;
 
 /// `opencode` 协议默认 base_url（主通道）。
 ///
-/// 结尾非版本段（vN），[`OpenAiProvider`] 会自动拼接 `/v1/chat/completions`，
-/// 最终请求 `https://opencode.ai/zen/v1/chat/completions`。
+/// 结尾非版本段（vN），[`crate::openai::OpenAiProvider`] 会自动拼接
+/// `/v1/chat/completions`，最终请求 `https://opencode.ai/zen/v1/chat/completions`。
 pub const DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/";
 
 /// `opencode-go` 协议默认 base_url（Go 通道，已含版本段）。
@@ -44,7 +48,7 @@ pub const GO_DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
 ///
 /// 两个 protocol（`opencode` / `opencode-go`）行为完全一致，仅默认 base_url
 /// 不同；按 D4/D12 由构造方通过 [`OpencodeProfile::for_protocol`] 选择端点，
-/// 也可用 [`OpencodeProfile::new`] 显式指定（`opencode_go.rs` 复用本类型）。
+/// 也可用 [`OpencodeProfile::new`] 显式指定。
 #[derive(Debug, Clone, Copy)]
 pub struct OpencodeProfile {
     default_base_url: &'static str,
@@ -86,7 +90,11 @@ impl OpenAiCompatProfile for OpencodeProfile {
 
     /// cost 由网关放在帧顶层（Opencode 非标准帧，字符串或数字）；
     /// `usage.cost` 作为上游透传形态的兼容回退。
-    /// `opencode.allowance` 响应头为后续扩展项（见构造函数 TODO）。
+    ///
+    /// TODO(visp): opencode zen 会在响应头返回剩余额度信息
+    /// （x-opencode-allowance），当前未解析。待额度消费端（展示/告警）有
+    /// 真实需求时，在 `extract_cost` 旁增加响应头额度提取（见设计文档
+    /// D10 扩展项）。
     fn extract_cost(
         &self,
         chunk: &Value,
@@ -101,7 +109,7 @@ impl OpenAiCompatProfile for OpencodeProfile {
     }
 
     /// 每个请求解析 per-session `session_id`；缺失时跳过该头。
-    fn extra_headers(&self, config: &LlmConfig) -> ExtraHeaders {
+    fn extra_headers(&self, config: &visp_config::LlmConfig) -> ExtraHeaders {
         config
             .session_id
             .as_ref()
@@ -122,61 +130,6 @@ fn parse_cost_value(v: Option<&Value>) -> Option<f64> {
         _ => return None,
     };
     parsed.is_finite().then_some(parsed)
-}
-
-/// Opencode Zen LLM 提供器（薄包装：基类 + [`OpencodeProfile`]）。
-pub struct OpencodeProvider {
-    openai: OpenAiProvider,
-}
-
-impl OpencodeProvider {
-    /// base_url 为 None 时使用 `opencode` 协议默认端点。
-    pub fn new(api_key: String, base_url: Option<String>) -> Self {
-        let profile = OpencodeProfile::for_protocol("opencode");
-        let base = base_url.unwrap_or_else(|| {
-            profile
-                .default_base_url()
-                .unwrap_or(DEFAULT_BASE_URL)
-                .to_string()
-        });
-        Self {
-            openai: OpenAiProvider::with_base_url(api_key, base, Box::new(profile))
-                .with_provider_metadata("opencode", None, "openai"),
-        }
-        // TODO(visp): opencode zen 会在响应头返回剩余额度信息
-        // （x-opencode-allowance），当前未解析。待额度消费端
-        // （展示/告警）有真实需求时，在 opencode profile 的
-        // extract_cost 旁增加响应头额度提取（见设计文档 D10 扩展项）。
-    }
-
-    /// 指定写入 `ProviderMetadata` 的 protocol/provider/wire（工厂按配置注入）。
-    ///
-    /// `OpencodeProvider` 同时服务 `opencode` 与 `opencode-go` 两个
-    /// protocol 字符串（自定义 base_url 时），故 protocol 由调用方传入。
-    pub fn with_provider_metadata(
-        mut self,
-        protocol: &str,
-        provider: Option<String>,
-        wire: &str,
-    ) -> Self {
-        self.openai = self.openai.with_provider_metadata(protocol, provider, wire);
-        self
-    }
-}
-
-#[async_trait]
-impl LlmProvider for OpencodeProvider {
-    async fn chat_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        config: &LlmConfig,
-        cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
-        self.openai
-            .chat_stream(messages, tools, config, cancel)
-            .await
-    }
 }
 
 #[cfg(test)]

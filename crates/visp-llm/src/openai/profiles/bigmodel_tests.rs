@@ -2,9 +2,19 @@ use serde_json::json;
 
 use visp_config::LlmConfig;
 
-use crate::bigmodel::{BigModelProfile, BigModelProvider, DEFAULT_BASE_URL, clamp_temperature};
+use super::{BigModelProfile, DEFAULT_BASE_URL, clamp_temperature};
+use crate::openai::OpenAiProvider;
 use crate::openai::build_openai_request_with_profile;
 use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
+
+fn provider(api_key: &str, base_url: Option<String>) -> OpenAiProvider {
+    let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    OpenAiProvider::with_base_url(
+        api_key.to_string(),
+        base,
+        Box::new(BigModelProfile::new()),
+    )
+}
 
 #[test]
 fn test_clamp_temperature_high() {
@@ -33,49 +43,41 @@ fn test_provider_created_via_lib() {
     // Smoke test: provider 可构造且可作为 trait 对象使用
     use std::sync::Arc;
     use visp_core::provider::LlmProvider;
-    let p: Arc<dyn LlmProvider> = Arc::new(BigModelProvider::new("sk-test".to_string(), None));
+    let p: Arc<dyn LlmProvider> = Arc::new(provider("sk-test", None));
     let _ = &p;
 }
 
 #[test]
 fn test_provider_with_custom_base_url() {
-    let p = BigModelProvider::new(
-        "sk-test".to_string(),
-        Some("https://example.com/v4".to_string()),
-    );
+    let p = provider("sk-test", Some("https://example.com/v4".to_string()));
     let _ = &p;
 }
 
 #[test]
 fn test_metadata_protocol_defaults_to_bigmodel() {
-    // 组合包装委托基类；未显式配置 provider 时回落 protocol。
-    let p = BigModelProvider::new("sk-test".to_string(), None);
-    assert_eq!(p.openai.metadata_labels(), ("bigmodel", "bigmodel"));
+    // 工厂按 LlmModelConfig.protocol 注入；未显式配置 provider 时回落 protocol。
+    let p = provider("sk-test", None).with_provider_metadata("bigmodel", None, "openai");
+    assert_eq!(p.metadata_labels(), ("bigmodel", "bigmodel"));
 }
 
 #[test]
 fn test_metadata_provider_from_config() {
     // 工厂按 LlmModelConfig.provider 注入厂商名。
-    let p = BigModelProvider::new("sk-test".to_string(), None).with_provider_metadata(
+    let p = provider("sk-test", None).with_provider_metadata(
         "bigmodel",
         Some("Zhipu".to_string()),
         "openai",
     );
-    assert_eq!(p.openai.metadata_labels(), ("bigmodel", "Zhipu"));
+    assert_eq!(p.metadata_labels(), ("bigmodel", "Zhipu"));
 }
 
 #[test]
-fn test_wrapper_metadata_wire() {
-    // 薄包装把构造期 wire 透传给基类（OpenAI 兼容 wrapper 恒为 openai，
-    // 仍按参数透传以保持签名一致）。
-    let p = BigModelProvider::new("sk-test".to_string(), None).with_provider_metadata(
-        "bigmodel",
-        None,
-        "anthropic",
-    );
-    assert_eq!(p.openai.metadata_wire(), "anthropic");
-    let default = BigModelProvider::new("sk-test".to_string(), None);
-    assert_eq!(default.openai.metadata_wire(), "openai");
+fn test_metadata_wire() {
+    // 工厂把构造期 wire 透传给基类。
+    let p = provider("sk-test", None).with_provider_metadata("bigmodel", None, "anthropic");
+    assert_eq!(p.metadata_wire(), "anthropic");
+    let default = provider("sk-test", None).with_provider_metadata("bigmodel", None, "openai");
+    assert_eq!(default.metadata_wire(), "openai");
 }
 
 // --- Profile 扩展点 ---

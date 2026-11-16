@@ -14,11 +14,8 @@ use crate::anthropic::profiles::{
     KimiProfile as AnthropicKimiProfile, OfficialProfile as AnthropicOfficialProfile,
     OpencodeProfile as AnthropicOpencodeProfile,
 };
-use crate::bigmodel::BigModelProvider;
 use crate::factory::{REGISTRY, create_llm_provider};
 use crate::openai::OpenAiProvider;
-use crate::opencode::OpencodeProvider;
-use crate::opencode_go::OpencodeGoProvider;
 
 /// 需要显式 base_url 的 protocol（云厂商测试端点 / 用户自配网关）。
 fn needs_base_url(protocol: &str) -> bool {
@@ -67,21 +64,21 @@ fn openai_resolves_to_openai_provider() {
 }
 
 #[test]
-fn bigmodel_resolves_to_bigmodel_provider() {
+fn bigmodel_resolves_to_openai_provider() {
     let provider = create_llm_provider(&config("bigmodel")).expect("bigmodel provider");
-    assert!(is_type::<BigModelProvider>(&provider));
+    assert!(is_type::<OpenAiProvider>(&provider));
 }
 
 #[test]
-fn opencode_resolves_to_opencode_provider() {
+fn opencode_resolves_to_openai_provider() {
     let provider = create_llm_provider(&config("opencode")).expect("opencode provider");
-    assert!(is_type::<OpencodeProvider>(&provider));
+    assert!(is_type::<OpenAiProvider>(&provider));
 }
 
 #[test]
-fn opencode_go_resolves_to_opencode_go_provider() {
+fn opencode_go_resolves_to_openai_provider() {
     let provider = create_llm_provider(&config("opencode-go")).expect("opencode-go provider");
-    assert!(is_type::<OpencodeGoProvider>(&provider));
+    assert!(is_type::<OpenAiProvider>(&provider));
 }
 
 #[test]
