@@ -3039,6 +3039,7 @@ fn register_parent_with_inbox(
         cancel_token: CancellationToken::new(),
         inbox: tx,
         pending_call_id: None,
+        delegated_prompt: None,
         started_at: Instant::now(),
     });
     rx
