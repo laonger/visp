@@ -823,6 +823,10 @@ fn byte_stream_to_chat_events_with_profile(
         state_start_time: std::time::Instant,
         /// 标记流是否已结束
         stream_ended: bool,
+        /// finish_reason 已收到，等待流尾（独立 usage 帧 / [DONE] / EOF）
+        finish_seen: bool,
+        /// 收到 finish_reason 的时刻（drain 超时基准）
+        finish_seen_at: Option<std::time::Instant>,
         /// 是否已发射 UsageInfo
         usage_emitted: bool,
         /// 是否已发射 OutputMetadata
@@ -868,6 +872,37 @@ fn byte_stream_to_chat_events_with_profile(
             tracing::debug!(target: "gen_ai.client.first_token", "first token received");
         }
     }
+
+    /// 流收尾兜底：解析残留 buf 中未以空行结尾的 SSE 行。
+    ///
+    /// 部分网关的最后一块 data 行缺尾随空行（`\n\n`），若 usage 帧恰为流尾，
+    /// 不解析会直接丢弃。解析失败仅记录 debug（流已结束，不再向上报错）。
+    fn drain_residual_sse(state: &mut StreamState) {
+        if state.buf.is_empty() {
+            return;
+        }
+        let residual = std::mem::take(&mut state.buf);
+        for line in residual.lines() {
+            let Some(data) = line.strip_prefix("data: ") else {
+                continue;
+            };
+            match parse_openai_sse_data_with_profile(
+                data,
+                state.profile.as_ref(),
+                &state.response_headers,
+            ) {
+                Ok(events) => state.pending_events.extend(events),
+                Err(e) => tracing::debug!(
+                    error = %e,
+                    "OpenAI stream: ignore unparseable residual SSE on stream end"
+                ),
+            }
+        }
+    }
+
+    /// finish_reason 后的 drain 超时：异常网关不发 [DONE] 且不关连接时，
+    /// 最多等待该时长后收尾（防止流挂起）。
+    const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
     /// 处理单个 OpenAiStreamEvent，返回需要发射的 ChatEvent（仅更新内部状态则返回 None）
     fn handle_stream_event(state: &mut StreamState, event: OpenAiStreamEvent) -> Option<ChatEvent> {
@@ -968,8 +1003,13 @@ fn byte_stream_to_chat_events_with_profile(
                         "[tool call truncated due to max_tokens limit, please retry]".to_string(),
                     );
                 }
-                // 收到 finish_reason 即标记流结束，无需等待底层流关闭
-                state.stream_ended = true;
+                // finish_reason 到达不立即终止流：OpenAI 风格网关（含
+                // CommandCode）的 usage 位于 finish 帧之后的独立
+                // `choices: []` 帧，提前终止会丢弃 usage。改为标记
+                // finish_seen，等待 [DONE] / EOF / drain 超时（[D] 处）再收尾。
+                // 设计依据：docs/design/2026-11-17-visp-design-openai-stream-usage-termination-fix.md
+                state.finish_seen = true;
+                state.finish_seen_at = Some(std::time::Instant::now());
                 None
             }
             OpenAiStreamEvent::Usage {
@@ -1028,6 +1068,8 @@ fn byte_stream_to_chat_events_with_profile(
         finish_reason: String::new(),
         state_start_time: start_time,
         stream_ended: false,
+        finish_seen: false,
+        finish_seen_at: None,
         usage_emitted: false,
         metadata_emitted: false,
         done_emitted: false,
@@ -1236,7 +1278,34 @@ fn byte_stream_to_chat_events_with_profile(
                 }
 
                 // [D] 从底层流读取更多数据
-                match state.stream.next().await {
+                // finish_reason 后进入 drain 阶段：等待流尾（独立 usage 帧 /
+                // [DONE] / EOF），deadline 以 finish_seen_at + DRAIN_TIMEOUT 为准。
+                let next = if state.finish_seen {
+                    match state.finish_seen_at.map(tokio::time::Instant::from_std) {
+                        Some(deadline) => {
+                            let deadline = deadline + DRAIN_TIMEOUT;
+                            match tokio::time::timeout_at(deadline, state.stream.next()).await {
+                                Ok(next) => next,
+                                Err(_) => {
+                                    tracing::debug!(
+                                        model = %state.model,
+                                        finish_reason = %state.finish_reason,
+                                        elapsed_secs = DRAIN_TIMEOUT.as_secs(),
+                                        "OpenAI stream: drain timeout after finish_reason"
+                                    );
+                                    drain_residual_sse(&mut state);
+                                    state.stream_ended = true;
+                                    flush_tool_acc(&mut state);
+                                    continue;
+                                }
+                            }
+                        }
+                        None => state.stream.next().await,
+                    }
+                } else {
+                    state.stream.next().await
+                };
+                match next {
                     Some(Ok(chunk)) => {
                         state.pending_bytes.extend_from_slice(&chunk);
                         // 只解码完整的 UTF-8 部分，不完整的尾字节留到下一个 chunk
@@ -1263,7 +1332,8 @@ fn byte_stream_to_chat_events_with_profile(
                             tool_acc_count = state.tool_acc.len(),
                             "OpenAI stream: byte stream ended (None)"
                         );
-                        // 流自然结束
+                        // 流自然结束（EOF 前先解析残留 buf 中的流尾 usage 帧）
+                        drain_residual_sse(&mut state);
                         state.stream_ended = true;
                         flush_tool_acc(&mut state);
                     }

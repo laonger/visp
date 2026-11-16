@@ -143,7 +143,8 @@
 
 1. **可注册 anthropic wire 的 vendor**：`anthropic`（官方）、`ark`、
    `deepseek`、`kimi`、`bigmodel`（含 z.ai 同端点形态）、`opencode`、
-   `commandcode`、`generic`（vLLM 等自建网关归入 generic）。
+   `commandcode`（OpenAI 兼容网关；vLLM 等自建网关统一归入
+   `openai` + 自定义 base_url）。
    **不可注册**：`aliyun`（DashScope 无端点）、OpenAI 官方、llama.cpp。
 2. **usage 解析统一规则**（所有支持者一致，无需 vendor 特判）：
    `message_start.message.usage` 初始化快照 + `message_delta.usage` 覆盖

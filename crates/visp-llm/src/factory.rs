@@ -8,8 +8,8 @@
 //! 工厂对具体子类的 config 需求零知识，新增厂商只需注册一行。
 //!
 //! `ark` / `deepseek` / `kimi` 已注册各自 Profile（脚手架为全默认，
-//! 厂商差异由各 Profile 文件按调研文档落地）；除 `generic` 外均依据
-//! 调研文档、**未实测**，行为异常时以实测修正为准。`aliyun` 因原生
+//! 厂商差异由各 Profile 文件按调研文档落地）；均依据调研文档、
+//! **未实测**，行为异常时以实测修正为准。`aliyun` 因原生
 //! 文生图端点保留独立薄包装 provider。
 
 use std::sync::Arc;
@@ -26,7 +26,8 @@ use crate::bigmodel::BigModelProvider;
 use crate::openai::OpenAiProvider;
 use crate::openai::profile::OpenAiCompatProfile;
 use crate::openai::profiles::{
-    ArkProfile, DeepSeekProfile, GenericProfile, KimiProfile, OpenAiOfficialProfile,
+    ArkProfile, CommandCodeProfile, DeepSeekProfile, KimiProfile,
+    OpenAiOfficialProfile,
 };
 use crate::opencode::OpencodeProvider;
 use crate::opencode_go::OpencodeGoProvider;
@@ -44,7 +45,8 @@ const REGISTRY: &[(&str, ProviderBuilder)] = &[
     ("ark", build_ark),
     ("deepseek", build_deepseek),
     ("kimi", build_kimi),
-    ("generic", build_generic_vendor),
+    // CommandCode 网关：usage 在 finish 帧之后的独立帧（基类状态机已等待流尾）
+    ("commandcode", build_commandcode),
 ];
 
 /// 根据模型配置创建 provider。
@@ -72,7 +74,7 @@ pub fn create_llm_provider(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvide
         .unwrap_or_else(|| default_wire(&config.protocol));
     match wire {
         // vendor + anthropic wire 同样走 Anthropic 报文；base_url 由 Profile
-        // 默认端点兜底，generic（无默认端点）仍需显式配置。
+        // 默认端点兜底，无默认端点的 vendor（provider = "generic"）仍需显式配置。
         Wire::Anthropic => build_anthropic_with_wire(config),
         Wire::OpenAi => builder(config, wire),
     }
@@ -228,7 +230,7 @@ fn build_anthropic_with_wire(config: &LlmModelConfig) -> Result<Arc<dyn LlmProvi
     )))
 }
 
-/// `ark` / `deepseek` / `kimi` / `generic` 的构造：各自 Profile。
+/// `ark` / `deepseek` / `kimi` 的构造：各自 Profile。
 fn build_vendor_with_profile(
     config: &LlmModelConfig,
     wire: Wire,
@@ -258,11 +260,8 @@ fn build_kimi(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider
     build_vendor_with_profile(config, wire, Box::new(KimiProfile))
 }
 
-fn build_generic_vendor(
-    config: &LlmModelConfig,
-    wire: Wire,
-) -> Result<Arc<dyn LlmProvider>, String> {
-    build_vendor_with_profile(config, wire, Box::new(GenericProfile))
+fn build_commandcode(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProvider>, String> {
+    build_vendor_with_profile(config, wire, Box::new(CommandCodeProfile))
 }
 
 #[cfg(test)]

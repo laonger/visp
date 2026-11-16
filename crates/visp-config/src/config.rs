@@ -240,8 +240,8 @@ const WIRE_MATRIX: &[(&str, &[Wire])] = &[
     ("deepseek", &[Wire::OpenAi, Wire::Anthropic]),
     // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
     ("kimi", &[Wire::OpenAi, Wire::Anthropic]),
-    // anthropic 支持依据 docs/learn/anthropic-compat-vendors.md（端点实测）
-    ("generic", &[Wire::OpenAi, Wire::Anthropic]),
+    // CommandCode 网关（api.commandcode.ai/provider/，OpenAI 兼容）
+    ("commandcode", &[Wire::OpenAi]),
 ];
 
 /// 返回 `protocol` 的默认 wire：`anthropic` → Anthropic，其余（含未知
@@ -3206,6 +3206,38 @@ public = "notabool"
     }
 
     #[test]
+    fn test_example_daemon_toml_documents_protocol_wire() {
+        let path = docs_dir().join("daemon.example.toml");
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("读取 {} 失败: {}", path.display(), e));
+
+        // 必须文档化 provider / protocol / wire 的支持值（与 WIRE_MATRIX 同步）
+        for keyword in [
+            "provider / protocol / wire 字段说明",
+            // protocol 全量支持值
+            "openai",
+            "anthropic",
+            "bigmodel",
+            "opencode",
+            "opencode-go",
+            "aliyun",
+            "ark",
+            "deepseek",
+            "kimi",
+            "commandcode",
+            // wire 支持值与默认规则
+            "OpenAI Chat Completions",
+            "Anthropic Messages",
+            "anthropic → anthropic，其余 → openai",
+        ] {
+            assert!(
+                content.contains(keyword),
+                "daemon.example.toml 缺少 protocol/wire 说明: {keyword}"
+            );
+        }
+    }
+
+    #[test]
     fn test_example_daemon_toml_collector_disclaimer() {
         let path = docs_dir().join("daemon.example.toml");
         let content = std::fs::read_to_string(&path)
@@ -4852,7 +4884,6 @@ mod tests_wire {
         "ark",
         "deepseek",
         "kimi",
-        "generic",
     ];
 
     fn parse_wire(value: &str) -> Result<Wire, String> {
@@ -4906,7 +4937,7 @@ mod tests_wire {
 
     #[test]
     fn test_supported_wires() {
-        for protocol in ["kimi", "deepseek", "opencode", "generic", "ark", "bigmodel"] {
+        for protocol in ["kimi", "deepseek", "opencode", "ark", "bigmodel"] {
             let wires = supported_wires(protocol).expect("known protocol");
             assert!(
                 wires.contains(&Wire::Anthropic),
@@ -4960,7 +4991,6 @@ mod tests_wire {
         let models = vec![
             model("kimi", "kimi", Some(Wire::Anthropic)),
             model("deepseek", "deepseek", Some(Wire::Anthropic)),
-            model("generic-openai", "generic", Some(Wire::OpenAi)),
             model("kimi-openai", "kimi", Some(Wire::OpenAi)),
             model("anthropic", "anthropic", Some(Wire::Anthropic)),
             model("ark-anthropic", "ark", Some(Wire::Anthropic)),

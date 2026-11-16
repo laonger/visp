@@ -2940,3 +2940,101 @@ fn test_adjust_request_body_wins_over_extra() {
         "adjust_request_body must run after extra passthrough and win on conflicts"
     );
 }
+
+// --- finish_reason 后独立 usage 帧的时序回归 ---
+// 依据 docs/design/2026-11-17-visp-design-openai-stream-usage-termination-fix.md：
+// CommandCode 等网关的 usage 位于 finish 帧之后的独立 `choices: []` 帧。
+
+/// OpenAI 风格独立 usage 帧（choices 为空）
+fn make_usage_chunk(input: u64, output: u64) -> serde_json::Value {
+    serde_json::json!({
+        "id": "chatcmpl",
+        "object": "chat.completion.chunk",
+        "choices": [],
+        "usage": {
+            "prompt_tokens": input,
+            "completion_tokens": output,
+            "total_tokens": input + output
+        }
+    })
+}
+
+/// 从事件流中提取 UsageInfo 的 (input, output)
+fn find_usage(events: &[ChatEvent]) -> Option<(u32, u32)> {
+    events.iter().find_map(|e| match e {
+        ChatEvent::UsageInfo {
+            input_tokens,
+            output_tokens,
+            ..
+        } => Some((*input_tokens, *output_tokens)),
+        _ => None,
+    })
+}
+
+/// 竞态回归：finish 帧与 usage 帧分属两次网络读取（CommandCode 实测帧序），
+/// finish_reason 不得提前终止流。
+#[tokio::test]
+async fn test_usage_after_finish_across_reads() {
+    let chunks = vec![
+        make_sse(&make_text_chunk("hi")),
+        make_sse(&make_stop_chunk("stop")), // 第 1 次读取：finish 帧
+        make_sse(&make_usage_chunk(11, 7)), // 第 2 次读取：独立 usage 帧
+        "data: [DONE]\n\n".to_string(),
+    ];
+    let events = collect_events(chunks).await;
+    assert_eq!(
+        find_usage(&events),
+        Some((11, 7)),
+        "finish 帧之后到达的 usage 帧不应被丢弃"
+    );
+}
+
+/// drain 兜底：finish 帧后底层流永不结束（不发 [DONE] 且不关连接），
+/// 必须在 DRAIN_TIMEOUT 内收尾，不挂死。
+#[tokio::test(start_paused = true)]
+async fn test_drain_timeout_after_finish() {
+    let finish = make_sse(&make_stop_chunk("stop"));
+    let byte_stream = futures::stream::iter(vec![Ok(bytes::Bytes::from(finish))])
+        .chain(futures::stream::pending::<Result<bytes::Bytes, reqwest::Error>>());
+    let event_stream = byte_stream_to_chat_events(
+        byte_stream,
+        std::time::Instant::now(),
+        tracing::Span::current(),
+        "test-model".to_string(),
+        std::env::temp_dir().to_string_lossy().into_owned(),
+        false,
+        20000,
+        true,
+    );
+    let events: Vec<ChatEvent> = event_stream
+        .filter_map(|e| futures::future::ready(e.ok()))
+        .collect()
+        .await;
+    // 超时收尾：usage 为空（0,0），但收尾事件必须齐全
+    assert_eq!(find_usage(&events), Some((0, 0)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::OutputMetadata(_))),
+        "drain 超时后必须收尾（OutputMetadata + Done）"
+    );
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Done)));
+}
+
+/// EOF 兜底：流尾 usage 帧缺尾随空行（最后一块 data 行无 `\n\n`），
+/// EOF 收尾前必须解析残留 buf。
+#[tokio::test]
+async fn test_usage_chunk_without_trailing_blank_line() {
+    let usage_frame = format!("data: {}", make_usage_chunk(3, 5)); // 无 \n\n
+    let chunks = vec![
+        make_sse(&make_text_chunk("hi")),
+        make_sse(&make_stop_chunk("stop")),
+        usage_frame,
+    ];
+    let events = collect_events(chunks).await;
+    assert_eq!(
+        find_usage(&events),
+        Some((3, 5)),
+        "EOF 残留 buf 中的 usage 帧不应被丢弃"
+    );
+}

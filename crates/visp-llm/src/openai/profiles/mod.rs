@@ -4,15 +4,15 @@
 //! 的差异；默认行为即 OpenAI 官方行为。
 
 pub mod ark;
+pub mod commandcode;
 pub mod dashscope;
 pub mod deepseek;
-pub mod generic;
 pub mod kimi;
 pub mod openai_official;
 
 pub use ark::ArkProfile;
+pub use commandcode::CommandCodeProfile;
 pub use dashscope::DashScopeProfile;
 pub use deepseek::DeepSeekProfile;
-pub use generic::GenericProfile;
 pub use kimi::KimiProfile;
 pub use openai_official::OpenAiOfficialProfile;

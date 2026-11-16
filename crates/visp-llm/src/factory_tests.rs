@@ -10,7 +10,7 @@ use crate::aliyun::AliyunProvider;
 use crate::anthropic::AnthropicProvider;
 use crate::anthropic::profiles::{
     ArkProfile as AnthropicArkProfile, BigModelProfile as AnthropicBigModelProfile,
-    DeepSeekProfile as AnthropicDeepSeekProfile, GenericProfile as AnthropicGenericProfile,
+    DeepSeekProfile as AnthropicDeepSeekProfile,
     KimiProfile as AnthropicKimiProfile, OfficialProfile as AnthropicOfficialProfile,
     OpencodeProfile as AnthropicOpencodeProfile,
 };
@@ -22,7 +22,7 @@ use crate::opencode_go::OpencodeGoProvider;
 
 /// 需要显式 base_url 的 protocol（云厂商测试端点 / 用户自配网关）。
 fn needs_base_url(protocol: &str) -> bool {
-    matches!(protocol, "aliyun" | "ark" | "deepseek" | "kimi" | "generic")
+    matches!(protocol, "aliyun" | "ark" | "deepseek" | "kimi")
 }
 
 fn config(protocol: &str) -> LlmModelConfig {
@@ -116,12 +116,6 @@ fn kimi_resolves_to_generic_openai_provider() {
 }
 
 #[test]
-fn generic_resolves_to_generic_openai_provider() {
-    let provider = create_llm_provider(&config("generic")).expect("generic provider");
-    assert!(is_type::<OpenAiProvider>(&provider));
-}
-
-#[test]
 fn unknown_protocol_returns_error() {
     let err = match create_llm_provider(&config("bogus")) {
         Ok(_) => panic!("expected unknown protocol to fail"),
@@ -155,30 +149,6 @@ fn test_wire_resolution_explicit() {
     let openai_wire = create_llm_provider(&with_wire(config("kimi"), Wire::OpenAi))
         .expect("kimi with openai wire");
     assert!(is_type::<OpenAiProvider>(&openai_wire));
-}
-
-#[test]
-fn test_generic_anthropic_wire_requires_base_url() {
-    // generic 无默认端点：anthropic wire 且未配置 base_url → 构造期报错。
-    let mut cfg = with_wire(config("generic"), Wire::Anthropic);
-    cfg.base_url = None;
-    let err = match create_llm_provider(&cfg) {
-        Ok(_) => panic!("expected missing base_url to fail"),
-        Err(err) => err,
-    };
-    assert!(err.contains("base_url"), "unexpected error: {err}");
-    assert!(err.contains("generic"), "unexpected error: {err}");
-}
-
-#[test]
-fn test_generic_anthropic_wire_with_explicit_base_url() {
-    // generic + anthropic wire + 显式 base_url → 构造成功并挂 GenericProfile。
-    let cfg = with_wire(config("generic"), Wire::Anthropic);
-    let provider = create_llm_provider(&cfg).expect("generic anthropic wire provider");
-    assert_eq!(
-        as_anthropic(&provider).profile_type_id(),
-        TypeId::of::<AnthropicGenericProfile>()
-    );
 }
 
 #[test]
@@ -259,7 +229,6 @@ fn test_anthropic_wire_matrix_declares_profile_for_every_anthropic_protocol() {
         "kimi",
         "deepseek",
         "opencode",
-        "generic",
         "ark",
         "bigmodel",
     ] {
@@ -270,10 +239,7 @@ fn test_anthropic_wire_matrix_declares_profile_for_every_anthropic_protocol() {
             "{protocol} should declare anthropic wire"
         );
         let mut cfg = with_wire(config(protocol), Wire::Anthropic);
-        if protocol == "generic" {
-            // generic 无 Profile 默认端点，需显式 base_url（三级解析第三级）。
-            cfg.base_url = Some("https://gateway.example".to_string());
-        } else if protocol != "anthropic" {
+        if protocol != "anthropic" {
             cfg.base_url = None; // 非 official vendor 验证 Profile 默认端点路径
         }
         create_llm_provider(&cfg).unwrap_or_else(|e| panic!("{protocol} anthropic wire: {e}"));
@@ -350,7 +316,6 @@ fn test_existing_protocols_regression() {
         "ark",
         "deepseek",
         "kimi",
-        "generic",
     ] {
         let provider =
             create_llm_provider(&config(protocol)).unwrap_or_else(|e| panic!("{protocol}: {e}"));

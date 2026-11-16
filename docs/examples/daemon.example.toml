@@ -41,28 +41,107 @@
 # default = "Anthropic/Claude Sonnet"
 
 [[llm.models]]
+# 模型显示名；与 provider 组成全局唯一 key "{provider}/{name}"
+# （该 key 用于 /model 切换与 agent.builtin 的 model 引用）
 name = "Claude Sonnet"
+# 服务商显示名：自由命名、无枚举限制；仅用于展示与组 key，
+# 不参与请求路由；缺省时取 protocol 值
 provider = "Anthropic"
+# 厂商适配协议，决定请求端点、鉴权环境变量与厂商特化行为
+# （支持值见下方详细说明，未知值在工厂层报错）
 protocol = "anthropic"
+# 报文协议（可选）：openai（Chat Completions）/ anthropic（Messages），
+# 与 protocol 正交；缺省时按 protocol 取默认（anthropic → anthropic，其余 → openai）
+wire = "anthropic"
+# 实际请求的模型 ID（写入请求体 model 字段）
 model = "claude-sonnet-4-20250514"
-# api_key 缺省时依次尝试: 字段 api_key → 环境变量 ANTHROPIC_API_KEY
+# API 密钥：支持 "${VAR}" 环境变量展开；缺省时按
+# 字段值 → {PROTOCOL大写}_API_KEY 环境变量顺序解析
 # api_key = "${ANTHROPIC_API_KEY}"
+# API 端点覆盖（可选）：anthropic 官方有默认端点，可省
+# base_url = "https://api.anthropic.com"
+# 采样温度，透传请求体；缺省（注释掉）时由 API 端用默认值
 temperature = 0.3
+# 单次回复输出 token 上限，透传请求体 max_tokens；缺省时由 API 端默认
 max_tokens = 8192
+# 客户端会话窗口上限（token）：agent 编排器据此裁剪旧消息，
+# 不进请求体；缺省时不做该上限控制
 max_context_tokens = 128000
 # Claude thinking 模式预算 token（仅 anthropic 协议有效）
+# 自动合规钳位：budget >= max_tokens 时压至 max_tokens - 1 并强制温度 1.0
 # thinking_budget_tokens = 2048
 
 [[llm.models]]
+# 字段说明同上（Claude Sonnet 块）
 name = "GPT-4o"
+# 服务商显示名（见上）
 provider = "OpenAI"
+# 厂商适配协议（见上）；openai 官方可省 base_url
 protocol = "openai"
+# 报文协议（见上）
+wire = "openai"
+# 实际请求的模型 ID（见上）
 model = "gpt-4o"
+# API 密钥（见上）：字段值 → 环境变量 OPENAI_API_KEY
 api_key = "${OPENAI_API_KEY}"
+# API 端点覆盖（可选）：openai 官方有默认端点，可省
 # base_url = "https://api.openai.com/v1"
+# 采样温度（见上）
 temperature = 0.3
+# 单次回复输出 token 上限（见上）
 max_tokens = 16384
+# 客户端会话窗口上限（见上）
 max_context_tokens = 128000
+
+# ---------------------------------------------------------------------------
+# provider / protocol / wire 字段说明
+# ---------------------------------------------------------------------------
+# 每个 [[llm.models]] 以 "{provider}/{name}" 作为模型 key（/model 切换、
+# agent.builtin 的 model 引用均使用该格式）。
+#
+# provider — 服务商显示名（自由命名，无枚举限制），缺省时使用 protocol 值。
+#   仅用于展示与模型 key，不参与请求路由。
+#
+# protocol — 厂商适配协议，决定请求端点、鉴权方式与厂商特化行为。
+#   支持值（未知值在工厂层报错）：
+#     openai        OpenAI 官方；base_url 可省（默认官方端点）
+#     anthropic     Anthropic 官方；base_url 可省（默认官方端点）
+#     bigmodel      智谱 BigModel；base_url 可省
+#     opencode      OpenCode Zen；base_url 可省
+#     opencode-go   OpenCode Go 通道（实验性）；base_url 可省
+#     aliyun        阿里云百炼（原生协议，不走 chat wire）；必须配置 base_url
+#     ark           火山方舟；必须配置 base_url
+#     deepseek      DeepSeek；必须配置 base_url
+#     kimi          Moonshot Kimi；必须配置 base_url
+#     commandcode   CommandCode 网关（OpenAI 兼容）；必须配置 base_url
+#   未知 OpenAI 兼容网关统一使用 openai + base_url（见上）。
+#   api_key 解析优先级：字段 api_key → 环境变量 {PROTOCOL大写}_API_KEY
+#   （如 OPENAI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY /
+#   COMMANDCODE_API_KEY）。
+# wire — 报文协议（可选），决定实际使用的 HTTP 报文规范，与 protocol 正交：
+#   protocol 决定"找哪个厂商适配器"，wire 决定"用哪种报文格式发请求"。
+#   支持值：
+#     openai     OpenAI Chat Completions（POST /chat/completions）
+#     anthropic  Anthropic Messages（POST /v1/messages）
+#   缺省时按 protocol 取默认：anthropic → anthropic，其余 → openai。
+#   显式配置 wire 会按能力矩阵校验，各 protocol 支持的 wire：
+#     openai                      openai
+#     anthropic                   anthropic
+#     bigmodel / opencode / ark /
+#     deepseek / kimi             openai、anthropic（两者均可）
+#     opencode-go / commandcode   openai
+#     aliyun                      不收录（不走 chat wire）
+#   示例：DeepSeek 走 Anthropic 兼容报文
+#     [[llm.models]]
+#     name = "DeepSeek (Anthropic wire)"
+#     provider = "DeepSeek"
+#     protocol = "deepseek"
+#     wire = "anthropic"
+#     model = "deepseek-chat"
+#     base_url = "https://api.deepseek.com/anthropic"
+#     api_key = "${DEEPSEEK_API_KEY}"
+#
+# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # [tools] — 工具全局配置
