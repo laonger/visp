@@ -305,7 +305,7 @@ write_skeleton() {
         printf '%s\n' '# ============================================================================='
         printf '%s\n' '# visp 全局配置（由 install.sh 生成）'
         printf '%s\n' '# ============================================================================='
-        printf '%s\n' "# 完整注解模板：${REPO_URL}/blob/master/docs/daemon.example.toml"
+        printf '%s\n' "# 完整注解模板：${REPO_URL}/blob/master/docs/examples/daemon.example.toml"
         printf '%s\n' "# 仓库：${REPO_URL}"
         printf '%s\n' '#'
         printf '%s\n' '# 所有字段均有默认值，按需取消注释 / 修改即可。'
@@ -450,7 +450,7 @@ print_next_steps() {
     printf '\n下一步：\n'
     printf '  1. 在项目目录启动： visp -p /path/to/project\n'
     printf '  2. 检查 hook 状态： visp hooks doctor\n'
-    printf '  3. 完整配置模板：   %s/blob/master/docs/daemon.example.toml\n' "$REPO_URL"
+    printf '  3. 完整配置模板：   %s/blob/master/docs/examples/daemon.example.toml\n' "$REPO_URL"
 }
 
 # ---------------------------------------------------------------------------
