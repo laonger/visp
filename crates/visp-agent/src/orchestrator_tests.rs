@@ -353,7 +353,7 @@ async fn test_subagent_applies_agent_model_override() {
         api_key: None,
         base_url: None,
         temperature: Some(0.5),
-        max_tokens: Some(8192),
+        max_output_tokens: Some(8192),
         max_context_tokens: Some(64000),
         thinking_budget_tokens: None,
         use_tool: None,
@@ -421,10 +421,10 @@ async fn test_subagent_applies_agent_model_override() {
         "sub-session temperature should be overridden by agent def temperature, got: {}",
         sub_session.config.temperature
     );
-    // max_tokens from model_info
+    // max_output_tokens from model_info
     assert_eq!(
-        sub_session.config.max_tokens, 8192,
-        "sub-session max_tokens should be overridden by model info"
+        sub_session.config.max_output_tokens, 8192,
+        "sub-session max_output_tokens should be overridden by model info"
     );
     // max_context_tokens from model_info
     assert_eq!(
@@ -591,7 +591,7 @@ async fn test_main_agent_respects_user_model_switch() {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -607,7 +607,7 @@ async fn test_main_agent_respects_user_model_switch() {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -3741,7 +3741,7 @@ fn mock_model_config() -> visp_config::LlmModelConfig {
         api_key: None,
         base_url: None,
         temperature: None,
-        max_tokens: None,
+        max_output_tokens: None,
         max_context_tokens: None,
         thinking_budget_tokens: None,
         use_tool: None,

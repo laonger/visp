@@ -63,7 +63,7 @@ pub fn build_anthropic_request_with_profile(
         })
         .collect();
 
-    // 4. 解析 thinking 配置并做合规处理（temperature=1.0，budget<max_tokens）
+    // 4. 解析 thinking 配置并做合规处理（temperature=1.0，budget<max_output_tokens）
     let thinking_budget = match config.extra.get("thinking_budget_tokens") {
         Some(s) => match s.parse::<u32>() {
             Ok(v) => Some(v),
@@ -75,21 +75,23 @@ pub fn build_anthropic_request_with_profile(
         None => None,
     };
     let (temperature, thinking_field) = match thinking_budget {
-        Some(budget) if config.max_tokens > 0 => {
-            let clamped = if budget >= config.max_tokens {
+        Some(budget) if config.max_output_tokens > 0 => {
+            let clamped = if budget >= config.max_output_tokens {
                 tracing::warn!(
                     budget,
-                    max_tokens = config.max_tokens,
-                    "thinking_budget_tokens >= max_tokens, clamping to max_tokens - 1"
+                    max_output_tokens = config.max_output_tokens,
+                    "thinking_budget_tokens >= max_output_tokens, clamping to max_output_tokens - 1"
                 );
-                config.max_tokens - 1
+                config.max_output_tokens - 1
             } else {
                 budget
             };
             (1.0_f64, Some(clamped))
         }
         Some(_) => {
-            tracing::warn!("thinking_budget_tokens set but max_tokens=0, skipping thinking");
+            tracing::warn!(
+                "thinking_budget_tokens set but max_output_tokens=0, skipping thinking"
+            );
             (config.temperature, None)
         }
         None => (config.temperature, None),
@@ -99,7 +101,7 @@ pub fn build_anthropic_request_with_profile(
     let mut request = serde_json::json!({
         "model": config.model,
         "messages": anthropic_messages,
-        "max_tokens": config.max_tokens,
+        "max_tokens": config.max_output_tokens,
         "temperature": temperature,
     });
 
@@ -723,7 +725,7 @@ impl LlmProvider for AnthropicProvider {
             gen_ai.request.model = %config.model,
             gen_ai.operation.name = "chat",
             gen_ai.provider.name = %provider_name,
-            gen_ai.request.max_tokens = config.max_tokens as i64,
+            gen_ai.request.max_tokens = config.max_output_tokens as i64,
             gen_ai.request.temperature = config.temperature,
             visp.llm.attempt = 0u64,
             gen_ai.usage.input_tokens = field::Empty,

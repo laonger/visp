@@ -310,8 +310,9 @@ pub struct LlmModelConfig {
     pub base_url: Option<String>,
     #[serde(default)]
     pub temperature: Option<f64>,
-    #[serde(default)]
-    pub max_tokens: Option<u32>,
+    /// 单次生成的最大输出 token 数。TOML 旧键 max_tokens 仍然兼容。
+    #[serde(default, alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
     #[serde(default)]
     pub max_context_tokens: Option<u32>,
     #[serde(default)]
@@ -375,8 +376,8 @@ impl LlmModelConfig {
         if override_cfg.temperature.is_some() {
             self.temperature = override_cfg.temperature;
         }
-        if override_cfg.max_tokens.is_some() {
-            self.max_tokens = override_cfg.max_tokens;
+        if override_cfg.max_output_tokens.is_some() {
+            self.max_output_tokens = override_cfg.max_output_tokens;
         }
         if override_cfg.max_context_tokens.is_some() {
             self.max_context_tokens = override_cfg.max_context_tokens;
@@ -445,8 +446,8 @@ pub struct LlmConfig {
     pub provider: Option<String>,
     /// 温度（0.0-2.0）
     pub temperature: f64,
-    /// 最大 token 数
-    pub max_tokens: u32,
+    /// 单次生成的最大输出 token 数
+    pub max_output_tokens: u32,
     /// 最大上下文 token 数（默认 128_000）
     pub max_context_tokens: u32,
     /// 扩展参数（provider 特定参数）
@@ -496,7 +497,7 @@ impl Default for LlmConfig {
             model_key: None,
             provider: None,
             temperature: 0.7,
-            max_tokens: 4096,
+            max_output_tokens: 4096,
             max_context_tokens: 128_000,
             extra: HashMap::new(),
             langfuse_enabled: false,
@@ -531,8 +532,8 @@ pub struct ModelInfo {
     pub provider: Option<String>,
     /// 默认温度
     pub temperature: Option<f64>,
-    /// 默认 max_tokens
-    pub max_tokens: Option<u32>,
+    /// 默认单次生成的最大输出 token 数
+    pub max_output_tokens: Option<u32>,
     /// 默认 max_context_tokens
     pub max_context_tokens: Option<u32>,
     /// 是否为文生图模型（使用 /images/generations 端点）
@@ -1248,8 +1249,8 @@ pub fn proto_to_llm_config(proto: &visp_proto::visp::LlmConfig) -> LlmConfig {
     if let Some(temperature) = proto.temperature {
         config.temperature = temperature;
     }
-    if let Some(max_tokens) = proto.max_tokens {
-        config.max_tokens = max_tokens;
+    if let Some(max_output_tokens) = proto.max_output_tokens {
+        config.max_output_tokens = max_output_tokens;
     }
     if let Some(max_context_tokens) = proto.max_context_tokens {
         config.max_context_tokens = max_context_tokens;
@@ -1265,7 +1266,7 @@ pub fn llm_config_to_proto(config: &LlmConfig) -> visp_proto::visp::LlmConfig {
         model: Some(config.model.clone()),
         model_key: config.model_key.clone(),
         temperature: Some(config.temperature),
-        max_tokens: Some(config.max_tokens),
+        max_output_tokens: Some(config.max_output_tokens),
         max_context_tokens: Some(config.max_context_tokens),
         extra: config.extra.clone(),
     }
@@ -1277,7 +1278,7 @@ pub fn model_config_to_info(mc: &LlmModelConfig) -> ModelInfo {
         model: mc.model.clone(),
         provider: mc.provider.clone(),
         temperature: mc.temperature,
-        max_tokens: mc.max_tokens,
+        max_output_tokens: mc.max_output_tokens,
         max_context_tokens: mc.max_context_tokens,
         image_generation: mc.image_generation.unwrap_or(false),
         use_tool: mc.use_tool,
@@ -1334,7 +1335,7 @@ pub fn resolve_model_key(
 }
 
 /// Apply model config overrides to an LlmConfig in-place.
-/// Sets model, provider, temperature, max_tokens, max_context_tokens,
+/// Sets model, provider, temperature, max_output_tokens, max_context_tokens,
 /// image_generation, use_tool from the LlmModelConfig.
 /// Optional fields are only applied when set (Some).
 pub fn apply_model_override(config: &mut LlmConfig, model_cfg: &LlmModelConfig) {
@@ -1345,8 +1346,8 @@ pub fn apply_model_override(config: &mut LlmConfig, model_cfg: &LlmModelConfig) 
     if let Some(temperature) = model_cfg.temperature {
         config.temperature = temperature;
     }
-    if let Some(max_tokens) = model_cfg.max_tokens {
-        config.max_tokens = max_tokens;
+    if let Some(max_output_tokens) = model_cfg.max_output_tokens {
+        config.max_output_tokens = max_output_tokens;
     }
     if let Some(max_context_tokens) = model_cfg.max_context_tokens {
         config.max_context_tokens = max_context_tokens;
@@ -1400,7 +1401,7 @@ fn daemon_default_extra(daemon_config: &DaemonConfig) -> HashMap<String, String>
 /// 2. If extra is empty, fill from daemon default model's extra
 /// 3. If model_key is set, resolve from daemon_config.llm.models:
 ///    - Set model, provider from matched LlmModelConfig
-///    - Only fill max_tokens, max_context_tokens, temperature if client didn't set them
+///    - Only fill max_output_tokens, max_context_tokens, temperature if client didn't set them
 ///      (detect "unset" by comparing to LlmConfig::default() values, use f64::EPSILON for temperature)
 ///    - Inject thinking_budget_tokens into extra if present
 /// 4. If model is still the default, fill from daemon default model config
@@ -1429,10 +1430,10 @@ pub fn merge_session_config(
         config.model = mc.model.clone();
         config.provider = Some(mc.provider.clone().unwrap_or_else(|| mc.protocol.clone()));
         // 仅在客户端未显式设置时填充（与 LlmConfig::default() 哨兵值比较）
-        if config.max_tokens == LlmConfig::default().max_tokens
-            && let Some(mt) = mc.max_tokens
+        if config.max_output_tokens == LlmConfig::default().max_output_tokens
+            && let Some(mt) = mc.max_output_tokens
         {
-            config.max_tokens = mt;
+            config.max_output_tokens = mt;
         }
         if config.max_context_tokens == LlmConfig::default().max_context_tokens
             && let Some(mct) = mc.max_context_tokens
@@ -1491,7 +1492,7 @@ pub fn build_llm_config_from_model(
                 .unwrap_or_else(|| model_cfg.protocol.clone()),
         ),
         temperature: model_cfg.temperature.unwrap_or(0.7),
-        max_tokens: model_cfg.max_tokens.unwrap_or(4096),
+        max_output_tokens: model_cfg.max_output_tokens.unwrap_or(4096),
         max_context_tokens: model_cfg.max_context_tokens.unwrap_or(128_000),
         extra,
         ..LlmConfig::default()
@@ -1543,11 +1544,11 @@ pub fn build_llm_config_from_model(
 /// 1. Convert proto update to core LlmConfig fields (only the 6 proto fields)
 /// 2. If update has model_key, resolve from daemon_config.llm.models:
 ///    - Set model, provider from matched LlmModelConfig
-///    - Fill max_tokens, max_context_tokens, temperature using sentinel detection
+///    - Fill max_output_tokens, max_context_tokens, temperature using sentinel detection
 ///    - Inject thinking_budget_tokens into extra if present
 /// 3. If update doesn't have model_key but has model, just update the model string
 /// 4. If update has temperature (not default), update it
-/// 5. If update has max_tokens (not default), update it
+/// 5. If update has max_output_tokens (not default), update it
 /// 6. Preserve all other fields from current config (langfuse, use_tool, etc.)
 pub fn apply_config_update(
     current: &LlmConfig,
@@ -1569,10 +1570,10 @@ pub fn apply_config_update(
             config.model = mc.model.clone();
             config.provider = Some(mc.provider.clone().unwrap_or_else(|| mc.protocol.clone()));
             // 哨兵值检测：仅当 current 未设置非默认值时用模型配置填充
-            if config.max_tokens == LlmConfig::default().max_tokens
-                && let Some(mt) = mc.max_tokens
+            if config.max_output_tokens == LlmConfig::default().max_output_tokens
+                && let Some(mt) = mc.max_output_tokens
             {
-                config.max_tokens = mt;
+                config.max_output_tokens = mt;
             }
             if config.max_context_tokens == LlmConfig::default().max_context_tokens
                 && let Some(mct) = mc.max_context_tokens
@@ -1596,12 +1597,12 @@ pub fn apply_config_update(
         config.model = model.clone();
     }
 
-    // 4-5. 显式设置的 temperature / max_tokens / max_context_tokens 覆盖
+    // 4-5. 显式设置的 temperature / max_output_tokens / max_context_tokens 覆盖
     if let Some(temperature) = update.temperature {
         config.temperature = temperature;
     }
-    if let Some(max_tokens) = update.max_tokens {
-        config.max_tokens = max_tokens;
+    if let Some(max_output_tokens) = update.max_output_tokens {
+        config.max_output_tokens = max_output_tokens;
     }
     if let Some(max_context_tokens) = update.max_context_tokens {
         config.max_context_tokens = max_context_tokens;
@@ -1792,7 +1793,7 @@ model = "claude-sonnet-4-20250514"
 api_key = "global-key"
 base_url = "https://global.example.com"
 temperature = 0.5
-max_tokens = 8192
+max_output_tokens = 8192
 
 [tools]
 
@@ -1821,8 +1822,8 @@ api_key = "project-key"
         );
         // temperature should be kept from global
         assert!((global.llm.models[0].temperature.unwrap() - 0.5).abs() < f64::EPSILON);
-        // max_tokens should be kept from global
-        assert_eq!(global.llm.models[0].max_tokens, Some(8192));
+        // max_output_tokens should be kept from global
+        assert_eq!(global.llm.models[0].max_output_tokens, Some(8192));
     }
 
     #[test]
@@ -2024,7 +2025,7 @@ name = "gpt-4"
 protocol = "openai"
 model = "gpt-4"
 temperature = 0.5
-max_tokens = 2048
+max_output_tokens = 2048
 
 [tools]
 bash_timeout_secs = 60
@@ -2046,7 +2047,7 @@ file_max_size_bytes = 256000
         assert_eq!(config.llm.models[0].protocol, "openai");
         assert_eq!(config.llm.models[0].model, "gpt-4");
         assert!((config.llm.models[0].temperature.unwrap() - 0.5).abs() < f64::EPSILON);
-        assert_eq!(config.llm.models[0].max_tokens.unwrap(), 2048);
+        assert_eq!(config.llm.models[0].max_output_tokens.unwrap(), 2048);
         assert_eq!(config.tools.bash_timeout_secs, 60);
         assert_eq!(config.tools.file_max_size_bytes, 512000);
         assert_eq!(config.agent.soft_limit, 10);
@@ -2177,7 +2178,7 @@ name = "DeepSeek"
 protocol = "ollama"
 model = "deepseek-v4-flash"
 temperature = 0.1
-max_tokens = 2048
+max_output_tokens = 2048
 api_key = "test-key"
 base_url = "http://localhost:11434"
 
@@ -3335,7 +3336,7 @@ soft_limit = 50
                 api_key: None,
                 base_url: None,
                 temperature: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: None,
                 thinking_budget_tokens: None,
                 use_tool: None,
@@ -3351,7 +3352,7 @@ soft_limit = 50
                 api_key: None,
                 base_url: None,
                 temperature: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: None,
                 thinking_budget_tokens: None,
                 use_tool: None,
@@ -3604,11 +3605,44 @@ mod tests_llmconfig {
     use super::*;
 
     #[test]
+    fn test_model_max_output_tokens_toml_compat() {
+        // 旧键 max_tokens 仍然兼容
+        let old_key: DaemonConfig = toml::from_str(
+            r#"
+[[llm.models]]
+name = "OldKey"
+protocol = "anthropic"
+model = "claude-sonnet-4-20250514"
+max_tokens = 8192
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old_key.llm.models[0].max_output_tokens,
+            Some(8192),
+            "旧键 max_tokens 应通过 serde alias 映射到 max_output_tokens"
+        );
+
+        // 新键 max_output_tokens 直接生效
+        let new_key: DaemonConfig = toml::from_str(
+            r#"
+[[llm.models]]
+name = "NewKey"
+protocol = "anthropic"
+model = "claude-sonnet-4-20250514"
+max_output_tokens = 4096
+"#,
+        )
+        .unwrap();
+        assert_eq!(new_key.llm.models[0].max_output_tokens, Some(4096));
+    }
+
+    #[test]
     fn test_llmconfig_default() {
         let config = LlmConfig::default();
         assert_eq!(config.model, "claude-3-7-sonnet-20250219");
         assert_eq!(config.temperature, 0.7);
-        assert_eq!(config.max_tokens, 4096);
+        assert_eq!(config.max_output_tokens, 4096);
         assert!(config.extra.is_empty());
     }
 
@@ -3786,7 +3820,7 @@ mod tests_runtime_config {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -3810,7 +3844,7 @@ mod tests_runtime_config {
             model: Some("deepseek-v4-flash".into()),
             model_key: Some("Opencode/DeepSeek v4 Flash".into()),
             temperature: Some(0.2),
-            max_tokens: Some(8192),
+            max_output_tokens: Some(8192),
             max_context_tokens: Some(64_000),
             extra: extra.clone(),
         };
@@ -3821,7 +3855,7 @@ mod tests_runtime_config {
             Some("Opencode/DeepSeek v4 Flash")
         );
         assert_eq!(config.temperature, 0.2);
-        assert_eq!(config.max_tokens, 8192);
+        assert_eq!(config.max_output_tokens, 8192);
         assert_eq!(config.max_context_tokens, 64_000);
         assert_eq!(config.extra, extra);
     }
@@ -3843,7 +3877,7 @@ mod tests_runtime_config {
         assert_eq!(config.model, "claude-3-7-sonnet-20250219");
         assert_eq!(config.model_key, None);
         assert_eq!(config.temperature, default.temperature);
-        assert_eq!(config.max_tokens, default.max_tokens);
+        assert_eq!(config.max_output_tokens, default.max_output_tokens);
         assert_eq!(config.max_context_tokens, default.max_context_tokens);
         assert!(config.extra.is_empty());
     }
@@ -3857,7 +3891,7 @@ mod tests_runtime_config {
             model_key: Some("OpenAI/gpt-4o-mini".into()),
             provider: Some("OpenAI".into()),
             temperature: 0.1,
-            max_tokens: 2048,
+            max_output_tokens: 2048,
             max_context_tokens: 32_000,
             extra: extra.clone(),
             langfuse_enabled: true,
@@ -3872,7 +3906,7 @@ mod tests_runtime_config {
         assert_eq!(proto.model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(proto.model_key.as_deref(), Some("OpenAI/gpt-4o-mini"));
         assert_eq!(proto.temperature, Some(0.1));
-        assert_eq!(proto.max_tokens, Some(2048));
+        assert_eq!(proto.max_output_tokens, Some(2048));
         assert_eq!(proto.max_context_tokens, Some(32_000));
         assert_eq!(proto.extra, extra);
         // 17 runtime-only fields dropped: proto 仅含上述 6 个字段，
@@ -3891,7 +3925,7 @@ mod tests_runtime_config {
             api_key: Some("sk-xxx".into()),
             base_url: Some("http://localhost:11434".into()),
             temperature: Some(0.3),
-            max_tokens: Some(4096),
+            max_output_tokens: Some(4096),
             max_context_tokens: Some(100_000),
             thinking_budget_tokens: Some(2048),
             use_tool: Some(false),
@@ -3902,7 +3936,7 @@ mod tests_runtime_config {
         assert_eq!(info.model, "model-a-api");
         assert_eq!(info.provider.as_deref(), Some("ProviderA"));
         assert_eq!(info.temperature, Some(0.3));
-        assert_eq!(info.max_tokens, Some(4096));
+        assert_eq!(info.max_output_tokens, Some(4096));
         assert_eq!(info.max_context_tokens, Some(100_000));
         assert!(info.image_generation);
         assert_eq!(info.use_tool, Some(false));
@@ -3919,7 +3953,7 @@ mod tests_runtime_config {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -3930,7 +3964,7 @@ mod tests_runtime_config {
         assert_eq!(info.model, "model-a-api");
         assert_eq!(info.provider, None);
         assert_eq!(info.temperature, None);
-        assert_eq!(info.max_tokens, None);
+        assert_eq!(info.max_output_tokens, None);
         assert_eq!(info.max_context_tokens, None);
         assert!(!info.image_generation);
         assert_eq!(info.use_tool, None);
@@ -4041,7 +4075,7 @@ mod tests_runtime_config {
             api_key: None,
             base_url: None,
             temperature: Some(0.1),
-            max_tokens: Some(2048),
+            max_output_tokens: Some(2048),
             max_context_tokens: Some(50_000),
             thinking_budget_tokens: None,
             use_tool: Some(false),
@@ -4053,7 +4087,7 @@ mod tests_runtime_config {
         assert_eq!(config.model, "model-a-api");
         assert_eq!(config.provider.as_deref(), Some("ProviderA"));
         assert_eq!(config.temperature, 0.1);
-        assert_eq!(config.max_tokens, 2048);
+        assert_eq!(config.max_output_tokens, 2048);
         assert_eq!(config.max_context_tokens, 50_000);
         assert!(config.image_generation);
         assert!(!config.use_tool);
@@ -4070,7 +4104,7 @@ mod tests_runtime_config {
             api_key: None,
             base_url: None,
             temperature: Some(0.5),
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -4081,7 +4115,7 @@ mod tests_runtime_config {
             model: "old-model".into(),
             provider: Some("OldProvider".into()),
             temperature: 0.9,
-            max_tokens: 999,
+            max_output_tokens: 999,
             max_context_tokens: 111_000,
             use_tool: false,
             image_generation: true,
@@ -4093,7 +4127,7 @@ mod tests_runtime_config {
         // 其余字段仅当 Some 时覆盖
         assert_eq!(config.provider.as_deref(), Some("OldProvider"));
         assert_eq!(config.temperature, 0.5);
-        assert_eq!(config.max_tokens, 999);
+        assert_eq!(config.max_output_tokens, 999);
         assert_eq!(config.max_context_tokens, 111_000);
         assert!(config.image_generation);
         assert!(!config.use_tool);
@@ -4109,7 +4143,7 @@ mod tests_merge_build {
         provider: &str,
         model: &str,
         temperature: Option<f64>,
-        max_tokens: Option<u32>,
+        max_output_tokens: Option<u32>,
         max_context_tokens: Option<u32>,
         thinking_budget_tokens: Option<u32>,
     ) -> LlmModelConfig {
@@ -4122,7 +4156,7 @@ mod tests_merge_build {
             api_key: None,
             base_url: None,
             temperature,
-            max_tokens,
+            max_output_tokens,
             max_context_tokens,
             thinking_budget_tokens,
             use_tool: None,
@@ -4167,7 +4201,7 @@ mod tests_merge_build {
         );
         // 温度/长度哨兵字段不被 daemon 默认覆盖（与 service.rs 行为一致）
         assert_eq!(config.temperature, LlmConfig::default().temperature);
-        assert_eq!(config.max_tokens, LlmConfig::default().max_tokens);
+        assert_eq!(config.max_output_tokens, LlmConfig::default().max_output_tokens);
     }
 
     #[test]
@@ -4205,7 +4239,7 @@ mod tests_merge_build {
         assert_eq!(config.provider.as_deref(), Some("ProviderA"));
         // 哨兵值检测：客户端未设置 → 用 model 配置填充
         assert_eq!(config.temperature, 0.2);
-        assert_eq!(config.max_tokens, 8192);
+        assert_eq!(config.max_output_tokens, 8192);
         assert_eq!(config.max_context_tokens, 100_000);
         assert_eq!(
             config
@@ -4277,19 +4311,19 @@ mod tests_merge_build {
         );
         let proto = visp_proto::visp::LlmConfig {
             model_key: Some("ProviderA/A".into()),
-            // 客户端显式设置了 max_tokens，temperature 未设置
-            max_tokens: Some(1234),
+            // 客户端显式设置了 max_output_tokens，temperature 未设置
+            max_output_tokens: Some(1234),
             ..Default::default()
         };
         let config = merge_session_config(Some(&proto), &daemon);
         // temperature 是默认哨兵值 → 从 model 配置填充
         assert_eq!(config.temperature, 0.1);
-        // 客户端显式设置的 max_tokens 不被覆盖
-        assert_eq!(config.max_tokens, 1234);
+        // 客户端显式设置的 max_output_tokens 不被覆盖
+        assert_eq!(config.max_output_tokens, 1234);
     }
 
     #[test]
-    fn test_merge_sentinel_max_tokens() {
+    fn test_merge_sentinel_max_output_tokens() {
         let daemon = daemon_with(
             vec![mc(
                 "A",
@@ -4304,13 +4338,13 @@ mod tests_merge_build {
         );
         let proto = visp_proto::visp::LlmConfig {
             model_key: Some("ProviderA/A".into()),
-            // 客户端显式设置了 temperature，max_tokens 未设置
+            // 客户端显式设置了 temperature，max_output_tokens 未设置
             temperature: Some(0.9),
             ..Default::default()
         };
         let config = merge_session_config(Some(&proto), &daemon);
-        // max_tokens 是默认哨兵值 → 从 model 配置填充
-        assert_eq!(config.max_tokens, 7777);
+        // max_output_tokens 是默认哨兵值 → 从 model 配置填充
+        assert_eq!(config.max_output_tokens, 7777);
         // 客户端显式设置的 temperature 不被覆盖
         assert_eq!(config.temperature, 0.9);
     }
@@ -4359,7 +4393,7 @@ mod tests_merge_build {
             api_key: None,
             base_url: None,
             temperature: Some(0.3),
-            max_tokens: Some(9000),
+            max_output_tokens: Some(9000),
             max_context_tokens: Some(200_000),
             thinking_budget_tokens: Some(2048),
             use_tool: None,
@@ -4394,7 +4428,7 @@ mod tests_merge_build {
         assert_eq!(config.model_key.as_deref(), Some("Anthropic/Full"));
         assert_eq!(config.provider.as_deref(), Some("Anthropic"));
         assert_eq!(config.temperature, 0.3);
-        assert_eq!(config.max_tokens, 9000);
+        assert_eq!(config.max_output_tokens, 9000);
         assert_eq!(config.max_context_tokens, 200_000);
         assert_eq!(
             config
@@ -4438,7 +4472,7 @@ mod tests_merge_build {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -4452,7 +4486,7 @@ mod tests_merge_build {
         assert_eq!(config.model_key.as_deref(), Some("openai/NoLangfuse"));
         // 未提供数值时使用 LlmConfig 默认值
         assert_eq!(config.temperature, 0.7);
-        assert_eq!(config.max_tokens, 4096);
+        assert_eq!(config.max_output_tokens, 4096);
         assert_eq!(config.max_context_tokens, 128_000);
         assert!(config.extra.is_empty());
         // langfuse 全部为禁用默认值
@@ -4553,7 +4587,7 @@ mod tests_apply_config_update {
         provider: &str,
         model: &str,
         temperature: Option<f64>,
-        max_tokens: Option<u32>,
+        max_output_tokens: Option<u32>,
         max_context_tokens: Option<u32>,
         thinking_budget_tokens: Option<u32>,
     ) -> LlmModelConfig {
@@ -4566,7 +4600,7 @@ mod tests_apply_config_update {
             api_key: None,
             base_url: None,
             temperature,
-            max_tokens,
+            max_output_tokens,
             max_context_tokens,
             thinking_budget_tokens,
             use_tool: None,
@@ -4592,13 +4626,13 @@ mod tests_apply_config_update {
             Some(100_000),
             Some(2048),
         )]);
-        // current：model_key/provider 与默认不同，temperature/max_tokens 等为默认哨兵值
+        // current：model_key/provider 与默认不同，temperature/max_output_tokens 等为默认哨兵值
         let current = LlmConfig {
             model: "old-model".into(),
             model_key: Some("Old/Model".into()),
             provider: Some("OldProvider".into()),
             temperature: LlmConfig::default().temperature,
-            max_tokens: LlmConfig::default().max_tokens,
+            max_output_tokens: LlmConfig::default().max_output_tokens,
             max_context_tokens: LlmConfig::default().max_context_tokens,
             langfuse_enabled: true,
             langfuse_session_id: Some("sess-1".into()),
@@ -4620,7 +4654,7 @@ mod tests_apply_config_update {
         assert_eq!(config.provider.as_deref(), Some("ProviderA"));
         // 哨兵值检测：current 未设置非默认值 → 用模型配置填充
         assert_eq!(config.temperature, 0.2);
-        assert_eq!(config.max_tokens, 8192);
+        assert_eq!(config.max_output_tokens, 8192);
         assert_eq!(config.max_context_tokens, 100_000);
         assert_eq!(
             config
@@ -4644,7 +4678,7 @@ mod tests_apply_config_update {
             model_key: Some("Keep/Model".into()),
             provider: Some("KeepProvider".into()),
             temperature: 0.5,
-            max_tokens: 2048,
+            max_output_tokens: 2048,
             max_context_tokens: 32_000,
             langfuse_enabled: true,
             langfuse_session_id: Some("sess-2".into()),
@@ -4664,7 +4698,7 @@ mod tests_apply_config_update {
         assert_eq!(config.model, "keep-model");
         assert_eq!(config.model_key.as_deref(), Some("Keep/Model"));
         assert_eq!(config.provider.as_deref(), Some("KeepProvider"));
-        assert_eq!(config.max_tokens, 2048);
+        assert_eq!(config.max_output_tokens, 2048);
         assert_eq!(config.max_context_tokens, 32_000);
         assert!(config.langfuse_enabled);
         assert_eq!(config.langfuse_session_id.as_deref(), Some("sess-2"));
@@ -4687,7 +4721,7 @@ mod tests_apply_config_update {
             model_key: Some("Orig/Model".into()),
             provider: Some("OrigProvider".into()),
             temperature: 0.4,
-            max_tokens: 1500,
+            max_output_tokens: 1500,
             max_context_tokens: 40_000,
             langfuse_enabled: true,
             use_tool: false,
@@ -4706,7 +4740,7 @@ mod tests_apply_config_update {
         assert_eq!(config.model_key.as_deref(), Some("NoSuch/Model"));
         assert_eq!(config.provider.as_deref(), Some("OrigProvider"));
         assert_eq!(config.temperature, 0.4);
-        assert_eq!(config.max_tokens, 1500);
+        assert_eq!(config.max_output_tokens, 1500);
         assert_eq!(config.max_context_tokens, 40_000);
         assert!(config.langfuse_enabled);
         assert!(!config.use_tool);
@@ -4720,7 +4754,7 @@ mod tests_apply_config_update {
             model_key: Some("Base/Model".into()),
             provider: Some("BaseProvider".into()),
             temperature: 0.7,
-            max_tokens: 4096,
+            max_output_tokens: 4096,
             max_context_tokens: 128_000,
             langfuse_enabled: true,
             langfuse_user_id: Some("user-1".into()),
@@ -4730,7 +4764,7 @@ mod tests_apply_config_update {
         let update = visp_proto::visp::LlmConfig {
             model: Some("new-model".into()),
             temperature: Some(1.1),
-            max_tokens: Some(6000),
+            max_output_tokens: Some(6000),
             ..Default::default()
         };
 
@@ -4739,7 +4773,7 @@ mod tests_apply_config_update {
         // 仅更新 update 中显式设置的字段
         assert_eq!(config.model, "new-model");
         assert_eq!(config.temperature, 1.1);
-        assert_eq!(config.max_tokens, 6000);
+        assert_eq!(config.max_output_tokens, 6000);
         // 其余字段从 current 保留
         assert_eq!(config.model_key.as_deref(), Some("Base/Model"));
         assert_eq!(config.provider.as_deref(), Some("BaseProvider"));
@@ -4977,7 +5011,7 @@ mod tests_wire {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,

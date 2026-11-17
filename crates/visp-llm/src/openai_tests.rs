@@ -480,7 +480,7 @@ fn test_build_request_basic() {
     let config = LlmConfig {
         model: "gpt-4o".into(),
         temperature: 0.5,
-        max_tokens: 100,
+        max_output_tokens: 100,
         ..Default::default()
     };
     let req = build_openai_request(&msgs, &[], &config);

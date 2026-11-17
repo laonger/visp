@@ -62,13 +62,15 @@ model = "claude-sonnet-4-20250514"
 # base_url = "https://api.anthropic.com"
 # 采样温度，透传请求体；缺省（注释掉）时由 API 端用默认值
 temperature = 0.3
-# 单次回复输出 token 上限，透传请求体 max_tokens；缺省时由 API 端默认
-max_tokens = 8192
+# 单次生成的最大输出 token 数（配置名 max_output_tokens）。
+# 透传请求体时 wire 键仍为 "max_tokens"；旧键 max_tokens 仍兼容（serde alias）。
+# 缺省时由 API 端默认
+max_output_tokens = 8192
 # 客户端会话窗口上限（token）：agent 编排器据此裁剪旧消息，
 # 不进请求体；缺省时不做该上限控制
 max_context_tokens = 128000
 # Claude thinking 模式预算 token（仅 anthropic 协议有效）
-# 自动合规钳位：budget >= max_tokens 时压至 max_tokens - 1 并强制温度 1.0
+# 自动合规钳位：budget >= max_output_tokens 时压至 max_output_tokens - 1 并强制温度 1.0
 # thinking_budget_tokens = 2048
 
 [[llm.models]]
@@ -88,8 +90,8 @@ api_key = "${OPENAI_API_KEY}"
 # base_url = "https://api.openai.com/v1"
 # 采样温度（见上）
 temperature = 0.3
-# 单次回复输出 token 上限（见上）
-max_tokens = 16384
+# 单次生成的最大输出 token 数（见上）
+max_output_tokens = 16384
 # 客户端会话窗口上限（见上）
 max_context_tokens = 128000
 

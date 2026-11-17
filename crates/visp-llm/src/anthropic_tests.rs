@@ -203,7 +203,7 @@ fn test_build_messages_basic() {
     let config = LlmConfig {
         model: "claude-sonnet-4-20250514".into(),
         temperature: 0.7,
-        max_tokens: 4096,
+        max_output_tokens: 4096,
         max_context_tokens: 128_000,
         extra: Default::default(),
         ..Default::default()
@@ -1739,11 +1739,15 @@ async fn test_gen_ai_client_completed_event() {
 
 // --- build_anthropic_request thinking 合规测试 ---
 
-fn make_anthropic_config(temp: f64, max_tokens: u32, thinking_budget: Option<&str>) -> LlmConfig {
+fn make_anthropic_config(
+    temp: f64,
+    max_output_tokens: u32,
+    thinking_budget: Option<&str>,
+) -> LlmConfig {
     let mut config = LlmConfig {
         model: "glm-5.2".into(),
         temperature: temp,
-        max_tokens,
+        max_output_tokens,
         ..Default::default()
     };
     if let Some(b) = thinking_budget {
@@ -1762,21 +1766,21 @@ fn test_anthropic_thinking_forces_temperature_one() {
 }
 
 #[test]
-fn test_anthropic_thinking_budget_clamped_when_exceeds_max_tokens() {
+fn test_anthropic_thinking_budget_clamped_when_exceeds_max_output_tokens() {
     let config = make_anthropic_config(0.7, 8000, Some("12800"));
     let req = build_anthropic_request(&[Message::user("Hi")], &[], &config);
     assert_eq!(req["thinking"]["budget_tokens"].as_u64(), Some(7999));
 }
 
 #[test]
-fn test_anthropic_thinking_budget_clamped_when_equals_max_tokens() {
+fn test_anthropic_thinking_budget_clamped_when_equals_max_output_tokens() {
     let config = make_anthropic_config(0.7, 8000, Some("8000"));
     let req = build_anthropic_request(&[Message::user("Hi")], &[], &config);
     assert_eq!(req["thinking"]["budget_tokens"].as_u64(), Some(7999));
 }
 
 #[test]
-fn test_anthropic_thinking_budget_kept_when_below_max_tokens() {
+fn test_anthropic_thinking_budget_kept_when_below_max_output_tokens() {
     let config = make_anthropic_config(0.7, 8000, Some("4096"));
     let req = build_anthropic_request(&[Message::user("Hi")], &[], &config);
     assert_eq!(req["thinking"]["budget_tokens"].as_u64(), Some(4096));
@@ -1799,7 +1803,7 @@ fn test_anthropic_thinking_invalid_budget_skipped() {
 }
 
 #[test]
-fn test_anthropic_thinking_skipped_when_max_tokens_zero() {
+fn test_anthropic_thinking_skipped_when_max_output_tokens_zero() {
     let config = make_anthropic_config(0.7, 0, Some("12800"));
     let req = build_anthropic_request(&[Message::user("Hi")], &[], &config);
     assert!(req.get("thinking").is_none());

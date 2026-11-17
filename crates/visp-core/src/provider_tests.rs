@@ -6,7 +6,7 @@ fn test_llmconfig_default() {
     let config = LlmConfig::default();
     assert_eq!(config.model, "claude-3-7-sonnet-20250219");
     assert_eq!(config.temperature, 0.7);
-    assert_eq!(config.max_tokens, 4096);
+    assert_eq!(config.max_output_tokens, 4096);
     assert!(config.extra.is_empty());
 }
 

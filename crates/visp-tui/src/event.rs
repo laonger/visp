@@ -630,7 +630,7 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                             model_key: Some(model_key),
                             model: None,
                             temperature: None,
-                            max_tokens: None,
+                            max_output_tokens: None,
                             max_context_tokens: None,
                             extra: Default::default(),
                         });

@@ -75,9 +75,10 @@ message LlmConfig {
     // 控制生成文本的随机性。
     optional double temperature = 2;
 
-    // LLM API max_tokens 参数。默认 4096。
-    // 限制单次生成的最大 token 数。
-    optional uint32 max_tokens = 3;
+    // 单次生成的最大输出 token 数（LLM API max_tokens 参数）。默认 4096。
+    // 字段号 3 保持不变以兼容旧客户端；旧名 max_tokens 已废弃，
+    // TOML 配置层通过 serde alias 继续兼容 max_tokens 键。
+    optional uint32 max_output_tokens = 3;
 
     // 扩展参数（provider 特定参数）。key-value 字符串对。
     // 常用 key：thinking_budget_tokens（Claude thinking 模式）、

@@ -137,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             api_key: Some("YOUR_API_KEY".into()),
             base_url: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,

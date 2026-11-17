@@ -392,8 +392,8 @@ impl CoderDaemon for CoderDaemonService {
         config.langfuse_capture_output = self.default_llm_config.langfuse_capture_output;
         config.langfuse_capture_max_chars = self.default_llm_config.langfuse_capture_max_chars;
         config.langfuse_redact_secrets = self.default_llm_config.langfuse_redact_secrets;
-        if config.max_tokens == LlmConfig::default().max_tokens {
-            config.max_tokens = self.default_llm_config.max_tokens;
+        if config.max_output_tokens == LlmConfig::default().max_output_tokens {
+            config.max_output_tokens = self.default_llm_config.max_output_tokens;
         }
         if config.max_context_tokens == LlmConfig::default().max_context_tokens {
             config.max_context_tokens = self.default_llm_config.max_context_tokens;
@@ -2249,14 +2249,14 @@ mod tests {
             model: None,
             model_key: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             extra: HashMap::new(),
         };
         let llm = visp_config::proto_to_llm_config(&config);
         assert_eq!(llm.model, "claude-3-7-sonnet-20250219");
         assert!((llm.temperature - 0.7).abs() < f64::EPSILON);
-        assert_eq!(llm.max_tokens, 4096);
+        assert_eq!(llm.max_output_tokens, 4096);
     }
 
     #[test]
@@ -2267,7 +2267,7 @@ mod tests {
             model: Some("gpt-4".into()),
             model_key: None,
             temperature: Some(0.5),
-            max_tokens: Some(2048),
+            max_output_tokens: Some(2048),
             max_context_tokens: Some(64000),
             extra,
         };
@@ -2275,7 +2275,7 @@ mod tests {
         let llm = visp_config::proto_to_llm_config(&config);
         assert_eq!(llm.model, "gpt-4");
         assert!((llm.temperature - 0.5).abs() < f64::EPSILON);
-        assert_eq!(llm.max_tokens, 2048);
+        assert_eq!(llm.max_output_tokens, 2048);
         assert_eq!(llm.max_context_tokens, 64_000);
         assert_eq!(llm.extra.get("custom_key").unwrap(), "custom_val");
     }
@@ -2286,7 +2286,7 @@ mod tests {
             model: Some("gpt-4".into()),
             model_key: None,
             temperature: None,
-            max_tokens: None,
+            max_output_tokens: None,
             max_context_tokens: None,
             extra: HashMap::new(),
         };
@@ -2294,7 +2294,7 @@ mod tests {
         let llm = visp_config::proto_to_llm_config(&config);
         assert_eq!(llm.model, "gpt-4");
         assert!((llm.temperature - 0.7).abs() < f64::EPSILON);
-        assert_eq!(llm.max_tokens, 4096);
+        assert_eq!(llm.max_output_tokens, 4096);
     }
 
     #[tokio::test]
@@ -2339,7 +2339,7 @@ mod tests {
                 model: None,
                 model_key: None,
                 temperature: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: None,
                 extra: HashMap::new(),
             }),
@@ -2393,7 +2393,7 @@ mod tests {
                 model: None,
                 model_key: None,
                 temperature: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: Some(32000),
                 extra: HashMap::new(),
             }),
@@ -2417,7 +2417,7 @@ mod tests {
             api_key: None,
             base_url: None,
             temperature: Some(0.3),
-            max_tokens: Some(16384),
+            max_output_tokens: Some(16384),
             max_context_tokens: Some(200000),
             thinking_budget_tokens: Some(2048),
             use_tool: None,
@@ -2473,7 +2473,7 @@ mod tests {
                 model: None,
                 model_key: Some("TestProvider/TestModel".into()),
                 temperature: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: None,
                 extra: HashMap::new(),
             }),
@@ -2482,7 +2482,7 @@ mod tests {
         let response = service.create_session(request).await.unwrap();
         let session = response.into_inner();
         let stored = mgr.get(&session.session_id).unwrap();
-        assert_eq!(stored.config.max_tokens, 16384);
+        assert_eq!(stored.config.max_output_tokens, 16384);
         assert_eq!(stored.config.max_context_tokens, 200000);
         assert!((stored.config.temperature - 0.3).abs() < f64::EPSILON);
         assert_eq!(
@@ -2503,7 +2503,7 @@ mod tests {
             api_key: None,
             base_url: None,
             temperature: None,
-            max_tokens: Some(16384),
+            max_output_tokens: Some(16384),
             max_context_tokens: None,
             thinking_budget_tokens: None,
             use_tool: None,
@@ -2551,7 +2551,7 @@ mod tests {
                 model: None,
                 model_key: Some("TestProvider/TestModel".into()),
                 temperature: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: None,
                 extra: HashMap::new(),
             }),
@@ -2560,7 +2560,7 @@ mod tests {
         let response = service.create_session(request).await.unwrap();
         let session = response.into_inner();
         let stored = mgr.get(&session.session_id).unwrap();
-        assert_eq!(stored.config.max_tokens, 16384);
+        assert_eq!(stored.config.max_output_tokens, 16384);
         assert_eq!(
             stored.config.max_context_tokens,
             LlmConfig::default().max_context_tokens
@@ -5786,7 +5786,7 @@ mod tests {
                     api_key: None,
                     base_url: None,
                     temperature: None,
-                    max_tokens: None,
+                    max_output_tokens: None,
                     max_context_tokens: None,
                     thinking_budget_tokens: None,
                     use_tool: None,
@@ -5968,7 +5968,7 @@ mod tests {
                         api_key: None,
                         base_url: None,
                         temperature: None,
-                        max_tokens: None,
+                        max_output_tokens: None,
                         max_context_tokens: None,
                         thinking_budget_tokens: None,
                         use_tool: None,

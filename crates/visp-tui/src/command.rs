@@ -106,7 +106,7 @@ pub fn handle(text: &str, app: &mut AppState, chat_handle: &mut ChatHandle) {
                             model: None,
                             model_key: None,
                             temperature: Some(temp),
-                            max_tokens: None,
+                            max_output_tokens: None,
                             max_context_tokens: None,
                             extra: Default::default(),
                         });
@@ -127,7 +127,7 @@ pub fn handle(text: &str, app: &mut AppState, chat_handle: &mut ChatHandle) {
                         model: None,
                         model_key: Some(model.clone()),
                         temperature: None,
-                        max_tokens: None,
+                        max_output_tokens: None,
                         max_context_tokens: None,
                         extra: Default::default(),
                     });

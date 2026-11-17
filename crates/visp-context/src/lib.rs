@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn test_calculate_available_output_exceeds_context() {
-        // Bug: max_tokens (output) >= max_context_tokens caused available=0,
+        // Bug: max_output_tokens >= max_context_tokens caused available=0,
         // trimmer stripped all history → LLM infinite loop
         let available = calculate_available(128_000, 128_000);
         assert!(available > 0, "available must be > 0 when context > 0");

@@ -284,7 +284,7 @@ async fn setup_iteration(
         &date_str,
         ctx.agent_kind,
         Some(ctx.config.max_context_tokens),
-        ctx.config.max_tokens,
+        ctx.config.max_output_tokens,
         ctx.context_trimmer.as_ref(),
     );
 
@@ -302,7 +302,7 @@ async fn setup_iteration(
         messages = messages.len(),
         budget = ctx.config.max_context_tokens,
         estimated_tokens = total_estimated,
-        max_output_tokens = ctx.config.max_tokens,
+        max_output_tokens = ctx.config.max_output_tokens,
         "prompt built, calling LLM"
     );
 

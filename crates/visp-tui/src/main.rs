@@ -184,7 +184,7 @@ async fn main() {
                 model: cli.model.clone(),
                 model_key: None,
                 temperature: cli.temperature,
-                max_tokens: None,
+                max_output_tokens: None,
                 max_context_tokens: None,
                 extra,
             })

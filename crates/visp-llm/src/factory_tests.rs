@@ -32,7 +32,7 @@ fn config(protocol: &str) -> LlmModelConfig {
         api_key: Some("test-key".to_string()),
         base_url: needs_base_url(protocol).then(|| "https://example.invalid".to_string()),
         temperature: None,
-        max_tokens: None,
+        max_output_tokens: None,
         max_context_tokens: None,
         thinking_budget_tokens: None,
         use_tool: None,

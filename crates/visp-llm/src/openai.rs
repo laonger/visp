@@ -131,7 +131,7 @@ pub fn build_openai_request_with_profile(
     let mut request = serde_json::json!({
         "model": config.model,
         "messages": openai_messages,
-        "max_tokens": config.max_tokens,
+        "max_tokens": config.max_output_tokens,
         "temperature": config.temperature,
         "stream": true,
     });
@@ -1582,7 +1582,7 @@ impl LlmProvider for OpenAiProvider {
             gen_ai.request.model = %config.model,
             gen_ai.operation.name = "chat",
             gen_ai.provider.name = %provider_name,
-            gen_ai.request.max_tokens = config.max_tokens as i64,
+            gen_ai.request.max_tokens = config.max_output_tokens as i64,
             gen_ai.request.temperature = config.temperature,
             visp.llm.attempt = 0u64,
             gen_ai.usage.input_tokens = field::Empty,
