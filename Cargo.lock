@@ -5731,6 +5731,7 @@ dependencies = [
  "crossterm 0.28.1",
  "futures",
  "image",
+ "libc",
  "prost 0.13.5",
  "ratatui 0.30.2",
  "ratatui-image",

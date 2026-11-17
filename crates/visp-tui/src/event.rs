@@ -80,6 +80,47 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// Ctrl+Z 挂起流程（仅 Unix）：把终端还给 shell，raise(SIGTSTP) 自我挂起，
+/// 收到 SIGCONT（shell `fg`）后恢复 raw mode / 备用屏 / mouse mode 并强制全量重绘。
+///
+/// 注意：重新进入备用屏（`\x1b[?1049h`）会清屏，而 ratatui 的 diff 缓冲仍认为
+/// 内容没变，必须 `terminal.clear()` 强制下一帧全量重绘，否则恢复后是黑屏。
+#[cfg(unix)]
+fn suspend_terminal(terminal: &mut ratatui::DefaultTerminal) {
+    // 恢复 cooked 模式：离开备用屏 + 显示光标 + 关 mouse/bracketed paste + 退出 raw mode
+    // 注意：光标可见性（?25h/l）不属于 ?1049 备用屏的保存/恢复范围，而 ratatui 的
+    // draw() 已把光标隐藏（?25l），必须显式恢复，否则 shell 提示符下没有光标
+    let _ = write!(
+        io::stdout(),
+        "\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1006l\x1b[?2004l"
+    );
+    let _ = io::stdout().flush();
+    let _ = crossterm::terminal::disable_raw_mode();
+    unsafe {
+        // 进程在此被挂起；shell `fg` 发送 SIGCONT 后该调用返回，继续往下执行。
+        // 用 kill(0) 而非 raise()：visp launcher 和 daemon 与本进程同组，只挂起
+        // 自身的话 launcher 仍在前台占用终端，shell 不会认为作业已停止。
+        // kill(0, SIGTSTP) 对整个进程组生效，shell 检测到 launcher 停止后接管终端。
+        libc::kill(0, libc::SIGTSTP);
+    }
+    // ---- SIGCONT 之后从这里继续 ----
+    let _ = crossterm::terminal::enable_raw_mode();
+    // 重新进入备用屏 + 隐藏光标 + mouse mode 1000/1002/1006 + bracketed paste 2004
+    // 必须显式重新隐藏：ratatui 内部 hidden_cursor 状态仍为 true，下一次 draw()
+    // 不会再发出 ?25l，不手动隐藏的话 TUI 里会多出一个终端光标
+    let _ = write!(
+        io::stdout(),
+        "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
+    );
+    let _ = io::stdout().flush();
+    // 挂起期间终端尺寸可能已变化，且备用屏内容被清空，强制全量重绘
+    let _ = terminal.clear();
+}
+
+/// Windows 无 SIGTSTP 语义，Ctrl+Z 不做挂起处理（保持原行为）
+#[cfg(not(unix))]
+fn suspend_terminal(_terminal: &mut ratatui::DefaultTerminal) {}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     session_id: String,
@@ -117,6 +158,12 @@ pub async fn run(
     let (exit_tx, mut exit_rx) = tokio::sync::watch::channel(false);
     let thread_exit_tx = exit_tx.clone();
 
+    // suspend 信号：键盘线程检测到 Ctrl+Z 时通知主循环挂起进程
+    // （Unix 上由键盘线程发送；Windows 无 SIGTSTP 语义，sender 直接 drop，分支永不触发）
+    let (suspend_tx, mut suspend_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    #[cfg(unix)]
+    let thread_suspend_tx = suspend_tx.clone();
+
     // 键盘事件采集线程，同时负责 Ctrl+D 退出检测
     let (key_tx, mut key_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
@@ -134,6 +181,14 @@ pub async fn run(
                     let _ = thread_exit_tx.send(true);
                     break;
                 }
+                // 独立检测 Ctrl+Z：通知主循环挂起进程（不能 break，`fg` 恢复后还要继续收键）
+                #[cfg(unix)]
+                if matches!(event, Event::Key(KeyEvent { code: KeyCode::Char('z'), modifiers, .. })
+                    if modifiers.contains(KeyModifiers::CONTROL))
+                {
+                    let _ = thread_suspend_tx.send(());
+                    continue;
+                }
                 // MouseMoved 在源头过滤
                 if matches!(event, Event::Mouse(ref m) if m.kind == MouseEventKind::Moved) {
                     continue;
@@ -146,6 +201,9 @@ pub async fn run(
     });
     // 主线程的 exit_tx 后续不再使用，drop 后 thread_exit_tx 是唯一 sender
     drop(exit_tx);
+    // 同理：Unix 上 thread_suspend_tx 是唯一 sender；Windows 上全部 drop，
+    // suspend_rx.recv() 返回 None，select 分支永久失效
+    drop(suspend_tx);
 
     let _ = terminal.draw(|f| render(&mut app, f));
 
@@ -191,6 +249,12 @@ pub async fn run(
                 // Ctrl+D: 先发 Cancel 让 daemon 优雅停止，再断开连接
                 chat_handle.send_cancel();
                 break;
+            }
+            // Ctrl+Z: 挂起进程把终端还给 shell，`fg` 恢复后强制全量重绘
+            // （Windows 上 sender 已全部 drop，此分支永不触发）
+            Some(()) = suspend_rx.recv() => {
+                suspend_terminal(&mut terminal);
+                app.needs_render = true;
             }
             _ = spinner_tick.tick() => {
                 // 仅 generating 期间推进 spinner 帧并请求重绘

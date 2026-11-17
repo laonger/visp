@@ -31,3 +31,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+# Ctrl+Z 挂起（SIGTSTP/SIGCONT）仅 Unix 有意义
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
