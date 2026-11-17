@@ -309,6 +309,37 @@ async fn setup_iteration(
     Ok(IterationContext { messages, tools })
 }
 
+/// 是否为可重试的 LLM 错误：RateLimit、Network、5xx 服务端错误。
+///
+/// 由 call_llm_with_retry（建连阶段）与 mid-stream 续传决策共用，
+/// 避免两处判定漂移。
+fn is_retriable_llm_error(e: &LlmError) -> bool {
+    matches!(e, LlmError::RateLimit { .. } | LlmError::Network(_))
+        || matches!(
+            e,
+            LlmError::Api { status, .. } if *status >= 500 && *status < 600
+        )
+}
+
+/// mid-stream 断流后的续写提示词。
+///
+/// 正常情况只发 "continue, please"；若断流前已收到完整 tool call 但未执行
+/// （断流时丢弃），则提示 LLM 重新发起这些调用，避免静默丢失。
+fn mid_stream_continue_message(dropped_tool_calls: &[ToolCallRequest]) -> String {
+    if dropped_tool_calls.is_empty() {
+        "continue, please".to_string()
+    } else {
+        let names: Vec<&str> = dropped_tool_calls.iter().map(|t| t.name.as_str()).collect();
+        format!(
+            "continue, please\n\n\
+             [system note] Your previous reply was interrupted by a network error \
+             before the following tool calls could be executed: {}. \
+             Please re-issue them (with the same arguments) as part of continuing.",
+            names.join(", ")
+        )
+    }
+}
+
 /// d. LLM call with retry for RateLimit/Network errors
 ///
 /// 纯逻辑：监听 cancel_token、按配置重试，错误透传给调用方。
@@ -354,11 +385,7 @@ async fn call_llm_with_retry(
             Err(e) => {
                 // Retry on RateLimit, Network, and 5xx server errors
                 // (e.g. 503 "engine overloaded, please try again later").
-                let is_retriable = matches!(&e, LlmError::RateLimit { .. } | LlmError::Network(_))
-                    || matches!(
-                        &e,
-                        LlmError::Api { status, .. } if *status >= 500 && *status < 600
-                    );
+                let is_retriable = is_retriable_llm_error(&e);
 
                 if !is_retriable || attempt >= cfg.llm_retry_attempts {
                     let (code, msg) = llm_error_to_code(&e);
@@ -433,6 +460,9 @@ struct StreamOutput {
     /// provider 上报的缓存创建 1 小时档明细（对象形态厂商才有值）
     cache_creation_1h_input_tokens: Option<u32>,
     provider_metadata: Option<ProviderMetadata>,
+    /// mid-stream 错误（连接中断等）。Some 时表示本轮流不完整：
+    /// 已收集的 text/tool_calls 是部分产物，由调用方决定续传或报错。
+    stream_error: Option<LlmError>,
 }
 
 /// 将 provider 下发的累积思考**快照**换算为相对本轮上一帧的**真增量**。
@@ -594,6 +624,32 @@ async fn collect_stream_events(
                         break;
                     }
                     Some(Err(e)) => {
+                        // mid-stream 错误：可重试错误（Network/RateLimit/5xx）
+                        // 不再立即终止会话，而是带着已收集的部分产物返回，
+                        // 由 run_agent_loop 决定续传（"continue, please"）或报错。
+                        if is_retriable_llm_error(&e) {
+                            tracing::warn!(
+                                session_id = %sid,
+                                partial_text_len = text_buffer.len(),
+                                partial_tool_calls = tool_calls.len(),
+                                error = %e,
+                                "LLM stream error mid-stream; returning partial output for continuation"
+                            );
+                            return Some(StreamOutput {
+                                text_buffer,
+                                tool_calls,
+                                thinking_blocks,
+                                input_tokens,
+                                output_tokens,
+                                cache_creation_input_tokens,
+                                cache_read_input_tokens,
+                                cost,
+                                cache_creation_5m_input_tokens,
+                                cache_creation_1h_input_tokens,
+                                provider_metadata: pending_metadata,
+                                stream_error: Some(e),
+                            });
+                        }
                         let (code, msg) = llm_error_to_code(&e);
                         send_event(
                             tx, sm, sid, &ctx.global_tx, &ctx.session_id,
@@ -605,25 +661,34 @@ async fn collect_stream_events(
                     None => {
                         let partial_len = text_buffer.len();
                         let tool_count = tool_calls.len();
-                        let thinking_count = thinking_blocks.len();
                         tracing::warn!(
                             session_id = %sid,
                             partial_response_len = partial_len,
                             tool_calls_received = tool_count,
-                            thinking_blocks = thinking_count,
+                            thinking_blocks = thinking_blocks.len(),
                             has_metadata = pending_metadata.is_some(),
                             finish_reasons = ?pending_metadata.as_ref().map(|m| &m.finish_reasons),
                             "LLM stream ended without Done event - connection likely dropped"
                         );
-                        send_event(
-                            tx, sm, sid, &ctx.global_tx, &ctx.session_id,
-                            AgentEvent::Error {
-                                code: AgentErrorCode::Internal,
-                                message: "LLM stream ended unexpectedly — the response may be incomplete, check API connection".into(),
-                            },
-                        ).await.ok()?;
-                        let _ = sm.finish_loop(sid, SessionStatus::Error);
-                        return None;
+                        // 连接静默断开（无 Done、无错误）与 mid-stream 错误同源：
+                        // 同样走续传路径，合成为 Network 错误以便统一处理。
+                        let synth_err = LlmError::Network(
+                            "stream ended without Done event (connection likely dropped)".into(),
+                        );
+                        return Some(StreamOutput {
+                            text_buffer,
+                            tool_calls,
+                            thinking_blocks,
+                            input_tokens,
+                            output_tokens,
+                            cache_creation_input_tokens,
+                            cache_read_input_tokens,
+                            cost,
+                            cache_creation_5m_input_tokens,
+                            cache_creation_1h_input_tokens,
+                            provider_metadata: pending_metadata,
+                            stream_error: Some(synth_err),
+                        });
                     }
                 }
             }
@@ -642,6 +707,7 @@ async fn collect_stream_events(
         cache_creation_5m_input_tokens,
         cache_creation_1h_input_tokens,
         provider_metadata: pending_metadata,
+        stream_error: None,
     })
 }
 
@@ -1908,6 +1974,9 @@ pub async fn run_agent_loop(
         let mut consecutive_thinking_only: u32 = 0;
         // 连续被 max_tokens 截断的最终回答次数（见 MAX_TRUNCATED_CONTINUATIONS）。
         let mut consecutive_truncated: u32 = 0;
+        // mid-stream 断流续传计数（独立于 iteration，不占用 hard_limit 预算，
+        // 上限复用 llm_retry_attempts，防止无限续传）
+        let mut mid_stream_retries: u32 = 0;
         let mut doom_loop_window: Vec<Vec<(String, serde_json::Value)>> = Vec::new();
         let mut doom_loop_warned = false;
         loop {
@@ -2012,6 +2081,111 @@ pub async fn run_agent_loop(
                     return;
                 }
             };
+
+            // e2. mid-stream 断流处理：续传（"continue, please"）或报错退出
+            if let Some(err) = output.stream_error.as_ref() {
+                if ctx.cancel_token.is_cancelled() {
+                    let _ = send_event(
+                        &tx,
+                        &sm,
+                        &sid,
+                        &ctx.global_tx,
+                        &ctx.session_id,
+                        AgentEvent::Error {
+                            code: AgentErrorCode::Cancelled,
+                            message: "agent cancelled".into(),
+                        },
+                    )
+                    .await;
+                    let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                    return;
+                }
+                if mid_stream_retries < cfg.llm_retry_attempts {
+                    mid_stream_retries += 1;
+                    tracing::info!(
+                        session_id = %sid,
+                        iteration,
+                        mid_stream_retries,
+                        error = %err,
+                        "mid-stream interruption: persisting partial output and asking model to continue"
+                    );
+                    // 1. 落盘部分文本（若有），作为被中断的 assistant 消息
+                    if !output.text_buffer.is_empty() {
+                        let mut partial = Message::assistant_with_metadata(
+                            output.text_buffer.clone(),
+                            output.provider_metadata.clone(),
+                        );
+                        partial.extra_blocks = if output.thinking_blocks.is_empty() {
+                            None
+                        } else {
+                            Some(output.thinking_blocks.clone())
+                        };
+                        partial.actual_tokens_input = Some(output.input_tokens);
+                        partial.actual_tokens_output = Some(output.output_tokens);
+                        partial.actual_cache_read = Some(output.cache_read_input_tokens);
+                        partial.actual_cache_write = Some(output.cache_creation_input_tokens);
+                        ctx.history.push(partial.clone());
+                        if let Err(e) = sm.append_message(&sid, partial) {
+                            tracing::warn!(
+                                session_id = %sid,
+                                error = %e,
+                                "failed to persist partial assistant message after mid-stream error"
+                            );
+                        }
+                    }
+                    // 2. 发送续写提示（断流前收到的完整 tool call 未执行，已丢弃，
+                    //    提示 LLM 重新发起）
+                    let continue_msg =
+                        Message::user(mid_stream_continue_message(&output.tool_calls));
+                    ctx.history.push(continue_msg.clone());
+                    if let Err(e) = sm.append_message(&sid, continue_msg) {
+                        let _ = send_event(
+                            &tx,
+                            &sm,
+                            &sid,
+                            &ctx.global_tx,
+                            &ctx.session_id,
+                            AgentEvent::Error {
+                                code: AgentErrorCode::Internal,
+                                message: format!("Failed to append continue message: {e}"),
+                            },
+                        )
+                        .await;
+                        let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                        return;
+                    }
+                    // 3. UI 提示连接中断、正在续传
+                    let _ = send_event(
+                        &tx,
+                        &sm,
+                        &sid,
+                        &ctx.global_tx,
+                        &ctx.session_id,
+                        AgentEvent::StatusUpdate(format!(
+                            "连接中断（{err}），已请求模型续传（第 {mid_stream_retries} 次）"
+                        )),
+                    )
+                    .await;
+                    // 4. 重新进入循环：不执行任何工具调用、不计入 iteration
+                    continue;
+                }
+                // 续传次数耗尽：按原始错误终止
+                let (code, msg) = llm_error_to_code(err);
+                let _ = send_event(
+                    &tx,
+                    &sm,
+                    &sid,
+                    &ctx.global_tx,
+                    &ctx.session_id,
+                    AgentEvent::Error {
+                        code,
+                        message: format!("{msg} (mid-stream, after {mid_stream_retries} continuation attempts)"),
+                    },
+                )
+                .await;
+                let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                return;
+            }
 
             // f. Handle stream result (check USER_QUERY marker or done)
             match handle_stream_result(&output, total_tool_calls, &mut ctx, &sm, &sid, &tx)

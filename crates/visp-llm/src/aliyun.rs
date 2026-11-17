@@ -145,7 +145,7 @@ impl AliyunProvider {
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-            resp = send_fut => resp.map_err(|e| LlmError::Network(e.to_string()))?,
+            resp = send_fut => resp.map_err(|e| LlmError::Network(crate::util::reqwest_error_chain(&e)))?,
         };
 
         let status = response.status();

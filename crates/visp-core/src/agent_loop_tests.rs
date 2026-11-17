@@ -5732,3 +5732,205 @@ async fn test_non_bash_tool_still_requires_approval_when_confirm_mode_false() {
     assert_eq!(results[0].1, "ok");
     assert!(!results[0].2);
 }
+
+// ── mid-stream 断流续传（W0A-3）────────────────────────────────────────
+
+/// mid-stream mock：第 1 次调用先发部分文本，然后流中断（Network 错误）；
+/// 第 2 次调用正常完成。
+struct MidStreamErrorProvider {
+    call_count: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for MidStreamErrorProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        let idx = self.call_count.fetch_add(1, Ordering::SeqCst);
+        let events: Vec<Result<ChatEvent, LlmError>> = if idx == 0 {
+            vec![
+                Ok(ChatEvent::TextDelta("partial answer".into())),
+                Err(LlmError::Network("connection reset by peer".into())),
+            ]
+        } else {
+            vec![
+                Ok(ChatEvent::TextDelta(" continued".into())),
+                Ok(ChatEvent::Done),
+            ]
+        };
+        Ok(Box::pin(stream::iter(events)))
+    }
+}
+
+/// 断流后：部分文本落盘 + 续写提示入史 + 续传完成后正常收尾。
+#[serial]
+#[tokio::test]
+async fn test_mid_stream_error_persists_partial_and_continues() {
+    use crate::session::InMemorySessionStore;
+    use std::path::Path;
+
+    let session_mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = session_mgr
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    let mock = StdArc::new(MidStreamErrorProvider {
+        call_count: AtomicUsize::new(0),
+    });
+    let provider: StdArc<dyn LlmProvider> = mock.clone();
+    let rule_engine = StdArc::new(crate::rules::RuleEngine::new(Path::new("/tmp")).unwrap());
+    let registry = ToolRegistry::new();
+    let config = AgentConfig::default();
+    let (tx, _rx) = mpsc::channel::<AgentEvent>(64);
+
+    run_agent_loop(
+        provider,
+        StdArc::new(registry),
+        rule_engine,
+        session_mgr.clone(),
+        ctx,
+        &config,
+        Message::user("hello"),
+        tx,
+    )
+    .await;
+
+    let final_session = session_mgr.get(&sid).unwrap();
+    let history = &final_session.history;
+
+    // 期望序列：user(hello) → assistant(partial answer) → user(continue, please)
+    //           → assistant(partial answer continued)
+    assert!(history.len() >= 4, "expected ≥4 messages, got {}", history.len());
+    assert_eq!(history[0].role, Role::User);
+    assert_eq!(history[1].role, Role::Assistant);
+    assert_eq!(history[1].content, "partial answer");
+    assert_eq!(history[2].role, Role::User);
+    assert!(
+        history[2].content.contains("continue, please"),
+        "expected continue prompt, got: {:?}",
+        history[2].content
+    );
+    assert_eq!(history[3].role, Role::Assistant);
+    assert_eq!(
+        history[3].content, " continued",
+        "continuation should be a separate assistant message after the persisted partial"
+    );
+
+    // 续传 mock 应被调用 2 次
+    assert_eq!(mock.call_count.load(Ordering::SeqCst), 2, "provider should be called twice");
+}
+
+/// 续传次数耗尽：按原始错误终止，不再无限循环。
+#[serial]
+#[tokio::test]
+async fn test_mid_stream_error_stops_after_retry_budget_exhausted() {
+    use crate::session::InMemorySessionStore;
+    use std::path::Path;
+
+    struct AlwaysMidStreamFail {
+        call_count: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for AlwaysMidStreamFail {
+        async fn chat_stream(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+            _config: &LlmConfig,
+            _cancel: &tokio_util::sync::CancellationToken,
+        ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError>
+        {
+            self.call_count.fetch_add(1, Ordering::SeqCst);
+            let events: Vec<Result<ChatEvent, LlmError>> = vec![
+                Ok(ChatEvent::TextDelta("x".into())),
+                Err(LlmError::Network("boom".into())),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    let session_mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = session_mgr
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    let mock = StdArc::new(AlwaysMidStreamFail {
+        call_count: AtomicUsize::new(0),
+    });
+    let provider: StdArc<dyn LlmProvider> = mock.clone();
+    let rule_engine = StdArc::new(crate::rules::RuleEngine::new(Path::new("/tmp")).unwrap());
+    let registry = ToolRegistry::new();
+    let config = AgentConfig {
+        llm_retry_attempts: 2,
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::channel::<AgentEvent>(64);
+
+    run_agent_loop(
+        provider,
+        StdArc::new(registry),
+        rule_engine,
+        session_mgr.clone(),
+        ctx,
+        &config,
+        Message::user("hello"),
+        tx,
+    )
+    .await;
+
+    // 1 次初始调用 + 2 次续传 = 3 次，之后必须停止
+    assert_eq!(
+        mock.call_count.load(Ordering::SeqCst),
+        3,
+        "expected exactly 1 initial + 2 continuation calls"
+    );
+    // 会话状态应为 Error
+    let final_session = session_mgr.get(&sid).unwrap();
+    assert_eq!(final_session.status, SessionStatus::Error);
+}
+
+/// is_retriable_llm_error：RateLimit/Network/5xx 可重试，4xx/Cancelled 不可。
+#[test]
+fn test_is_retriable_llm_error() {
+    assert!(is_retriable_llm_error(&LlmError::RateLimit { retry_after_secs: 5 }));
+    assert!(is_retriable_llm_error(&LlmError::Network("reset".into())));
+    assert!(is_retriable_llm_error(&LlmError::Api {
+        status: 503,
+        message: "overloaded".into()
+    }));
+    assert!(!is_retriable_llm_error(&LlmError::Api {
+        status: 401,
+        message: "unauthorized".into()
+    }));
+    assert!(!is_retriable_llm_error(&LlmError::Cancelled));
+}
+
+/// mid_stream_continue_message：无丢弃 tool call 时只发 "continue, please"；
+/// 有丢弃 tool call 时点名要求重发。
+#[test]
+fn test_mid_stream_continue_message() {
+    let plain = mid_stream_continue_message(&[]);
+    assert_eq!(plain, "continue, please");
+
+    let dropped = vec![ToolCallRequest {
+        id: "call-1".into(),
+        name: "bash".into(),
+        arguments: "{}".into(),
+    }];
+    let with_tools = mid_stream_continue_message(&dropped);
+    assert!(with_tools.contains("continue, please"));
+    assert!(with_tools.contains("bash"), "should name the dropped tool");
+}

@@ -14,7 +14,7 @@ use visp_observability::{LangfuseSpanConfig, init_span};
 use crate::image_util;
 use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
 use crate::openai::usage::{RawUsage, UsageAccumulator};
-use crate::util::{build_client, parse_retry_after};
+use crate::util::{build_client, parse_retry_after, reqwest_error_chain};
 
 pub mod profile;
 pub mod profiles;
@@ -1321,7 +1321,15 @@ fn byte_stream_to_chat_events_with_profile(
                         }
                     }
                     Some(Err(e)) => {
-                        return Some((Err(LlmError::Network(e.to_string())), state));
+                        // mid-stream 传输错误：保留完整 source 链并归为 Network
+                        //（可重试）。reqwest 会把连接中断包装成 Decode("error
+                        // decoding response body")，仅凭 e.to_string() 无法定位。
+                        tracing::warn!(
+                            model = %state.model,
+                            error = ?e,
+                            "OpenAI stream: byte stream error"
+                        );
+                        return Some((Err(LlmError::Network(crate::util::reqwest_error_chain(&e))), state));
                     }
                     None => {
                         tracing::debug!(
@@ -1509,7 +1517,7 @@ impl OpenAiProvider {
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-            resp = send_fut => resp.map_err(|e| LlmError::Network(e.to_string()))?,
+            resp = send_fut => resp.map_err(|e| LlmError::Network(reqwest_error_chain(&e)))?,
         };
 
         let status = response.status();
@@ -1633,7 +1641,7 @@ impl LlmProvider for OpenAiProvider {
         let mut response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-            resp = send_fut => resp.map_err(|e| LlmError::Network(e.to_string()))?,
+            resp = send_fut => resp.map_err(|e| LlmError::Network(reqwest_error_chain(&e)))?,
         };
 
         let mut status = response.status();
@@ -1666,7 +1674,7 @@ impl LlmProvider for OpenAiProvider {
                 response = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-                    resp = send_fut => resp.map_err(|e| LlmError::Network(e.to_string()))?,
+                    resp = send_fut => resp.map_err(|e| LlmError::Network(reqwest_error_chain(&e)))?,
                 };
                 status = response.status();
             } else {

@@ -819,7 +819,7 @@ impl LlmProvider for AnthropicProvider {
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-            resp = send_fut => resp.map_err(|e| LlmError::Network(e.to_string()))?,
+            resp = send_fut => resp.map_err(|e| LlmError::Network(crate::util::reqwest_error_chain(&e)))?,
         };
 
         let status = response.status();
@@ -1495,7 +1495,11 @@ fn byte_stream_to_chat_events_with_provider(
                         }
                     }
                     Some(Err(e)) => {
-                        return Some((Err(LlmError::Stream(e.to_string())), state));
+                        // 与 openai.rs 对齐：mid-stream 传输错误归为 Network
+                        //（可重试），并保留完整 source 链便于定位断连原因。
+                        // 解析类错误仍为 Stream（不可重试）。
+                        tracing::warn!(error = ?e, "Anthropic stream: byte stream error");
+                        return Some((Err(LlmError::Network(crate::util::reqwest_error_chain(&e))), state));
                     }
                     None => {
                         if !state.buf.is_empty() {
