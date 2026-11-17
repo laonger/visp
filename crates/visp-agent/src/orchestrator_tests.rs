@@ -812,14 +812,17 @@ async fn test_blocked_sub_result_appends_delegation_context() {
         .try_recv()
         .expect("parent inbox should contain SubAgentComplete");
     match msg {
-        OrchestratorMessage::SubAgentComplete { call_id, content, .. } => {
+        OrchestratorMessage::SubAgentComplete {
+            call_id, content, ..
+        } => {
             assert_eq!(call_id, "call-1");
             assert!(
                 content.contains(blocked),
                 "content should retain the original [BLOCKED] body, got: {content}"
             );
             assert!(
-                content.contains("[Delegation Context] Original task prompt:\nFind the auth module"),
+                content
+                    .contains("[Delegation Context] Original task prompt:\nFind the auth module"),
                 "content should append the original delegation prompt, got: {content}"
             );
         }
@@ -2507,12 +2510,7 @@ fn test_sub_agent_no_allowed_sub_agents() {
         .register(mock_tool("skill-deploy", ToolType::Skill))
         .unwrap();
 
-    let filtered = filter_tools_for_sub_agent(
-        &registry,
-        &[],
-        "default",
-        &HashMap::new(),
-    );
+    let filtered = filter_tools_for_sub_agent(&registry, &[], "default", &HashMap::new());
     let names = filtered.names();
 
     assert!(names.contains(&"builtin-read".to_string()));
@@ -3074,16 +3072,10 @@ async fn test_spawn_rejected_when_not_in_parent_allowed_sub_agents() {
         sessions_before,
         "委派被拒时不得创建子 session"
     );
-    match parent_rx
-        .try_recv()
-        .expect("父 agent 应收到 SubAgentError")
-    {
+    match parent_rx.try_recv().expect("父 agent 应收到 SubAgentError") {
         OrchestratorMessage::SubAgentError { call_id, error } => {
             assert_eq!(call_id, "call-1");
-            assert!(
-                error.contains("root"),
-                "错误信息应包含父 agent 名: {error}"
-            );
+            assert!(error.contains("root"), "错误信息应包含父 agent 名: {error}");
             assert!(
                 error.contains("default"),
                 "错误信息应包含被拒 subagent_type: {error}"
@@ -3116,12 +3108,9 @@ async fn test_spawn_allowed_when_in_parent_allowed_sub_agents() {
     .await;
 
     assert!(
-        orch.session_mgr
-            .list()
-            .unwrap()
-            .iter()
-            .any(|s| s.agent_name == "default"
-                && s.parent_id.as_deref() == Some(parent_id.as_str())),
+        orch.session_mgr.list().unwrap().iter().any(
+            |s| s.agent_name == "default" && s.parent_id.as_deref() == Some(parent_id.as_str())
+        ),
         "名单包含目标 agent 时应正常 spawn"
     );
 }
@@ -3144,12 +3133,9 @@ async fn test_spawn_allowed_when_parent_allowed_sub_agents_empty() {
     .await;
 
     assert!(
-        orch.session_mgr
-            .list()
-            .unwrap()
-            .iter()
-            .any(|s| s.agent_name == "default"
-                && s.parent_id.as_deref() == Some(parent_id.as_str())),
+        orch.session_mgr.list().unwrap().iter().any(
+            |s| s.agent_name == "default" && s.parent_id.as_deref() == Some(parent_id.as_str())
+        ),
         "空名单应不限制 spawn"
     );
 }
@@ -3195,10 +3181,7 @@ async fn test_spawn_rejected_when_parent_rules_deny_delegation() {
         sessions_before,
         "父规则拒绝委派时不得创建子 session"
     );
-    match parent_rx
-        .try_recv()
-        .expect("父 agent 应收到 SubAgentError")
-    {
+    match parent_rx.try_recv().expect("父 agent 应收到 SubAgentError") {
         OrchestratorMessage::SubAgentError { error, .. } => {
             assert!(
                 error.contains("permission denied"),
@@ -3240,12 +3223,9 @@ async fn test_spawn_allowed_when_parent_rules_allow_delegation() {
     .await;
 
     assert!(
-        orch.session_mgr
-            .list()
-            .unwrap()
-            .iter()
-            .any(|s| s.agent_name == "default"
-                && s.parent_id.as_deref() == Some(parent_id.as_str())),
+        orch.session_mgr.list().unwrap().iter().any(
+            |s| s.agent_name == "default" && s.parent_id.as_deref() == Some(parent_id.as_str())
+        ),
         "父规则允许委派时应正常 spawn"
     );
 }
@@ -3869,12 +3849,8 @@ async fn test_main_agent_mcp_tools_not_filtered_by_allowed_agents() {
         ..Default::default()
     });
 
-    let (mut orch, sid) = make_orchestrator_for_main_agent_with(
-        recorder,
-        tool_registry,
-        provider,
-        daemon_config,
-    );
+    let (mut orch, sid) =
+        make_orchestrator_for_main_agent_with(recorder, tool_registry, provider, daemon_config);
 
     orch.start_main_agent(&sid, "hello").await;
 

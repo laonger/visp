@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use visp_core::agent_definition::{check_permission, PermissionDecision};
+use visp_core::agent_definition::{PermissionDecision, check_permission};
 
 fn registry() -> AgentRegistry {
     let mut registry = AgentRegistry::new();

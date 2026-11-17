@@ -64,7 +64,10 @@ fn test_provider_with_custom_base_url() {
     let p = provider("opencode", Some("https://example.com/zen/".to_string()));
     let _ = &p;
 
-    let p = provider("opencode-go", Some("https://example.com/zen/go/v1".to_string()));
+    let p = provider(
+        "opencode-go",
+        Some("https://example.com/zen/go/v1".to_string()),
+    );
     let _ = &p;
 }
 

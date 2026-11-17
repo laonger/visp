@@ -52,7 +52,11 @@ fn collect_mcp_allowed_agents(
     config: &DaemonConfig,
     agent_registry: &AgentRegistry,
 ) -> HashMap<String, Vec<String>> {
-    let known: HashSet<&str> = agent_registry.list().iter().map(|a| a.name.as_str()).collect();
+    let known: HashSet<&str> = agent_registry
+        .list()
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
     let mut map = HashMap::new();
     for server in &config.mcp.servers {
         if server.allowed_agents.is_empty() {
@@ -97,11 +101,9 @@ fn filter_tools_for_sub_agent(
                 }
                 ToolType::Mcp => match tool.mcp_server() {
                     // 映射中仅收录非空名单；查不到 = 不限制
-                    Some(server) => mcp_allowed_agents
-                        .get(server)
-                        .is_none_or(|allowed| {
-                            allowed.is_empty() || allowed.iter().any(|a| a == agent_name)
-                        }),
+                    Some(server) => mcp_allowed_agents.get(server).is_none_or(|allowed| {
+                        allowed.is_empty() || allowed.iter().any(|a| a == agent_name)
+                    }),
                     None => true,
                 },
                 _ => true,

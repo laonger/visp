@@ -120,11 +120,7 @@ fn build_bigmodel(config: &LlmModelConfig, wire: Wire) -> Result<Arc<dyn LlmProv
         .unwrap_or_else(|| crate::openai::profiles::bigmodel::DEFAULT_BASE_URL.to_string());
     Ok(Arc::new(
         OpenAiProvider::with_base_url(api_key, base_url, Box::new(BigModelProfile::new()))
-            .with_provider_metadata(
-                &config.protocol,
-                config.provider.clone(),
-                wire.as_str(),
-            ),
+            .with_provider_metadata(&config.protocol, config.provider.clone(), wire.as_str()),
     ))
 }
 

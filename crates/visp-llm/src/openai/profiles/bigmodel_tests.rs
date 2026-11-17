@@ -9,11 +9,7 @@ use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
 
 fn provider(api_key: &str, base_url: Option<String>) -> OpenAiProvider {
     let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-    OpenAiProvider::with_base_url(
-        api_key.to_string(),
-        base,
-        Box::new(BigModelProfile::new()),
-    )
+    OpenAiProvider::with_base_url(api_key.to_string(), base, Box::new(BigModelProfile::new()))
 }
 
 #[test]

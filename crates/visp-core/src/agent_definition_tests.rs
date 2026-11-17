@@ -137,11 +137,9 @@ fn test_merge_keeps_parent_specific_deny() {
     let result = merge_permissions(&session_rules, &[], &sub_rules);
 
     assert!(
-        result
-            .iter()
-            .any(|r| r.permission == "bash"
-                && r.pattern == "rm"
-                && r.action == PermissionAction::Deny),
+        result.iter().any(|r| r.permission == "bash"
+            && r.pattern == "rm"
+            && r.action == PermissionAction::Deny),
         "parent specific deny must be inherited"
     );
     // 具体 deny 位于子规则之前

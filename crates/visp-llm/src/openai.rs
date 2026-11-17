@@ -1329,7 +1329,10 @@ fn byte_stream_to_chat_events_with_profile(
                             error = ?e,
                             "OpenAI stream: byte stream error"
                         );
-                        return Some((Err(LlmError::Network(crate::util::reqwest_error_chain(&e))), state));
+                        return Some((
+                            Err(LlmError::Network(crate::util::reqwest_error_chain(&e))),
+                            state,
+                        ));
                     }
                     None => {
                         tracing::debug!(

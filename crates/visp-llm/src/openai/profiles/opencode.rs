@@ -29,9 +29,9 @@
 
 use serde_json::Value;
 
+use crate::openai::ReasoningEchoPolicy;
 use crate::openai::profile::{ExtraHeaders, OpenAiCompatProfile, UsageRequestOptions};
 use crate::openai::usage::UsageSemantics;
-use crate::openai::ReasoningEchoPolicy;
 
 /// `opencode` 协议默认 base_url（主通道）。
 ///

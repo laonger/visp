@@ -2633,16 +2633,8 @@ fn test_route_frame_second_frame_does_not_steal_second_toolcall() {
     // 两个同名并行子 agent：第一个 session 的后续帧不得把第二个 ToolCall
     // 抢绑到自己的 session id（否则两个块显示同一 session id）。
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
-    app.route_frame(tool_call(
-        "explorer",
-        "call-1",
-        r#"{"prompt":"task A"}"#,
-    ));
-    app.route_frame(tool_call(
-        "explorer",
-        "call-2",
-        r#"{"prompt":"task B"}"#,
-    ));
+    app.route_frame(tool_call("explorer", "call-1", r#"{"prompt":"task A"}"#));
+    app.route_frame(tool_call("explorer", "call-2", r#"{"prompt":"task B"}"#));
 
     // 子 agent A：首帧绑定 ToolCall#1
     app.route_frame(make_text_delta_frame("sid-A", "explorer", "a1"));

@@ -114,9 +114,8 @@ pub fn check_permission(
 ) -> PermissionDecision {
     let args_str = args.to_string();
 
-    let matches_args = |rule: &PermissionRule| -> bool {
-        rule.pattern == "*" || args_str.contains(&rule.pattern)
-    };
+    let matches_args =
+        |rule: &PermissionRule| -> bool { rule.pattern == "*" || args_str.contains(&rule.pattern) };
 
     let decide = |rule: &PermissionRule, wildcard: bool| -> PermissionDecision {
         match rule.action {
@@ -161,10 +160,7 @@ pub fn check_permission(
     }
 
     // 无匹配 → 拒绝（严格白名单）
-    PermissionDecision::Denied(format!(
-        "permission denied: no rule allows tool '{}'",
-        name
-    ))
+    PermissionDecision::Denied(format!("permission denied: no rule allows tool '{}'", name))
 }
 
 #[cfg(test)]

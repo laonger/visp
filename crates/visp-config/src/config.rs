@@ -4201,7 +4201,10 @@ mod tests_merge_build {
         );
         // 温度/长度哨兵字段不被 daemon 默认覆盖（与 service.rs 行为一致）
         assert_eq!(config.temperature, LlmConfig::default().temperature);
-        assert_eq!(config.max_output_tokens, LlmConfig::default().max_output_tokens);
+        assert_eq!(
+            config.max_output_tokens,
+            LlmConfig::default().max_output_tokens
+        );
     }
 
     #[test]

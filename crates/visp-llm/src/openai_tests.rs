@@ -2994,8 +2994,9 @@ async fn test_usage_after_finish_across_reads() {
 #[tokio::test(start_paused = true)]
 async fn test_drain_timeout_after_finish() {
     let finish = make_sse(&make_stop_chunk("stop"));
-    let byte_stream = futures::stream::iter(vec![Ok(bytes::Bytes::from(finish))])
-        .chain(futures::stream::pending::<Result<bytes::Bytes, reqwest::Error>>());
+    let byte_stream = futures::stream::iter(vec![Ok(bytes::Bytes::from(finish))]).chain(
+        futures::stream::pending::<Result<bytes::Bytes, reqwest::Error>>(),
+    );
     let event_stream = byte_stream_to_chat_events(
         byte_stream,
         std::time::Instant::now(),

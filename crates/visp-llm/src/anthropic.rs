@@ -89,9 +89,7 @@ pub fn build_anthropic_request_with_profile(
             (1.0_f64, Some(clamped))
         }
         Some(_) => {
-            tracing::warn!(
-                "thinking_budget_tokens set but max_output_tokens=0, skipping thinking"
-            );
+            tracing::warn!("thinking_budget_tokens set but max_output_tokens=0, skipping thinking");
             (config.temperature, None)
         }
         None => (config.temperature, None),
@@ -1501,7 +1499,10 @@ fn byte_stream_to_chat_events_with_provider(
                         //（可重试），并保留完整 source 链便于定位断连原因。
                         // 解析类错误仍为 Stream（不可重试）。
                         tracing::warn!(error = ?e, "Anthropic stream: byte stream error");
-                        return Some((Err(LlmError::Network(crate::util::reqwest_error_chain(&e))), state));
+                        return Some((
+                            Err(LlmError::Network(crate::util::reqwest_error_chain(&e))),
+                            state,
+                        ));
                     }
                     None => {
                         if !state.buf.is_empty() {

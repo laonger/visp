@@ -10,9 +10,8 @@ use crate::aliyun::AliyunProvider;
 use crate::anthropic::AnthropicProvider;
 use crate::anthropic::profiles::{
     ArkProfile as AnthropicArkProfile, BigModelProfile as AnthropicBigModelProfile,
-    DeepSeekProfile as AnthropicDeepSeekProfile,
-    KimiProfile as AnthropicKimiProfile, OfficialProfile as AnthropicOfficialProfile,
-    OpencodeProfile as AnthropicOpencodeProfile,
+    DeepSeekProfile as AnthropicDeepSeekProfile, KimiProfile as AnthropicKimiProfile,
+    OfficialProfile as AnthropicOfficialProfile, OpencodeProfile as AnthropicOpencodeProfile,
 };
 use crate::factory::{REGISTRY, create_llm_provider};
 use crate::openai::OpenAiProvider;

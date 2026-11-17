@@ -5179,10 +5179,7 @@ fn one_tool_then_text(tool: &str) -> StdArc<dyn LlmProvider> {
             },
             ChatEvent::Done,
         ],
-        vec![
-            ChatEvent::TextDelta("recovered".into()),
-            ChatEvent::Done,
-        ],
+        vec![ChatEvent::TextDelta("recovered".into()), ChatEvent::Done],
     ]))
 }
 
@@ -5216,7 +5213,11 @@ async fn test_permission_gate_none_rules_denies_all_tools() {
 
     let results = tool_results_of(&events);
     assert_eq!(results.len(), 1, "expected one ToolCallResult event");
-    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(
+        results[0]
+            .1
+            .starts_with("Permission denied by agent rules:")
+    );
     assert!(results[0].2, "permission denial must be is_error");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "tool must not execute");
 }
@@ -5251,7 +5252,11 @@ async fn test_permission_gate_empty_rules_denies_all_tools() {
 
     let results = tool_results_of(&events);
     assert_eq!(results.len(), 1);
-    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(
+        results[0]
+            .1
+            .starts_with("Permission denied by agent rules:")
+    );
     assert!(results[0].2);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
@@ -5290,7 +5295,11 @@ async fn test_permission_gate_deny_rule_skips_approval_and_continues() {
 
     let results = tool_results_of(&events);
     assert_eq!(results.len(), 1);
-    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(
+        results[0]
+            .1
+            .starts_with("Permission denied by agent rules:")
+    );
     assert!(results[0].2);
     assert_eq!(calls.load(Ordering::SeqCst), 0, "tool must not execute");
     assert!(
@@ -5352,7 +5361,11 @@ async fn test_permission_gate_allow_rule_executes_tool() {
 async fn test_permission_gate_agent_tool_uses_agent_pseudo_key() {
     let rules = std::sync::Arc::new(vec![
         permission_rule("*", "*", crate::agent_definition::PermissionAction::Allow),
-        permission_rule("agent", "*", crate::agent_definition::PermissionAction::Deny),
+        permission_rule(
+            "agent",
+            "*",
+            crate::agent_definition::PermissionAction::Deny,
+        ),
     ]);
 
     // Agent 工具被 agent: Deny 拒掉
@@ -5380,7 +5393,11 @@ async fn test_permission_gate_agent_tool_uses_agent_pseudo_key() {
     .await;
     let results = tool_results_of(&events);
     assert_eq!(results.len(), 1);
-    assert!(results[0].1.starts_with("Permission denied by agent rules:"));
+    assert!(
+        results[0]
+            .1
+            .starts_with("Permission denied by agent rules:")
+    );
     assert!(results[0].2);
     assert_eq!(agent_calls.load(Ordering::SeqCst), 0);
 
@@ -5453,12 +5470,7 @@ async fn test_permission_gate_emits_tool_result_event_on_denial() {
             content,
             is_error,
             outcome,
-        } if tool_name == "bash" => Some((
-            call_id.clone(),
-            content.clone(),
-            *is_error,
-            *outcome,
-        )),
+        } if tool_name == "bash" => Some((call_id.clone(), content.clone(), *is_error, *outcome)),
         _ => None,
     });
     let (call_id, content, is_error, outcome) =
@@ -5542,7 +5554,9 @@ async fn test_bash_confirm_mode_false_skips_approval() {
     let calls = StdArc::new(AtomicUsize::new(0));
     let registry = StdArc::new(ToolRegistry::new());
     registry
-        .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+        .register(StdArc::new(BashConfirmMockTool {
+            calls: calls.clone(),
+        }))
         .unwrap();
 
     let events = run_loop_capture(
@@ -5580,7 +5594,9 @@ async fn test_bash_confirm_mode_true_keeps_approval() {
     let calls = StdArc::new(AtomicUsize::new(0));
     let registry = StdArc::new(ToolRegistry::new());
     registry
-        .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+        .register(StdArc::new(BashConfirmMockTool {
+            calls: calls.clone(),
+        }))
         .unwrap();
 
     let events = run_loop_capture(
@@ -5619,7 +5635,9 @@ async fn test_bash_confirm_mode_false_still_honours_permission_deny() {
     let calls = StdArc::new(AtomicUsize::new(0));
     let registry = StdArc::new(ToolRegistry::new());
     registry
-        .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+        .register(StdArc::new(BashConfirmMockTool {
+            calls: calls.clone(),
+        }))
         .unwrap();
 
     let events = run_loop_capture(
@@ -5636,7 +5654,9 @@ async fn test_bash_confirm_mode_false_still_honours_permission_deny() {
     let results = tool_results_of(&events);
     assert_eq!(results.len(), 1);
     assert!(
-        results[0].1.starts_with("Permission denied by agent rules:"),
+        results[0]
+            .1
+            .starts_with("Permission denied by agent rules:"),
         "deny 规则必须优先于 bash 审批跳过，got: {}",
         results[0].1
     );
@@ -5658,7 +5678,9 @@ async fn test_bash_blacklist_blocks_in_both_confirm_modes() {
         let calls = StdArc::new(AtomicUsize::new(0));
         let registry = StdArc::new(ToolRegistry::new());
         registry
-            .register(StdArc::new(BashConfirmMockTool { calls: calls.clone() }))
+            .register(StdArc::new(BashConfirmMockTool {
+                calls: calls.clone(),
+            }))
             .unwrap();
 
         let events = run_loop_capture(
@@ -5808,7 +5830,11 @@ async fn test_mid_stream_error_persists_partial_and_continues() {
 
     // 期望序列：user(hello) → assistant(partial answer) → user(continue, please)
     //           → assistant(partial answer continued)
-    assert!(history.len() >= 4, "expected ≥4 messages, got {}", history.len());
+    assert!(
+        history.len() >= 4,
+        "expected ≥4 messages, got {}",
+        history.len()
+    );
     assert_eq!(history[0].role, Role::User);
     assert_eq!(history[1].role, Role::Assistant);
     assert_eq!(history[1].content, "partial answer");
@@ -5825,7 +5851,11 @@ async fn test_mid_stream_error_persists_partial_and_continues() {
     );
 
     // 续传 mock 应被调用 2 次
-    assert_eq!(mock.call_count.load(Ordering::SeqCst), 2, "provider should be called twice");
+    assert_eq!(
+        mock.call_count.load(Ordering::SeqCst),
+        2,
+        "provider should be called twice"
+    );
 }
 
 /// 续传次数耗尽：按原始错误终止，不再无限循环。
@@ -5905,7 +5935,9 @@ async fn test_mid_stream_error_stops_after_retry_budget_exhausted() {
 /// is_retriable_llm_error：RateLimit/Network/5xx 可重试，4xx/Cancelled 不可。
 #[test]
 fn test_is_retriable_llm_error() {
-    assert!(is_retriable_llm_error(&LlmError::RateLimit { retry_after_secs: 5 }));
+    assert!(is_retriable_llm_error(&LlmError::RateLimit {
+        retry_after_secs: 5
+    }));
     assert!(is_retriable_llm_error(&LlmError::Network("reset".into())));
     assert!(is_retriable_llm_error(&LlmError::Api {
         status: 503,
