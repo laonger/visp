@@ -97,6 +97,54 @@ fn destructive() -> Bash {
     Bash::default()
 }
 
+// ── 1b: 命令段切分 ───────────────────────────────────────────────────
+
+fn segments(cmd: &str) -> Vec<String> {
+    split_command_segments(cmd, &scan_data_regions(cmd))
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn any_segment_starts_with(cmd: &str, prefix: &str) -> bool {
+    segments(cmd).iter().any(|s| s.starts_with(prefix))
+}
+
+#[test]
+fn test_segment_split_and() {
+    assert_eq!(segments("echo hello && rm -rf /"), ["echo hello", "rm -rf /"]);
+}
+
+#[test]
+fn test_segment_split_newline() {
+    assert_eq!(segments("echo hello\nrm -rf /"), ["echo hello", "rm -rf /"]);
+}
+
+#[test]
+fn test_segment_split_command_substitution() {
+    assert!(any_segment_starts_with("echo $(rm -rf x)", "rm -rf"));
+}
+
+#[test]
+fn test_segment_split_backticks() {
+    assert!(any_segment_starts_with("tar cf b.tar `rm -rf x`", "rm -rf"));
+}
+
+#[test]
+fn test_segment_split_find_exec() {
+    assert!(any_segment_starts_with(
+        "find . -name \"*.log\" -exec rm -rf {} \\;",
+        "rm -rf"
+    ));
+}
+
+#[test]
+fn test_segment_brace_expansion_not_dangerous() {
+    // `{` 是段边界，但普通大括号展开不应产生危险段
+    assert_eq!(segments("echo {a..z}"), ["echo", "a..z}"]);
+}
+
 // ── 1a: 数据区扫描器 ─────────────────────────────────────────────────
 
 fn is_data(cmd: &str, needle: &str) -> bool {

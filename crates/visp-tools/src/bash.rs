@@ -591,6 +591,61 @@ fn scan_data_regions(command: &str) -> DataRegions {
     regions
 }
 
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn split_command_segments<'a>(command: &'a str, regions: &DataRegions) -> Vec<&'a str> {
+    let bytes = command.as_bytes();
+    let mut segments = Vec::new();
+    let mut seg_start = 0;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // 数据区整体归属所在段，不切分
+        if regions.contains(i) {
+            i += 1;
+            continue;
+        }
+        if let Some(len) = segment_boundary_len(command, i) {
+            segments.push(&command[seg_start..i]);
+            i += len;
+            seg_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    segments.push(&command[seg_start..]);
+    segments
+}
+
+/// 若 `i` 处是命令段边界，返回边界字节数。
+fn segment_boundary_len(command: &str, i: usize) -> Option<usize> {
+    let bytes = command.as_bytes();
+    let next = bytes.get(i + 1).copied();
+    match bytes[i] {
+        b'&' if next == Some(b'&') => Some(2),
+        b'|' if matches!(next, Some(b'|') | Some(b'&')) => Some(2),
+        b'|' | b';' | b'\n' | b'(' | b'{' | b'`' => Some(1),
+        b'$' if next == Some(b'(') => Some(2),
+        b'-' => exec_boundary_len(bytes, i),
+        _ => None,
+    }
+}
+
+/// find 的 `-exec` / `-execdir` 之后是新命令段。
+fn exec_boundary_len(bytes: &[u8], i: usize) -> Option<usize> {
+    if i > 0 && is_word_char(bytes[i - 1]) {
+        return None;
+    }
+    for token in ["-execdir", "-exec"] {
+        let end = i + token.len();
+        if bytes.get(i..end) == Some(token.as_bytes())
+            && (end >= bytes.len() || !is_word_char(bytes[end]))
+        {
+            return Some(token.len());
+        }
+    }
+    None
+}
+
 /// 查找成对分隔符 `(a, b)`，返回第二个字符的位置与是否找到。
 #[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn find_pair(bytes: &[u8], from: usize, a: u8, b: u8) -> (usize, bool) {
