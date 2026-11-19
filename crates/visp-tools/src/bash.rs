@@ -498,6 +498,211 @@ fn truncate_for_log(s: &str, max_len: usize) -> String {
     }
 }
 
+// ── 审批判定的语法感知辅助（私有） ───────────────────────────────────
+
+/// 命令中被视为“数据”的字节区间：引号内容（含引号本身）、
+/// `[[ ]]` / `(( ))` 整体、heredoc 正文。这些区间不参与
+/// 命令段切分、动词判定与重定向判定。
+#[derive(Debug, Default)]
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+struct DataRegions {
+    ranges: Vec<(usize, usize)>,
+    /// 出现未闭合的 heredoc 时置位：按保守原则视为危险。
+    unclosed_heredoc: bool,
+}
+
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+impl DataRegions {
+    fn contains(&self, idx: usize) -> bool {
+        self.ranges
+            .iter()
+            .any(|&(start, end)| idx >= start && idx < end)
+    }
+
+    fn push(&mut self, start: usize, end: usize) {
+        if start < end {
+            self.ranges.push((start, end));
+        }
+    }
+}
+
+/// 单遍扫描命令，标记数据区（引号 / `[[ ]]` / `(( ))` / heredoc 正文）。
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn scan_data_regions(command: &str) -> DataRegions {
+    let bytes = command.as_bytes();
+    let len = bytes.len();
+    let mut regions = DataRegions::default();
+    let mut i = 0;
+
+    while i < len {
+        match bytes[i] {
+            b'\'' => {
+                let start = i;
+                i += 1;
+                while i < len && bytes[i] != b'\'' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+                regions.push(start, i);
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < len {
+                    match bytes[i] {
+                        // 转义字符（`\"`、`\\` 等）不结束字符串
+                        b'\\' => i += 2,
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                regions.push(start, i.min(len));
+            }
+            // 引号外的转义字符：被转义的字符不具备语法含义
+            b'\\' => {
+                let start = i;
+                i = (i + 2).min(len);
+                regions.push(start, i);
+            }
+            b'[' if bytes.get(i + 1) == Some(&b'[') => {
+                let (pos, closed) = find_pair(bytes, i + 2, b']', b']');
+                let end = if closed { pos + 2 } else { len };
+                regions.push(i, end);
+                i = end;
+            }
+            b'(' if bytes.get(i + 1) == Some(&b'(') => {
+                let (pos, closed) = find_pair(bytes, i + 2, b')', b')');
+                let end = if closed { pos + 2 } else { len };
+                regions.push(i, end);
+                i = end;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                i = scan_heredoc(command, i, &mut regions);
+            }
+            _ => i += 1,
+        }
+    }
+
+    regions
+}
+
+/// 查找成对分隔符 `(a, b)`，返回第二个字符的位置与是否找到。
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn find_pair(bytes: &[u8], from: usize, a: u8, b: u8) -> (usize, bool) {
+    let mut j = from;
+    while j + 1 < bytes.len() {
+        if bytes[j] == a && bytes[j + 1] == b {
+            return (j, true);
+        }
+        j += 1;
+    }
+    (bytes.len(), false)
+}
+
+/// 处理 `<<` / `<<-` / `<<<`：heredoc 正文标记为数据区。
+/// 返回继续扫描的位置；未闭合 heredoc 置 `unclosed_heredoc`。
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn scan_heredoc(command: &str, start: usize, regions: &mut DataRegions) -> usize {
+    let bytes = command.as_bytes();
+    let len = bytes.len();
+    let mut j = start + 2;
+
+    // here-string（`<<<`）没有正文；其后的单词仍按普通语法扫描
+    if bytes.get(j) == Some(&b'<') {
+        return start + 3;
+    }
+
+    // `<<-`：正文与定界符行的前导 tab 会被忽略
+    let strip_tabs = bytes.get(j) == Some(&b'-');
+    if strip_tabs {
+        j += 1;
+    }
+
+    while matches!(bytes.get(j), Some(&b' ') | Some(&b'\t')) {
+        j += 1;
+    }
+
+    // 提取定界符（可带引号，引号不参与比较）
+    let mut delimiter = Vec::new();
+    match bytes.get(j).copied() {
+        Some(b'\'') => {
+            j += 1;
+            while j < len && bytes[j] != b'\'' {
+                delimiter.push(bytes[j]);
+                j += 1;
+            }
+            if j < len {
+                j += 1;
+            }
+        }
+        Some(b'"') => {
+            j += 1;
+            while j < len && bytes[j] != b'"' {
+                if bytes[j] == b'\\' && j + 1 < len {
+                    j += 1;
+                }
+                delimiter.push(bytes[j]);
+                j += 1;
+            }
+            if j < len {
+                j += 1;
+            }
+        }
+        _ => {
+            while j < len && !bytes[j].is_ascii_whitespace() {
+                delimiter.push(bytes[j]);
+                j += 1;
+            }
+        }
+    }
+
+    if delimiter.is_empty() {
+        return j.max(start + 2);
+    }
+    let delimiter = String::from_utf8_lossy(&delimiter);
+
+    // 跳过定界符所在行的剩余部分，正文从下一行开始
+    while j < len && bytes[j] != b'\n' {
+        j += 1;
+    }
+    if j >= len {
+        return len;
+    }
+    let body_start = j + 1;
+
+    let mut line_start = body_start;
+    while line_start <= len {
+        let line_end = command[line_start..]
+            .find('\n')
+            .map(|p| line_start + p)
+            .unwrap_or(len);
+        let line = &command[line_start..line_end];
+        let candidate = if strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        if candidate == delimiter {
+            regions.push(body_start, line_start);
+            return line_end.min(len);
+        }
+        if line_end >= len {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+
+    // 未闭合：正文全部标记为数据，上层保守判危险
+    regions.push(body_start, len);
+    regions.unclosed_heredoc = true;
+    len
+}
+
 /// 词边界匹配：b 必须作为独立单词出现（前后是串首/串尾或非词字符），
 /// 这样 "node" 能命中 `node && ...` / `node; ...`，但不误伤 node_modules、nodemon。
 fn is_command_word(lower: &str, b: &str) -> bool {
