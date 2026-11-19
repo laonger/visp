@@ -190,6 +190,62 @@ fn test_verb_word_boundary() {
     assert!(!verb_destructive("echo transform_data"));
 }
 
+// ── 1d: 重定向目标判定 ───────────────────────────────────────────────
+
+fn redirect_destructive(cmd: &str) -> bool {
+    has_destructive_redirect(cmd)
+}
+
+#[test]
+fn test_redirect_stderr_dev_null_not_destructive() {
+    // D1 主 bug 回归
+    assert!(!redirect_destructive(
+        "ls /Users/some/proj/src/openai/ 2>/dev/null"
+    ));
+}
+
+#[test]
+fn test_redirect_stderr_dev_null_pipeline_not_destructive() {
+    // D2 主 bug 回归
+    assert!(!redirect_destructive(
+        "ls -la \"/Users/some/proj dir\" 2>/dev/null || find \"/Users/some/proj dir\" -type d"
+    ));
+}
+
+#[test]
+fn test_redirect_common_harmless_forms() {
+    assert!(!redirect_destructive("cat foo > /dev/null"));
+    assert!(!redirect_destructive("cmd > out.log 2>/dev/null"));
+    assert!(!redirect_destructive("cmd 2>&1 | head"));
+}
+
+#[test]
+fn test_redirect_system_paths_dangerous() {
+    assert!(redirect_destructive("echo x > /etc/hosts"));
+    assert!(redirect_destructive("cmd 2>/var/log/x"));
+    assert!(redirect_destructive("> /etc/passwd"));
+}
+
+#[test]
+fn test_redirect_variable_target_conservative() {
+    assert!(redirect_destructive("cmd > $UNSET_VAR"));
+    assert!(redirect_destructive("cmd > $(compute_target)"));
+}
+
+#[test]
+fn test_redirect_ampersand_operator() {
+    assert!(redirect_destructive("cmd &> /etc/hosts"));
+    assert!(!redirect_destructive("cmd &> /dev/null"));
+}
+
+#[test]
+fn test_redirect_relative_and_user_paths() {
+    assert!(!redirect_destructive("cat > /tmp/t.mjs"));
+    assert!(!redirect_destructive("echo x > js/main.js"));
+    assert!(!redirect_destructive("echo hi > ~/notes.txt"));
+    assert!(!redirect_destructive("cat > \"my file.txt\""));
+}
+
 // ── 1a: 数据区扫描器 ─────────────────────────────────────────────────
 
 fn is_data(cmd: &str, needle: &str) -> bool {
