@@ -145,6 +145,51 @@ fn test_segment_brace_expansion_not_dangerous() {
     assert_eq!(segments("echo {a..z}"), ["echo", "a..z}"]);
 }
 
+// ── 1c: 段首动词判定 ─────────────────────────────────────────────────
+
+fn verb_destructive(cmd: &str) -> bool {
+    has_destructive_verb(cmd)
+}
+
+#[test]
+fn test_verb_segment_start() {
+    assert!(verb_destructive("rm -rf /tmp/x"));
+}
+
+#[test]
+fn test_verb_after_sudo() {
+    assert!(verb_destructive("sudo rm -rf x"));
+}
+
+#[test]
+fn test_verb_after_env_assignment() {
+    assert!(verb_destructive("env FOO=1 rm -rf x"));
+    assert!(verb_destructive("FOO=1 rm -rf x"));
+}
+
+#[test]
+fn test_verb_after_wrapper_arguments() {
+    assert!(verb_destructive("nice -n 5 rm -rf x"));
+    assert!(verb_destructive("timeout 10 rm -rf x"));
+}
+
+#[test]
+fn test_verb_not_matched_in_pattern_or_path() {
+    assert!(!verb_destructive("grep -rn \"del \" src/"));
+    assert!(!verb_destructive("rg \"clean\""));
+}
+
+#[test]
+fn test_verb_mkfs_prefix() {
+    assert!(verb_destructive("mkfs.ext4 /dev/sdb1"));
+}
+
+#[test]
+fn test_verb_word_boundary() {
+    assert!(!verb_destructive("echo foorm"));
+    assert!(!verb_destructive("echo transform_data"));
+}
+
 // ── 1a: 数据区扫描器 ─────────────────────────────────────────────────
 
 fn is_data(cmd: &str, needle: &str) -> bool {

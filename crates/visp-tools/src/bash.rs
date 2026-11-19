@@ -591,6 +591,209 @@ fn scan_data_regions(command: &str) -> DataRegions {
     regions
 }
 
+// ── 1c: 段首动词判定 ─────────────────────────────────────────────────
+
+/// 危险动词表（沿用旧 `mid_patterns` / `start_patterns` 词集，不增不减）。
+const DESTRUCTIVE_VERBS: &[&str] = &[
+    "rm", "rmdir", "del", "rd", "clean", "cleanup", "truncate", "dd", "format", "mkfs",
+];
+
+/// 命令包装前缀：跳过它们（连同参数）后再判定真正的命令动词。
+const COMMAND_PREFIXES: &[&str] = &[
+    "sudo", "doas", "env", "nice", "time", "timeout", "nohup", "stdbuf", "setsid", "command",
+    "exec", "builtin",
+];
+
+/// 命令中是否存在位于“段首动词位置”的危险动词。
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn has_destructive_verb(command: &str) -> bool {
+    let regions = scan_data_regions(command);
+    split_command_segments(command, &regions)
+        .iter()
+        .any(|segment| segment_has_destructive_verb(segment))
+}
+
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn segment_has_destructive_verb(segment: &str) -> bool {
+    let words = shell_words(segment);
+    let mut i = 0;
+
+    while i < words.len() {
+        let lower = words[i].to_lowercase();
+        if is_env_assignment(&lower) {
+            i += 1;
+            continue;
+        }
+        // `command -v/-V` 只查询，不执行后续命令
+        if lower == "command"
+            && matches!(words.get(i + 1).map(|w| w.as_str()), Some("-v" | "-V"))
+        {
+            return false;
+        }
+        if !COMMAND_PREFIXES.contains(&lower.as_str()) {
+            return is_destructive_verb(&lower);
+        }
+        i = skip_prefix_arguments(&lower, &words, i + 1);
+    }
+    false
+}
+
+/// 按 shell 引号语义切词并去引号。
+fn shell_words(segment: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut has_word = false;
+    let mut chars = segment.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                has_word = true;
+                for c2 in chars.by_ref() {
+                    if c2 == '\'' {
+                        break;
+                    }
+                    cur.push(c2);
+                }
+            }
+            '"' => {
+                has_word = true;
+                while let Some(c2) = chars.next() {
+                    if c2 == '"' {
+                        break;
+                    }
+                    if c2 == '\\'
+                        && let Some(&next) = chars.peek()
+                        && matches!(next, '"' | '\\' | '$' | '`')
+                    {
+                        chars.next();
+                        cur.push(next);
+                        continue;
+                    }
+                    cur.push(c2);
+                }
+            }
+            '\\' => {
+                has_word = true;
+                if let Some(c2) = chars.next() {
+                    cur.push(c2);
+                }
+            }
+            c if c.is_whitespace() => {
+                if has_word {
+                    words.push(std::mem::take(&mut cur));
+                    has_word = false;
+                }
+            }
+            _ => {
+                has_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if has_word {
+        words.push(cur);
+    }
+    words
+}
+
+/// `KEY=VALUE` 环境赋值前缀。
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_destructive_verb(lower: &str) -> bool {
+    DESTRUCTIVE_VERBS.contains(&lower) || lower.starts_with("mkfs.")
+}
+
+/// 跳过包装前缀自身的参数，返回真正的命令动词位置。
+fn skip_prefix_arguments(prefix: &str, words: &[String], mut i: usize) -> usize {
+    match prefix {
+        "nice" => {
+            while i < words.len() {
+                match words[i].as_str() {
+                    "-n" | "--adjustment" => i += 2,
+                    w if w.starts_with('-') => i += 1,
+                    _ => break,
+                }
+            }
+        }
+        "timeout" => {
+            while i < words.len() && words[i].starts_with('-') {
+                let takes_value = matches!(
+                    words[i].as_str(),
+                    "-s" | "--signal" | "-k" | "--kill-after"
+                );
+                i += if takes_value { 2 } else { 1 };
+            }
+            // 紧跟的 duration 参数
+            if i < words.len() {
+                i += 1;
+            }
+        }
+        "env" => {
+            while i < words.len() {
+                match words[i].as_str() {
+                    "--" => {
+                        i += 1;
+                        break;
+                    }
+                    "-u" | "--unset" | "-S" | "--split-string" => i += 2,
+                    w if w.starts_with('-') => i += 1,
+                    w if is_env_assignment(&w.to_lowercase()) => i += 1,
+                    _ => break,
+                }
+            }
+        }
+        "sudo" | "doas" => {
+            const VALUE_OPTS: &[&str] = &[
+                "-u", "-g", "-p", "-c", "-C", "-h", "-r", "-t", "-U", "-T", "-D", "-R",
+            ];
+            while i < words.len() && words[i].starts_with('-') && words[i] != "--" {
+                if VALUE_OPTS.contains(&words[i].as_str()) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < words.len() && words[i] == "--" {
+                i += 1;
+            }
+        }
+        "time" => {
+            while i < words.len() && words[i].starts_with('-') {
+                let takes_value = matches!(words[i].as_str(), "-f" | "--format" | "-o" | "--output");
+                i += if takes_value { 2 } else { 1 };
+            }
+        }
+        "exec" => {
+            while i < words.len() {
+                match words[i].as_str() {
+                    "-a" => i += 2,
+                    "-c" | "-l" => i += 1,
+                    w if w.starts_with('-') => i += 1,
+                    _ => break,
+                }
+            }
+        }
+        // command / nohup / setsid / stdbuf / builtin：跳过选项即可
+        _ => {
+            while i < words.len() && words[i].starts_with('-') {
+                i += 1;
+            }
+        }
+    }
+    i
+}
+
 #[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn split_command_segments<'a>(command: &'a str, regions: &DataRegions) -> Vec<&'a str> {
     let bytes = command.as_bytes();
