@@ -113,7 +113,10 @@ fn any_segment_starts_with(cmd: &str, prefix: &str) -> bool {
 
 #[test]
 fn test_segment_split_and() {
-    assert_eq!(segments("echo hello && rm -rf /"), ["echo hello", "rm -rf /"]);
+    assert_eq!(
+        segments("echo hello && rm -rf /"),
+        ["echo hello", "rm -rf /"]
+    );
 }
 
 #[test]
@@ -188,6 +191,72 @@ fn test_verb_mkfs_prefix() {
 fn test_verb_word_boundary() {
     assert!(!verb_destructive("echo foorm"));
     assert!(!verb_destructive("echo transform_data"));
+}
+
+// ── 1e: 组装后的端到端回归（设计 §7） ────────────────────────────────
+
+#[test]
+fn test_assembled_group_a_passes() {
+    for cmd in [
+        "ls /Users/some/proj/src/openai/ 2>/dev/null",
+        "ls -la \"/Users/some/proj dir\" 2>/dev/null || find \"/Users/some/proj dir\" -type d",
+        "cat foo > /dev/null",
+        "cmd > out.log 2>/dev/null",
+        "cmd 2>&1 | head",
+    ] {
+        assert!(
+            !destructive().is_destructive_command(cmd),
+            "should pass: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn test_assembled_group_b_intercepts() {
+    for cmd in [
+        "echo x > /etc/hosts",
+        "cmd 2>/var/log/x",
+        "dd if=/dev/zero of=/dev/sda bs=1M",
+        "rm -rf /tmp/x",
+        "x && rm -rf y",
+        "git clean -fd",
+        "sudo rm -rf x",
+        "env FOO=1 rm -rf x",
+        "echo $(rm -rf x)",
+        "find . -name \"*.log\" -exec rm -rf {} \\;",
+    ] {
+        assert!(
+            destructive().is_destructive_command(cmd),
+            "should intercept: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn test_assembled_group_c_newly_passes() {
+    for cmd in [
+        "grep -rn \"del \" src/",
+        "rg \"clean\"",
+        "cat \"my del file.txt\"",
+        "sed -n '1,10p' file",
+        "find . -name \"*format*\"",
+    ] {
+        assert!(
+            !destructive().is_destructive_command(cmd),
+            "should pass: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn test_assembled_group_d_conservative_intercepts() {
+    assert!(destructive().is_destructive_command("cmd > $UNSET_VAR"));
+    assert!(destructive().is_destructive_command("cmd > $(compute_target)"));
+}
+
+#[test]
+fn test_assembled_unclosed_heredoc_intercepts() {
+    assert!(destructive().is_destructive_command("cat << EOF\nrm -rf x"));
 }
 
 // ── 1d: 重定向目标判定 ───────────────────────────────────────────────

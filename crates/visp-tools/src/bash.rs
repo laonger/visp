@@ -83,74 +83,14 @@ impl Bash {
             })
     }
 
-    /// 判断 bash 命令是否包含删除/清理等危险操作
+    /// 判断 bash 命令是否包含删除/清理等危险操作。
+    ///
+    /// 判定基于语法位置而非整条命令的子串匹配：
+    /// - 危险动词必须位于命令段首（允许 sudo/env/nice/timeout 等包装前缀）
+    /// - 重定向按目标 token 判定，仅系统关键路径（`/dev/null` 除外）危险
+    /// - 引号、`[[ ]]` / `(( ))`、heredoc 正文中的内容不参与判定
     fn is_destructive_command(&self, command: &str) -> bool {
-        let lower = command.to_lowercase();
-        // trim 掉前导空格，使得命令开头的 rm 也能被检测到
-        let trimmed = lower.trim_start();
-
-        // 匹配命令中间或换行后的危险操作（带前导空格/换行）
-        let mid_patterns = [
-            " rm ",
-            " rm -",
-            " rm\t",
-            "\nrm ",
-            " rmdir ",
-            "\nrmdir ",
-            " del ",
-            " del\t",
-            "\ndel ",
-            " rd ",
-            "\nrd ",
-            " clean ",
-            " cleanup ",
-            " truncate ",
-            " dd ",
-            "\ndd ",
-            " format ",
-            "\nformat ",
-            " mkfs ",
-            "\nmkfs ",
-        ];
-        if mid_patterns.iter().any(|p| lower.contains(p)) {
-            return true;
-        }
-
-        // 匹配命令开头（trim 后）的危险命令
-        let start_patterns = [
-            "rm ",
-            "rm -",
-            "rm\t",
-            "rmdir ",
-            "del ",
-            "del\t",
-            "rd ",
-            "clean ",
-            "cleanup ",
-            "truncate ",
-            "dd ",
-            "format ",
-            "mkfs ",
-            "mkfs.", // mkfs.ext4 etc.
-        ];
-        if start_patterns.iter().any(|p| trimmed.starts_with(p)) {
-            return true;
-        }
-
-        // 重定向（> 或 >>）到系统关键路径才视为危险。
-        // 写项目内文件 / /tmp / 用户目录是正常操作（如 cat > file），不审批；
-        // 但重定向到 /etc /usr /bin /sbin /var /root 等系统目录是危险的。
-        if lower.contains(">") {
-            let sys_paths = [
-                "/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/root/", "/boot/", "/dev/",
-                "/proc/", "/sys/",
-            ];
-            if sys_paths.iter().any(|p| lower.contains(p)) {
-                return true;
-            }
-        }
-
-        false
+        has_destructive_redirect(command) || has_destructive_verb(command)
     }
 
     /// 判断 bash 命令是否包含需要用户审批的远程访问命令（ssh/scp/rsync）。
@@ -504,14 +444,12 @@ fn truncate_for_log(s: &str, max_len: usize) -> String {
 /// `[[ ]]` / `(( ))` 整体、heredoc 正文。这些区间不参与
 /// 命令段切分、动词判定与重定向判定。
 #[derive(Debug, Default)]
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 struct DataRegions {
     ranges: Vec<(usize, usize)>,
     /// 出现未闭合的 heredoc 时置位：按保守原则视为危险。
     unclosed_heredoc: bool,
 }
 
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 impl DataRegions {
     fn contains(&self, idx: usize) -> bool {
         self.ranges
@@ -527,7 +465,6 @@ impl DataRegions {
 }
 
 /// 单遍扫描命令，标记数据区（引号 / `[[ ]]` / `(( ))` / heredoc 正文）。
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn scan_data_regions(command: &str) -> DataRegions {
     let bytes = command.as_bytes();
     let len = bytes.len();
@@ -605,7 +542,6 @@ const COMMAND_PREFIXES: &[&str] = &[
 ];
 
 /// 命令中是否存在位于“段首动词位置”的危险动词。
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn has_destructive_verb(command: &str) -> bool {
     let regions = scan_data_regions(command);
     split_command_segments(command, &regions)
@@ -613,7 +549,6 @@ fn has_destructive_verb(command: &str) -> bool {
         .any(|segment| segment_has_destructive_verb(segment))
 }
 
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn segment_has_destructive_verb(segment: &str) -> bool {
     let words = shell_words(segment);
     let mut i = 0;
@@ -625,10 +560,17 @@ fn segment_has_destructive_verb(segment: &str) -> bool {
             continue;
         }
         // `command -v/-V` 只查询，不执行后续命令
-        if lower == "command"
-            && matches!(words.get(i + 1).map(|w| w.as_str()), Some("-v" | "-V"))
-        {
+        if lower == "command" && matches!(words.get(i + 1).map(|w| w.as_str()), Some("-v" | "-V")) {
             return false;
+        }
+        // `git clean` 是设计 §7 B 明确要求拦截的破坏性子命令
+        //（`clean` 不在段首动词位置，需单独识别该惯用写法）
+        if lower == "git"
+            && words
+                .get(i + 1)
+                .is_some_and(|w| w.eq_ignore_ascii_case("clean"))
+        {
+            return true;
         }
         if !COMMAND_PREFIXES.contains(&lower.as_str()) {
             return is_destructive_verb(&lower);
@@ -728,10 +670,8 @@ fn skip_prefix_arguments(prefix: &str, words: &[String], mut i: usize) -> usize 
         }
         "timeout" => {
             while i < words.len() && words[i].starts_with('-') {
-                let takes_value = matches!(
-                    words[i].as_str(),
-                    "-s" | "--signal" | "-k" | "--kill-after"
-                );
+                let takes_value =
+                    matches!(words[i].as_str(), "-s" | "--signal" | "-k" | "--kill-after");
                 i += if takes_value { 2 } else { 1 };
             }
             // 紧跟的 duration 参数
@@ -770,7 +710,8 @@ fn skip_prefix_arguments(prefix: &str, words: &[String], mut i: usize) -> usize 
         }
         "time" => {
             while i < words.len() && words[i].starts_with('-') {
-                let takes_value = matches!(words[i].as_str(), "-f" | "--format" | "-o" | "--output");
+                let takes_value =
+                    matches!(words[i].as_str(), "-f" | "--format" | "-o" | "--output");
                 i += if takes_value { 2 } else { 1 };
             }
         }
@@ -802,7 +743,6 @@ const SYSTEM_PATHS: &[&str] = &[
 ];
 
 /// 命令中是否存在写入系统关键路径的重定向。
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn has_destructive_redirect(command: &str) -> bool {
     let regions = scan_data_regions(command);
     if regions.unclosed_heredoc {
@@ -811,7 +751,6 @@ fn has_destructive_redirect(command: &str) -> bool {
     redirects_are_destructive(command, &regions)
 }
 
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn redirects_are_destructive(command: &str, regions: &DataRegions) -> bool {
     let bytes = command.as_bytes();
     let len = bytes.len();
@@ -948,7 +887,6 @@ fn redirect_target_is_dangerous(target: &str) -> bool {
     SYSTEM_PATHS.iter().any(|p| lower.starts_with(p))
 }
 
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn split_command_segments<'a>(command: &'a str, regions: &DataRegions) -> Vec<&'a str> {
     let bytes = command.as_bytes();
     let mut segments = Vec::new();
@@ -1004,7 +942,6 @@ fn exec_boundary_len(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 /// 查找成对分隔符 `(a, b)`，返回第二个字符的位置与是否找到。
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn find_pair(bytes: &[u8], from: usize, a: u8, b: u8) -> (usize, bool) {
     let mut j = from;
     while j + 1 < bytes.len() {
@@ -1018,7 +955,6 @@ fn find_pair(bytes: &[u8], from: usize, a: u8, b: u8) -> (usize, bool) {
 
 /// 处理 `<<` / `<<-` / `<<<`：heredoc 正文标记为数据区。
 /// 返回继续扫描的位置；未闭合 heredoc 置 `unclosed_heredoc`。
-#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn scan_heredoc(command: &str, start: usize, regions: &mut DataRegions) -> usize {
     let bytes = command.as_bytes();
     let len = bytes.len();
