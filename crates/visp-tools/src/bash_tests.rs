@@ -97,6 +97,69 @@ fn destructive() -> Bash {
     Bash::default()
 }
 
+// ── 1a: 数据区扫描器 ─────────────────────────────────────────────────
+
+fn is_data(cmd: &str, needle: &str) -> bool {
+    let idx = cmd
+        .find(needle)
+        .unwrap_or_else(|| panic!("needle {needle:?} not found in {cmd:?}"));
+    scan_data_regions(cmd).contains(idx)
+}
+
+#[test]
+fn test_data_region_quote_hides_redirect() {
+    let cmd = "echo \"a > b\" > file";
+    let inner = cmd.find('>').unwrap();
+    let outer = cmd.rfind('>').unwrap();
+    let regions = scan_data_regions(cmd);
+    assert!(regions.contains(inner), "quoted > should be data");
+    assert!(!regions.contains(outer), "outer > should be syntax");
+}
+
+#[test]
+fn test_data_region_quote_hides_verb() {
+    assert!(is_data("grep -rn \"del \" src/", "del"));
+}
+
+#[test]
+fn test_data_region_double_brackets() {
+    let cmd = "[[ \"$a\" > \"$b\" ]] && echo ok";
+    let inner = cmd.find('>').unwrap();
+    assert!(scan_data_regions(cmd).contains(inner));
+}
+
+#[test]
+fn test_data_region_arithmetic() {
+    let cmd = "(( count > 3 )) && do_x";
+    let inner = cmd.find('>').unwrap();
+    assert!(scan_data_regions(cmd).contains(inner));
+}
+
+#[test]
+fn test_data_region_heredoc_body() {
+    let cmd = "cat > s.sh << 'EOF'\nrm -rf x\nEOF";
+    let regions = scan_data_regions(cmd);
+    assert!(!regions.unclosed_heredoc);
+    assert!(regions.contains(cmd.find("rm -rf x").unwrap()));
+    assert!(!regions.contains(cmd.find('>').unwrap()));
+}
+
+#[test]
+fn test_data_region_unclosed_heredoc_is_conservative() {
+    let cmd = "cat << EOF\nrm -rf x";
+    let regions = scan_data_regions(cmd);
+    assert!(regions.unclosed_heredoc);
+    assert!(regions.contains(cmd.find("rm -rf x").unwrap()));
+}
+
+#[test]
+fn test_data_region_escaped_quotes() {
+    let cmd = "cat \"my \\\"del\\\" file.txt\"";
+    let regions = scan_data_regions(cmd);
+    assert!(regions.contains(cmd.find("del").unwrap()));
+    assert!(regions.contains(cmd.len() - 1), "closing quote is data");
+}
+
 #[test]
 fn test_destructive_rm_start() {
     assert!(destructive().is_destructive_command("rm -rf /"));
