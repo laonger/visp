@@ -794,6 +794,160 @@ fn skip_prefix_arguments(prefix: &str, words: &[String], mut i: usize) -> usize 
     i
 }
 
+// ── 1d: 重定向目标判定 ───────────────────────────────────────────────
+
+/// 系统关键路径（沿用旧实现列表）。
+const SYSTEM_PATHS: &[&str] = &[
+    "/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/root/", "/boot/", "/dev/", "/proc/", "/sys/",
+];
+
+/// 命令中是否存在写入系统关键路径的重定向。
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn has_destructive_redirect(command: &str) -> bool {
+    let regions = scan_data_regions(command);
+    if regions.unclosed_heredoc {
+        return true;
+    }
+    redirects_are_destructive(command, &regions)
+}
+
+#[allow(dead_code)] // 1e 接入调用点前仅由测试使用
+fn redirects_are_destructive(command: &str, regions: &DataRegions) -> bool {
+    let bytes = command.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if regions.contains(i) {
+            i += 1;
+            continue;
+        }
+
+        let amp_redirect = bytes[i] == b'&' && bytes.get(i + 1) == Some(&b'>');
+        if bytes[i] != b'>' && !amp_redirect {
+            i += 1;
+            continue;
+        }
+
+        // 操作符起点（`>` / `>>` / `&>` / `&>>`）
+        let mut j = if amp_redirect { i + 1 } else { i };
+        j += 1;
+        if bytes.get(j) == Some(&b'>') {
+            j += 1;
+        }
+
+        // `>&` / `>>&` / `&>&` 形态
+        if bytes.get(j) == Some(&b'&') {
+            let after = j + 1;
+            // fd 复制：`>&2`、`2>&1`、`>&-`
+            if after < len && bytes[after] == b'-' {
+                i = after + 1;
+                continue;
+            }
+            if after < len && bytes[after].is_ascii_digit() {
+                let mut m = after;
+                while m < len && bytes[m].is_ascii_digit() {
+                    m += 1;
+                }
+                i = m;
+                continue;
+            }
+            // `>&word`：目标从 `&` 之后开始
+            let (target, end) = read_redirect_target(command, after);
+            if redirect_target_is_dangerous(&target) {
+                return true;
+            }
+            i = end.max(after);
+            continue;
+        }
+
+        let (target, end) = read_redirect_target(command, j);
+        if redirect_target_is_dangerous(&target) {
+            return true;
+        }
+        i = end.max(j);
+    }
+    false
+}
+
+/// 读取重定向目标 token（去引号），返回目标与结束位置。
+fn read_redirect_target(command: &str, start: usize) -> (String, usize) {
+    let bytes = command.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+
+    while i < len && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= len || is_redirect_target_terminator(bytes[i]) {
+        return (String::new(), i);
+    }
+
+    let mut out = Vec::new();
+    while i < len {
+        match bytes[i] {
+            b'\'' => {
+                i += 1;
+                while i < len && bytes[i] != b'\'' {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < len && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < len {
+                        i += 1;
+                    }
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            }
+            b'\\' => {
+                i += 1;
+                if i < len {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b if is_redirect_target_terminator(b) => break,
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    (String::from_utf8_lossy(&out).into_owned(), i)
+}
+
+fn is_redirect_target_terminator(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b'&' | b'|' | b';' | b'<' | b'>' | b'(' | b')')
+}
+
+/// 按设计 §5.3 判定重定向目标：fd 复制与 `/dev/null` 放行，
+/// 系统路径、变量/命令替换、无法解析的目标拦截。
+fn redirect_target_is_dangerous(target: &str) -> bool {
+    if target.is_empty() {
+        // 目标无法解析：保守判危险
+        return true;
+    }
+    if target == "/dev/null" {
+        return false;
+    }
+    let lower = target.to_lowercase();
+    if lower.starts_with('$') || lower.starts_with('`') {
+        // 变量、命令替换、反引号：保守判危险
+        return true;
+    }
+    SYSTEM_PATHS.iter().any(|p| lower.starts_with(p))
+}
+
 #[allow(dead_code)] // 1e 接入调用点前仅由测试使用
 fn split_command_segments<'a>(command: &'a str, regions: &DataRegions) -> Vec<&'a str> {
     let bytes = command.as_bytes();
