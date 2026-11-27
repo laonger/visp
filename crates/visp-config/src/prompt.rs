@@ -5,23 +5,33 @@ use std::path::Path;
 /// 2. 项目目录 `.visp/system-prompt.md`
 /// 3. 全局配置 `~/.config/visp/system-prompt.md`
 /// 4. 内置默认
+///
+/// 独占配置模式（daemon `--config-dir`）下跳过 1/2，只从独占目录读取（经 3 重定向）。
 pub fn load_system_prompt_template(project_path: &Path) -> String {
+    // 独占配置模式（daemon --config-dir）：跳过 visp-game 层与项目层，
+    // 只从独占目录（经 system_prompt_global 重定向）读取。
+    let exclusive = crate::path::is_exclusive_config_mode();
+
     // Priority 0: visp-game ~/.config/visp-game/system-prompt.md (highest)
-    if let Some(game_prompt) = crate::path::system_prompt_visp_game()
-        && game_prompt.is_file()
-        && let Ok(content) = std::fs::read_to_string(&game_prompt)
-        && !content.trim().is_empty()
-    {
-        return content;
+    if !exclusive {
+        if let Some(game_prompt) = crate::path::system_prompt_visp_game()
+            && game_prompt.is_file()
+            && let Ok(content) = std::fs::read_to_string(&game_prompt)
+            && !content.trim().is_empty()
+        {
+            return content;
+        }
     }
 
     // Priority 1: project .visp/system-prompt.md
-    let project_prompt = crate::path::system_prompt_project(project_path);
-    if project_prompt.is_file()
-        && let Ok(content) = std::fs::read_to_string(&project_prompt)
-        && !content.trim().is_empty()
-    {
-        return content;
+    if !exclusive {
+        let project_prompt = crate::path::system_prompt_project(project_path);
+        if project_prompt.is_file()
+            && let Ok(content) = std::fs::read_to_string(&project_prompt)
+            && !content.trim().is_empty()
+        {
+            return content;
+        }
     }
 
     // Priority 2: global ~/.config/visp/system-prompt.md
@@ -212,5 +222,48 @@ mod tests {
         // 约定模型用 markdown 链接 [filename](relative/path) 引用项目文件
         assert!(DEFAULT_SYSTEM_PROMPT.contains("[filename](relative/path/from/project/root)"));
         assert!(DEFAULT_SYSTEM_PROMPT.contains("Only link files that actually exist"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_exclusive_mode_only_loads_exclusive_dir_prompt() {
+        // 独占模式下：只加载独占目录（run_home）的 system-prompt.md，
+        // 忽略项目 .visp/system-prompt.md 与 visp-game 层。
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let exclusive_dir = tempfile::tempdir().unwrap();
+
+        // 干扰源 1：项目级 prompt（应被忽略）
+        let project_dir = tmp.path().join(".visp");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(project_dir.join("system-prompt.md"), "Project prompt").unwrap();
+
+        // 干扰源 2：visp-game prompt（应被忽略）
+        let game_dir = home.path().join(".config").join("visp-game");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("system-prompt.md"), "Game prompt").unwrap();
+
+        // 独占目录 prompt（唯一应加载的内容）
+        std::fs::write(
+            exclusive_dir.path().join("system-prompt.md"),
+            "Exclusive prompt",
+        )
+        .unwrap();
+
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", home.path()) };
+        crate::path::set_exclusive_config_dir(Some(exclusive_dir.path().to_path_buf()));
+        let result = load_system_prompt_template(tmp.path());
+        crate::path::set_exclusive_config_dir(None);
+        // 恢复 HOME
+        // safety: 同上
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        assert_eq!(result, "Exclusive prompt");
     }
 }

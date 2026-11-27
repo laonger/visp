@@ -83,12 +83,15 @@ impl Tool for SkillTool {
         }
 
         // 2. Try project filesystem (.visp/skills/<name>/SKILL.md)
-        let project_skill = visp_config::path::skills_dir_project(&context.working_dir)
-            .join(&name)
-            .join("SKILL.md");
-        if let Ok(content) = tokio::fs::read_to_string(&project_skill).await {
-            let body = visp_core::session::strip_frontmatter(&content);
-            return ToolResult::success(format_skill_output(&name, body));
+        //    独占配置模式下跳过项目层。
+        if !visp_config::path::is_exclusive_config_mode() {
+            let project_skill = visp_config::path::skills_dir_project(&context.working_dir)
+                .join(&name)
+                .join("SKILL.md");
+            if let Ok(content) = tokio::fs::read_to_string(&project_skill).await {
+                let body = visp_core::session::strip_frontmatter(&content);
+                return ToolResult::success(format_skill_output(&name, body));
+            }
         }
 
         // 3. Try global filesystem (~/.config/visp/skills/<name>/SKILL.md)

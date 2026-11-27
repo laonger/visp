@@ -1,4 +1,36 @@
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+/// 独占配置模式下的配置目录（由 daemon `--config-dir` 设置）。
+/// `Some(dir)` 表示独占模式：所有全局配置只从该目录读取，
+/// 忽略项目 `.visp/`、visp-game 层与环境变量覆盖。
+/// `None` 表示未启用独占模式（默认行为）。
+///
+/// 用 `OnceLock<RwLock<Option<PathBuf>>>` 而非直接 `OnceLock<PathBuf>`，
+/// 是为了让测试可以 `set_exclusive_config_dir(None)` 复位。
+static EXCLUSIVE_CONFIG_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn exclusive_config_dir_lock() -> &'static RwLock<Option<PathBuf>> {
+    EXCLUSIVE_CONFIG_DIR.get_or_init(|| RwLock::new(None))
+}
+
+/// 设置独占配置目录：`Some(dir)` 进入独占模式，`None` 退出（测试复位用）。
+///
+/// 独占模式下 `global_config_dir()` 直接返回该目录（优先于 `VISP_CONFIG_DIR`
+/// 环境变量），且各加载函数跳过项目 `.visp/`、visp-game 层与环境变量覆盖。
+pub fn set_exclusive_config_dir(dir: Option<PathBuf>) {
+    *exclusive_config_dir_lock().write().unwrap() = dir;
+}
+
+/// 返回当前独占配置目录（克隆），未启用独占模式时返回 `None`。
+pub fn exclusive_config_dir() -> Option<PathBuf> {
+    exclusive_config_dir_lock().read().unwrap().clone()
+}
+
+/// 是否处于独占配置模式（daemon 以 `--config-dir` 启动）。
+pub fn is_exclusive_config_mode() -> bool {
+    exclusive_config_dir().is_some()
+}
 
 /// 返回用户的 home 目录路径
 pub fn home_dir() -> Option<PathBuf> {
@@ -63,12 +95,18 @@ pub fn visp_dir(project: &Path) -> PathBuf {
 /// 全局配置目录根。
 ///
 /// 优先级：
-/// 1. 环境变量 `VISP_CONFIG_DIR`（可由 `--config-dir` CLI 参数设置）
-/// 2. `~/.config/visp`（默认）
+/// 1. 独占配置目录（daemon `--config-dir` 指定，独占模式下忽略所有其他来源）
+/// 2. 环境变量 `VISP_CONFIG_DIR`（可由 `--config-dir` CLI 参数设置）
+/// 3. `~/.config/visp`（默认）
 ///
-/// 所有 `*_global()` 路径函数都基于此，因此设置 `VISP_CONFIG_DIR`
+/// 所有 `*_global()` 路径函数都基于此，因此设置独占配置目录
 /// 即可重定向 daemon.toml / rules / skills / agents / AGENTS.md 等全部全局配置。
 pub fn global_config_dir() -> Option<PathBuf> {
+    // 独占配置模式：直接返回独占目录（优先于 VISP_CONFIG_DIR 环境变量）
+    if let Some(dir) = exclusive_config_dir() {
+        return Some(dir);
+    }
+
     if let Some(dir) = non_empty_env_path("VISP_CONFIG_DIR") {
         return Some(dir);
     }
@@ -678,5 +716,70 @@ mod tests {
     fn test_home_dir() {
         set_home(Some("/home/user"));
         assert_eq!(home_dir(), Some(PathBuf::from("/home/user")));
+    }
+
+    #[test]
+    #[serial]
+    fn test_exclusive_config_dir_redirects_global() {
+        // 独占模式下 global_config_dir 直接返回独占目录，且优先于 VISP_CONFIG_DIR 环境变量
+        set_home(Some("/home/user"));
+        unsafe { std::env::set_var("VISP_CONFIG_DIR", "/env/config") };
+        set_exclusive_config_dir(Some(PathBuf::from("/exclusive/run_home")));
+
+        assert!(is_exclusive_config_mode());
+        assert_eq!(
+            exclusive_config_dir(),
+            Some(PathBuf::from("/exclusive/run_home"))
+        );
+        assert_eq!(
+            global_config_dir(),
+            Some(PathBuf::from("/exclusive/run_home"))
+        );
+        assert_eq!(
+            daemon_toml_global(),
+            Some(PathBuf::from("/exclusive/run_home/daemon.toml"))
+        );
+        assert_eq!(
+            rules_dir_global(),
+            Some(PathBuf::from("/exclusive/run_home/rules"))
+        );
+        assert_eq!(
+            skills_dir_global(),
+            Some(PathBuf::from("/exclusive/run_home/skills"))
+        );
+        assert_eq!(
+            agents_dir_global(),
+            Some(PathBuf::from("/exclusive/run_home/agents"))
+        );
+        assert_eq!(
+            global_agents_md(),
+            Some(PathBuf::from("/exclusive/run_home/AGENTS.md"))
+        );
+        assert_eq!(
+            system_prompt_global(),
+            Some(PathBuf::from("/exclusive/run_home/system-prompt.md"))
+        );
+
+        // 项目级路径函数不受独占模式影响（返回值不变，由调用方守卫跳过）
+        let project = Path::new("/proj");
+        assert_eq!(
+            daemon_toml_project(project),
+            PathBuf::from("/proj/.visp/daemon.toml")
+        );
+        assert_eq!(
+            rules_dir_project(project),
+            PathBuf::from("/proj/.visp/rules")
+        );
+
+        // 复位：退出独占模式后恢复默认行为
+        set_exclusive_config_dir(None);
+        assert!(!is_exclusive_config_mode());
+        assert_eq!(exclusive_config_dir(), None);
+        assert_eq!(
+            global_config_dir(),
+            Some(PathBuf::from("/env/config"))
+        );
+
+        unsafe { std::env::remove_var("VISP_CONFIG_DIR") };
     }
 }

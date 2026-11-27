@@ -199,14 +199,15 @@ async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 0. If --config-dir is given, export it as VISP_CONFIG_DIR so that all
-    //    global path functions (daemon.toml, rules, skills, agents, etc.)
-    //    resolve under the user-specified directory instead of ~/.config/visp.
-    //    This must happen before any config loading.
+    // 0. If --config-dir is given, enter exclusive config mode: all config
+    //    (daemon.toml, rules, skills, agents, AGENTS.md, system-prompt.md)
+    //    is read only from that directory. Project .visp/, the visp-game
+    //    layer, and all env-var config overrides are ignored. The directory
+    //    is treated as read-only (never written). This must happen before
+    //    any config loading.
     if let Some(dir) = parse_config_dir() {
-        // SAFETY: single-threaded setup before any threads are spawned.
-        unsafe { std::env::set_var("VISP_CONFIG_DIR", &dir) };
-        tracing::info!(config_dir = %dir, "using custom config directory");
+        visp_config::path::set_exclusive_config_dir(Some(std::path::PathBuf::from(&dir)));
+        tracing::info!(config_dir = %dir, "using exclusive config directory");
     }
 
     // 1. Initialize global config if not exists
@@ -672,15 +673,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Agent directories: global config dir (lower priority) → project dir (higher priority)
+    // 独占配置模式下跳过项目 agents 目录（只从独占目录加载）。
     let mut agent_dirs: Vec<std::path::PathBuf> = Vec::new();
     if let Some(global_agents_dir) = visp_config::path::agents_dir_global()
         && global_agents_dir.exists()
     {
         agent_dirs.push(global_agents_dir);
     }
-    let project_agents_dir = visp_config::path::agents_dir_project(&cwd);
-    if project_agents_dir.exists() {
-        agent_dirs.push(project_agents_dir);
+    if !visp_config::path::is_exclusive_config_mode() {
+        let project_agents_dir = visp_config::path::agents_dir_project(&cwd);
+        if project_agents_dir.exists() {
+            agent_dirs.push(project_agents_dir);
+        }
     }
     let agent_dir_refs: Vec<&Path> = agent_dirs.iter().map(|p| p.as_path()).collect();
     let agent_registry = Arc::new(ArcSwap::from_pointee(

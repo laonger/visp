@@ -52,7 +52,11 @@ impl WebFetch {
     }
 
     /// 加载项目级白名单配置 .visp/webfetch.toml
+    /// 独占配置模式下跳过项目层。
     async fn load_project_config(project_dir: &Path) -> Vec<String> {
+        if visp_config::path::is_exclusive_config_mode() {
+            return Vec::new();
+        }
         let config_path = visp_config::path::webfetch_toml_project(project_dir);
         let content = match tokio::fs::read_to_string(&config_path).await {
             Ok(c) => c,
@@ -74,7 +78,11 @@ impl WebFetch {
     }
 
     /// 加载 visp-game 白名单配置 ~/.config/visp-game/webfetch.toml
+    /// 独占配置模式下跳过 visp-game 层。
     async fn load_visp_game_config() -> Vec<String> {
+        if visp_config::path::is_exclusive_config_mode() {
+            return Vec::new();
+        }
         let config_path = match visp_config::path::webfetch_toml_visp_game() {
             Some(p) => p,
             None => return Vec::new(),

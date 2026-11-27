@@ -101,35 +101,14 @@ pub fn resolve_run_home_dir(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     }
 }
 
-/// Return a writable per-user config directory for the daemon.
+/// Resolve the run_home configuration directory for the daemon.
 ///
-/// The checked-in/bundled `run_home` directory is a read-only template. Copy
-/// it into the user's config directory before starting the daemon in both
-/// development and bundled builds, so development never mutates the source
-/// tree and installed apps never write into their resource directory.
+/// The checked-in/bundled `run_home` directory is passed directly to the
+/// daemon as `--config-dir`. The daemon runs in exclusive config mode: it
+/// reads all config from this directory and never writes into it, so no
+/// writable per-user copy is needed.
 pub fn resolve_config_dir(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
-    let template = resolve_run_home_dir(resource_dir)?;
-    let config_root = dirs::config_dir()
-        .ok_or("Cannot resolve the platform config directory")?
-        .join("visp");
-    copy_missing_files(&template, &config_root)
-        .map_err(|e| format!("Failed to initialize user config directory: {e}"))?;
-    Ok(config_root)
-}
-
-fn copy_missing_files(source: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(destination)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_missing_files(&source_path, &destination_path)?;
-        } else if !destination_path.exists() {
-            std::fs::copy(source_path, destination_path)?;
-        }
-    }
-    Ok(())
+    resolve_run_home_dir(resource_dir)
 }
 
 /// Resolve the path to the monty worker binary (run_python tool's sandbox
@@ -238,11 +217,12 @@ pub fn spawn_daemon(
 ) -> Result<Child, String> {
     let binary = resolve_daemon_binary(resource_dir)?;
 
-    // Prepare the writable user config directory and pass it as --config-dir
-    // so the daemon uses it as the highest-priority config directory.
+    // Resolve the run_home config directory and pass it as --config-dir so
+    // the daemon runs in exclusive config mode: it reads all config from
+    // run_home and ignores project .visp/, visp-game, and env overrides.
     let config_dir = resolve_config_dir(resource_dir)
         .map_err(|e| {
-            tracing::warn!("Failed to resolve user config dir, falling back to default: {e}");
+            tracing::warn!("Failed to resolve run_home config dir, falling back to default: {e}");
             e
         })
         .ok();

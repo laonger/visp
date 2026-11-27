@@ -113,32 +113,41 @@ fn build_ruleset(
     home: Option<&Path>,
 ) -> std::io::Result<RuleSet> {
     let mut files = Vec::new();
+    // 独占配置模式（daemon --config-dir）：跳过 visp-game 层与项目树 AGENTS.md/项目 rules，
+    // 只从独占目录（经 global_config_dir 重定向的层 2/层 4）读取。
+    let exclusive = crate::path::is_exclusive_config_mode();
 
     // 0. visp-game（最高优先级）：AGENTS.md + rules/，位于所有其他源之前
-    if let Some(game_agents) = crate::path::visp_game_agents_md()
-        && game_agents.is_file()
-        && let Ok(content) = std::fs::read_to_string(&game_agents)
-    {
-        let header = format!("Instructions from: {}", game_agents.display());
-        files.push(RuleFile {
-            path: game_agents,
-            content: format!("{header}\n{content}"),
-        });
-    }
-    if let Some(game_rules) = crate::path::rules_dir_visp_game()
-        && game_rules.is_dir()
-    {
-        collect_rules(&game_rules, &mut files)?;
+    //    独占配置模式下跳过。
+    if !exclusive {
+        if let Some(game_agents) = crate::path::visp_game_agents_md()
+            && game_agents.is_file()
+            && let Ok(content) = std::fs::read_to_string(&game_agents)
+        {
+            let header = format!("Instructions from: {}", game_agents.display());
+            files.push(RuleFile {
+                path: game_agents,
+                content: format!("{header}\n{content}"),
+            });
+        }
+        if let Some(game_rules) = crate::path::rules_dir_visp_game()
+            && game_rules.is_dir()
+        {
+            collect_rules(&game_rules, &mut files)?;
+        }
     }
 
     // 1. AGENTS.md from project directory upward (bounded, closest first)
-    for md in discover_agents_md(project_path, home) {
-        if let Ok(content) = std::fs::read_to_string(&md) {
-            let header = format!("Instructions from: {}", md.display());
-            files.push(RuleFile {
-                path: md,
-                content: format!("{header}\n{content}"),
-            });
+    //    独占配置模式下跳过：项目树的 AGENTS.md 不是 run_home 配置。
+    if !exclusive {
+        for md in discover_agents_md(project_path, home) {
+            if let Ok(content) = std::fs::read_to_string(&md) {
+                let header = format!("Instructions from: {}", md.display());
+                files.push(RuleFile {
+                    path: md,
+                    content: format!("{header}\n{content}"),
+                });
+            }
         }
     }
 
@@ -155,9 +164,12 @@ fn build_ruleset(
     }
 
     // 3. Project rules: .visp/rules/
-    let project_rules = crate::path::rules_dir_project(project_path);
-    if project_rules.is_dir() {
-        collect_rules(&project_rules, &mut files)?;
+    //    独占配置模式下跳过项目层。
+    if !exclusive {
+        let project_rules = crate::path::rules_dir_project(project_path);
+        if project_rules.is_dir() {
+            collect_rules(&project_rules, &mut files)?;
+        }
     }
 
     // 4. Global rules: ~/.config/visp/rules/
@@ -854,5 +866,65 @@ mod tests {
         let project_pos = rules.find("Project role").unwrap();
         let global_pos = rules.find("# Global rule").unwrap();
         assert!(project_pos < global_pos);
+    }
+
+    #[test]
+    #[serial]
+    fn test_exclusive_mode_only_loads_exclusive_dir() {
+        // 独占模式下：只加载独占目录（run_home）的 AGENTS.md + rules/，
+        // 忽略项目 .visp/rules、项目树 AGENTS.md 与 visp-game 层。
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let exclusive_dir = tempdir().unwrap();
+
+        // 干扰源 1：项目 .visp/rules + 项目树 AGENTS.md（应被忽略）
+        let project_rules = dir.path().join(".visp").join("rules");
+        fs::create_dir_all(&project_rules).unwrap();
+        fs::write(
+            project_rules.join("project.md"),
+            "alwaysApply: true\n# Project rule",
+        )
+        .unwrap();
+        fs::write(dir.path().join("AGENTS.md"), "<Role>Project role</Role>").unwrap();
+
+        // 干扰源 2：visp-game 层（应被忽略）
+        let game_dir = home.path().join(".config").join("visp-game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(game_dir.join("AGENTS.md"), "<Role>Game role</Role>").unwrap();
+
+        // 独占目录：AGENTS.md + rules/（唯一应加载的内容）
+        fs::write(
+            exclusive_dir.path().join("AGENTS.md"),
+            "<Role>Exclusive role</Role>",
+        )
+        .unwrap();
+        let exclusive_rules = exclusive_dir.path().join("rules");
+        fs::create_dir_all(&exclusive_rules).unwrap();
+        fs::write(
+            exclusive_rules.join("exclusive.md"),
+            "alwaysApply: true\n# Exclusive rule",
+        )
+        .unwrap();
+
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", home.path()) };
+        crate::path::set_exclusive_config_dir(Some(exclusive_dir.path().to_path_buf()));
+        let engine = RuleEngine::new(dir.path()).unwrap();
+        crate::path::set_exclusive_config_dir(None);
+        // 恢复 HOME
+        // safety: 同上
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        let rules = engine.get_active_rules();
+        assert!(rules.contains("Exclusive role"));
+        assert!(rules.contains("# Exclusive rule"));
+        assert!(!rules.contains("Project role"));
+        assert!(!rules.contains("# Project rule"));
+        assert!(!rules.contains("Game role"));
     }
 }

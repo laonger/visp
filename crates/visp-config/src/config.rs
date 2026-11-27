@@ -976,6 +976,10 @@ fn degrade_invalid_hooks(hooks: &mut HooksConfig, source: &str) {
 }
 
 pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
+    // 独占配置模式（daemon --config-dir）：跳过项目 .visp/、visp-game 层与环境变量覆盖，
+    // 只从独占目录（经 global_config_dir 重定向）读取配置。
+    let exclusive = path::is_exclusive_config_mode();
+
     // 1. 如果通过 CLI 参数指定了配置文件，直接使用该文件（最高优先级，跳过 merge）
     if let Some(path) = config_path {
         let mut config = load_from_file(path)?;
@@ -998,91 +1002,100 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
 
     // 3. 加载项目配置 cwd/.visp/daemon.toml，merge 到全局配置（项目优先级更高）
     //    合并范围：[llm] 全部字段 + [[agent.builtin]]（按 name 字段级合并）+ [hooks]（同 id 覆盖）
-    let project_path = path::daemon_toml_project(&path::project_dir());
-    if project_path.exists() {
-        tracing::info!(
-            path = %project_path.display(),
-            "loading project-level config"
-        );
-        match load_from_file(&project_path) {
-            Ok(mut project_config) => {
-                degrade_invalid_hooks(
-                    &mut project_config.hooks,
-                    &project_path.display().to_string(),
-                );
-                merge_llm_sections(&mut config.llm, &project_config.llm);
-                merge_agent_builtins(&mut config.agent.builtin, &project_config.agent.builtin);
-                merge_hooks(&mut config.hooks, &project_config.hooks);
-            }
-            Err(e) => {
-                tracing::warn!(path = %project_path.display(), error = %e, "failed to load project config, ignoring");
+    //    独占配置模式下跳过项目层。
+    if !exclusive {
+        let project_path = path::daemon_toml_project(&path::project_dir());
+        if project_path.exists() {
+            tracing::info!(
+                path = %project_path.display(),
+                "loading project-level config"
+            );
+            match load_from_file(&project_path) {
+                Ok(mut project_config) => {
+                    degrade_invalid_hooks(
+                        &mut project_config.hooks,
+                        &project_path.display().to_string(),
+                    );
+                    merge_llm_sections(&mut config.llm, &project_config.llm);
+                    merge_agent_builtins(&mut config.agent.builtin, &project_config.agent.builtin);
+                    merge_hooks(&mut config.hooks, &project_config.hooks);
+                }
+                Err(e) => {
+                    tracing::warn!(path = %project_path.display(), error = %e, "failed to load project config, ignoring");
+                }
             }
         }
     }
 
     // 3.5 加载 visp-game 配置 ~/.config/visp-game/daemon.toml，merge 到已有配置（最高优先级，最后覆盖）
     //     合并范围与项目级一致：[llm] 全部字段 + [[agent.builtin]]（按 name 字段级合并）
-    if let Some(game_path) = path::daemon_toml_visp_game().filter(|p| p.exists()) {
-        tracing::info!(
-            path = %game_path.display(),
-            "loading visp-game config"
-        );
-        match load_from_file(&game_path) {
-            Ok(game_config) => {
-                merge_llm_sections(&mut config.llm, &game_config.llm);
-                merge_agent_builtins(&mut config.agent.builtin, &game_config.agent.builtin);
-            }
-            Err(e) => {
-                tracing::warn!(path = %game_path.display(), error = %e, "failed to load visp-game config, ignoring");
+    //     独占配置模式下跳过 visp-game 层。
+    if !exclusive {
+        if let Some(game_path) = path::daemon_toml_visp_game().filter(|p| p.exists()) {
+            tracing::info!(
+                path = %game_path.display(),
+                "loading visp-game config"
+            );
+            match load_from_file(&game_path) {
+                Ok(game_config) => {
+                    merge_llm_sections(&mut config.llm, &game_config.llm);
+                    merge_agent_builtins(&mut config.agent.builtin, &game_config.agent.builtin);
+                }
+                Err(e) => {
+                    tracing::warn!(path = %game_path.display(), error = %e, "failed to load visp-game config, ignoring");
+                }
             }
         }
     }
 
     // 4. 环境变量覆盖（最高优先级，仅在对应的 env var 已设置时生效）
-    //    VISP_LISTEN_ADDR -> daemon.listen_addr
-    if let Ok(addr) = std::env::var("VISP_LISTEN_ADDR") {
-        config.daemon.listen_addr = addr;
-    }
-    //    RUST_LOG -> daemon.log_level（日志过滤传统语义）
-    if let Ok(level) = std::env::var("RUST_LOG") {
-        config.daemon.log_level = level;
-    }
-    //    api_key = "${VAR}" -> 展开为环境变量 VAR（docs/daemon.example.toml 就是这样写的）；
-    //    VAR 未设置或为空时视为未配置，交给下面的 OPENAI_API_KEY / ANTHROPIC_API_KEY 回填。
-    for model in &mut config.llm.models {
-        expand_api_key_env(model);
-    }
-    //    OPENAI_API_KEY -> 回填 openai 模型的 api_key（仅当该模型未配置 api_key）
-    if let Ok(api_key) = std::env::var("OPENAI_API_KEY") {
+    //    独占配置模式下跳过全部环境变量覆盖。
+    if !exclusive {
+        //    VISP_LISTEN_ADDR -> daemon.listen_addr
+        if let Ok(addr) = std::env::var("VISP_LISTEN_ADDR") {
+            config.daemon.listen_addr = addr;
+        }
+        //    RUST_LOG -> daemon.log_level（日志过滤传统语义）
+        if let Ok(level) = std::env::var("RUST_LOG") {
+            config.daemon.log_level = level;
+        }
+        //    api_key = "${VAR}" -> 展开为环境变量 VAR（docs/daemon.example.toml 就是这样写的）；
+        //    VAR 未设置或为空时视为未配置，交给下面的 OPENAI_API_KEY / ANTHROPIC_API_KEY 回填。
         for model in &mut config.llm.models {
-            if model.api_key.is_none() && model_matches_provider(model, "openai") {
-                model.api_key = Some(api_key.clone());
+            expand_api_key_env(model);
+        }
+        //    OPENAI_API_KEY -> 回填 openai 模型的 api_key（仅当该模型未配置 api_key）
+        if let Ok(api_key) = std::env::var("OPENAI_API_KEY") {
+            for model in &mut config.llm.models {
+                if model.api_key.is_none() && model_matches_provider(model, "openai") {
+                    model.api_key = Some(api_key.clone());
+                }
             }
         }
-    }
-    //    ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN -> 回填 anthropic 模型的 api_key
-    //    ANTHROPIC_API_KEY 优先，AUTH_TOKEN 兼容 Claude Code 风格的代理配置。
-    if let Some(api_key) =
-        non_empty_env("ANTHROPIC_API_KEY").or_else(|| non_empty_env("ANTHROPIC_AUTH_TOKEN"))
-    {
-        for model in &mut config.llm.models {
-            if model.api_key.is_none() && model_matches_provider(model, "anthropic") {
-                model.api_key = Some(api_key.clone());
+        //    ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN -> 回填 anthropic 模型的 api_key
+        //    ANTHROPIC_API_KEY 优先，AUTH_TOKEN 兼容 Claude Code 风格的代理配置。
+        if let Some(api_key) =
+            non_empty_env("ANTHROPIC_API_KEY").or_else(|| non_empty_env("ANTHROPIC_AUTH_TOKEN"))
+        {
+            for model in &mut config.llm.models {
+                if model.api_key.is_none() && model_matches_provider(model, "anthropic") {
+                    model.api_key = Some(api_key.clone());
+                }
             }
         }
-    }
-    // Claude Code 兼容代理通常通过环境变量提供 API 根地址和模型名。
-    if let Some(base_url) = non_empty_env("ANTHROPIC_BASE_URL") {
-        for model in &mut config.llm.models {
-            if model_matches_provider(model, "anthropic") {
-                model.base_url = Some(base_url.clone());
+        // Claude Code 兼容代理通常通过环境变量提供 API 根地址和模型名。
+        if let Some(base_url) = non_empty_env("ANTHROPIC_BASE_URL") {
+            for model in &mut config.llm.models {
+                if model_matches_provider(model, "anthropic") {
+                    model.base_url = Some(base_url.clone());
+                }
             }
         }
-    }
-    if let Some(model_name) = non_empty_env("ANTHROPIC_DEFAULT_HAIKU_MODEL") {
-        for model in &mut config.llm.models {
-            if model_matches_provider(model, "anthropic") {
-                model.model = model_name.clone();
+        if let Some(model_name) = non_empty_env("ANTHROPIC_DEFAULT_HAIKU_MODEL") {
+            for model in &mut config.llm.models {
+                if model_matches_provider(model, "anthropic") {
+                    model.model = model_name.clone();
+                }
             }
         }
     }
@@ -1153,6 +1166,11 @@ fn load_from_file(path: &Path) -> Result<DaemonConfig, String> {
 /// If the config file already exists, this is a no-op.
 /// Returns `Err` if `HOME` is not set.
 pub fn init_config() -> Result<(), String> {
+    // 独占配置模式（daemon --config-dir）：绝不写任何文件，保证 run_home 只读不被污染。
+    if path::is_exclusive_config_mode() {
+        return Ok(());
+    }
+
     let config_dir = path::global_config_dir()
         .ok_or_else(|| "HOME not set, cannot determine global config dir".to_string())?;
     let config_path = config_dir.join("daemon.toml");
@@ -1192,6 +1210,11 @@ pub fn init_config() -> Result<(), String> {
 /// 写入策略：先写临时文件 `{target}.visp-tmp`，再 rename 到目标路径，
 /// 保证写入过程中即使崩溃也不会产生损坏的配置文件。
 pub fn save_config(config: &DaemonConfig, project: &Path) -> Result<(), String> {
+    // 独占配置模式（daemon --config-dir）：配置只读，禁止写入。
+    if path::is_exclusive_config_mode() {
+        return Err("exclusive config mode: config is read-only".into());
+    }
+
     let target = path::daemon_toml_project(project);
 
     // 确保 .visp/ 目录存在
@@ -3962,6 +3985,130 @@ soft_limit = 30
         // 可被 toml::from_str 正常解析
         let parsed: DaemonConfig = toml::from_str(&content).unwrap();
         assert_eq!(parsed.llm.models.len(), 1);
+    }
+
+    #[test]
+    #[serial]
+    fn test_exclusive_mode_ignores_project_game_and_env() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // 独占配置目录（run_home）：daemon.toml 指定 listen_addr
+        let exclusive_dir = tmp.path().join("run_home");
+        fs::create_dir_all(&exclusive_dir).unwrap();
+        fs::write(
+            exclusive_dir.join("daemon.toml"),
+            r#"
+[daemon]
+listen_addr = "[::1]:60000"
+
+[llm]
+
+[tools]
+
+[agent]
+"#,
+        )
+        .unwrap();
+
+        // 干扰源 1：项目 .visp/daemon.toml（应被忽略）
+        let project_dir = tmp.path().join("proj");
+        fs::create_dir_all(project_dir.join(".visp")).unwrap();
+        fs::write(
+            project_dir.join(".visp").join("daemon.toml"),
+            r#"
+[daemon]
+listen_addr = "0.0.0.0:1111"
+
+[llm]
+
+[tools]
+
+[agent]
+"#,
+        )
+        .unwrap();
+
+        // 干扰源 2：visp-game 层（应被忽略）
+        let game_dir = tmp.path().join(".config").join("visp-game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(
+            game_dir.join("daemon.toml"),
+            r#"
+[daemon]
+listen_addr = "0.0.0.0:2222"
+
+[llm]
+
+[tools]
+
+[agent]
+"#,
+        )
+        .unwrap();
+
+        // 干扰源 3：环境变量覆盖（应被忽略）
+        let original_home = std::env::var("HOME").ok();
+        let original_listen = std::env::var("VISP_LISTEN_ADDR").ok();
+        let original_rust_log = std::env::var("RUST_LOG").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", tmp.path()) };
+        unsafe { std::env::set_var("VISP_LISTEN_ADDR", "0.0.0.0:3333") };
+        unsafe { std::env::set_var("RUST_LOG", "trace") };
+
+        // 进入独占模式
+        crate::path::set_exclusive_config_dir(Some(exclusive_dir.clone()));
+
+        // 切换 cwd 到项目目录，确保项目 .visp/daemon.toml 存在且可被探测到
+        let original_cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&project_dir).unwrap();
+        let result = load_config(None);
+        std::env::set_current_dir(original_cwd).unwrap();
+
+        // 退出独占模式并恢复 env
+        crate::path::set_exclusive_config_dir(None);
+        match original_home {
+            Some(h) => unsafe { std::env::set_var("HOME", h) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        match original_listen {
+            Some(v) => unsafe { std::env::set_var("VISP_LISTEN_ADDR", v) },
+            None => unsafe { std::env::remove_var("VISP_LISTEN_ADDR") },
+        }
+        match original_rust_log {
+            Some(v) => unsafe { std::env::set_var("RUST_LOG", v) },
+            None => unsafe { std::env::remove_var("RUST_LOG") },
+        }
+
+        // 只读取独占目录配置：项目/visp-game/env 均未生效
+        let config = result.unwrap();
+        assert_eq!(config.daemon.listen_addr, "[::1]:60000");
+        assert_eq!(config.daemon.log_level, "info");
+    }
+
+    #[test]
+    #[serial]
+    fn test_exclusive_mode_init_config_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exclusive_dir = tmp.path().join("run_home");
+        std::fs::create_dir_all(&exclusive_dir).unwrap();
+
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", tmp.path()) };
+
+        crate::path::set_exclusive_config_dir(Some(exclusive_dir.clone()));
+        init_config().unwrap();
+        crate::path::set_exclusive_config_dir(None);
+
+        match original_home {
+            Some(h) => unsafe { std::env::set_var("HOME", h) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+
+        // 独占目录与默认全局目录均不应被创建任何文件
+        assert!(!exclusive_dir.join("daemon.toml").exists());
+        assert!(!tmp.path().join(".config").join("visp").exists());
     }
 }
 

@@ -47,6 +47,9 @@ fn load_skills_inner(
 ) -> String {
     let mut seen_names = HashSet::new();
     let mut sections = Vec::new();
+    // 独占配置模式（daemon --config-dir）：跳过项目 .visp/skills 与 visp-game skills，
+    // 只从独占目录（经 skills_dir_global 重定向）加载。
+    let exclusive = crate::path::is_exclusive_config_mode();
 
     // 0. Built-in skills (lowest priority, can be overridden by file system)
     for skill in builtin_skills() {
@@ -61,8 +64,11 @@ fn load_skills_inner(
     }
 
     // 1. Project skills (higher priority)
-    let project_dir = crate::path::skills_dir_project(project_path);
-    load_skills_from_dir(&project_dir, &mut seen_names, &mut sections, false);
+    //    独占配置模式下跳过项目层。
+    if !exclusive {
+        let project_dir = crate::path::skills_dir_project(project_path);
+        load_skills_from_dir(&project_dir, &mut seen_names, &mut sections, false);
+    }
 
     // 2. Global skills (lower priority, skipped if project already has same name)
     //    路径来自 skills_dir_global()，遵循 VISP_CONFIG_DIR。
@@ -71,8 +77,11 @@ fn load_skills_inner(
     }
 
     // 3. visp-game skills (highest priority, overrides project and global on name clash)
-    if let Some(game_dir) = visp_game_skills_dir {
-        load_skills_from_dir(&game_dir, &mut seen_names, &mut sections, true);
+    //    独占配置模式下跳过 visp-game 层。
+    if !exclusive {
+        if let Some(game_dir) = visp_game_skills_dir {
+            load_skills_from_dir(&game_dir, &mut seen_names, &mut sections, true);
+        }
     }
 
     if sections.is_empty() {
@@ -548,5 +557,60 @@ mod tests {
             "should contain visp-game skill"
         );
         assert!(result.contains("Game only"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_exclusive_mode_only_loads_exclusive_dir_skills() {
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let exclusive_dir = TempDir::new().unwrap();
+
+        // 干扰源 1：项目 .visp/skills（应被忽略）
+        let project_skill = tmp
+            .path()
+            .join(".visp")
+            .join("skills")
+            .join("project-skill");
+        std::fs::create_dir_all(&project_skill).unwrap();
+        let mut f = std::fs::File::create(project_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Project skill\n---\n\nProject content.\n")
+            .unwrap();
+
+        // 干扰源 2：visp-game skills（应被忽略）
+        let game_skill = home
+            .path()
+            .join(".config")
+            .join("visp-game")
+            .join("skills")
+            .join("game-skill");
+        std::fs::create_dir_all(&game_skill).unwrap();
+        let mut f = std::fs::File::create(game_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Game skill\n---\n\nGame content.\n")
+            .unwrap();
+
+        // 独占目录 skills（唯一应加载的内容）
+        let exclusive_skill = exclusive_dir
+            .path()
+            .join("skills")
+            .join("exclusive-skill");
+        std::fs::create_dir_all(&exclusive_skill).unwrap();
+        let mut f = std::fs::File::create(exclusive_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Exclusive skill\n---\n\nExclusive content.\n")
+            .unwrap();
+
+        crate::path::set_exclusive_config_dir(Some(exclusive_dir.path().to_path_buf()));
+        let result = load_skills_inner(
+            tmp.path(),
+            Some(exclusive_dir.path().join("skills")),
+            Some(home.path().join(".config").join("visp-game").join("skills")),
+        );
+        crate::path::set_exclusive_config_dir(None);
+
+        assert!(result.contains("exclusive-skill"));
+        assert!(result.contains("Exclusive skill"));
+        assert!(!result.contains("project-skill"));
+        assert!(!result.contains("game-skill"));
     }
 }
