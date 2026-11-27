@@ -18,6 +18,7 @@ members = [
     "crates/visp-observability",
     "crates/visp-proto",
     "crates/visp-tools",
+    "crates/visp-desktop",
 ]
 
 [workspace.package]
