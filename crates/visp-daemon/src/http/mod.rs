@@ -49,6 +49,8 @@ pub struct AppState {
     pub start_time: Instant,
     #[allow(dead_code)]
     pub mcp_manager: Arc<McpManager>,
+    /// [publish] upload_url：平台上传接口地址（None = 未配置发布功能）
+    pub publish_upload_url: Option<String>,
 }
 
 /// 构建 axum Router 和启动 HTTP server

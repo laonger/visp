@@ -670,6 +670,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         codegraphs: <_>::default(),
         start_time: std::time::Instant::now(),
         mcp_manager: mcp_shutdown.clone(),
+        publish_upload_url: config.publish.upload_url.clone(),
     };
 
     // 10. Start gRPC server

@@ -51,3 +51,4 @@ tokio-util = "0.7"
 async-trait = { workspace = true }
 futures = { workspace = true }
 libc = "0.2"
+tower = { version = "0.5", features = ["util"] }

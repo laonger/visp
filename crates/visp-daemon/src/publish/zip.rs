@@ -8,7 +8,14 @@ use std::path::{Component, Path};
 use zip::write::SimpleFileOptions;
 
 /// 排除的路径组件名（目录/文件名，任意层级命中即跳过）。
-const EXCLUDED: &[&str] = &[".visp", ".git", "node_modules", ".codegraph", "target", ".DS_Store"];
+const EXCLUDED: &[&str] = &[
+    ".visp",
+    ".git",
+    "node_modules",
+    ".codegraph",
+    "target",
+    ".DS_Store",
+];
 
 /// 路径任一组件名命中排除集则返回 true。
 fn is_excluded(path: &Path) -> bool {
@@ -20,7 +27,11 @@ fn is_excluded(path: &Path) -> bool {
         .any(|name| EXCLUDED.contains(&name))
 }
 
-fn add_dir(w: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>, dir: &Path, base: &Path) -> Result<(), String> {
+fn add_dir(
+    w: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>,
+    dir: &Path,
+    base: &Path,
+) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| format!("read_dir {}: {}", dir.display(), e))? {
         let entry = entry.map_err(|e| format!("read_dir entry in {}: {}", dir.display(), e))?;
         let path = entry.path();
@@ -40,7 +51,8 @@ fn add_dir(w: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>, dir: &Path, base: &Path
             let bytes = fs::read(&path).map_err(|e| format!("read {}: {}", path.display(), e))?;
             w.start_file(rel_str.as_str(), SimpleFileOptions::default())
                 .map_err(|e| format!("zip start_file {}: {}", rel_str, e))?;
-            w.write_all(&bytes).map_err(|e| format!("zip write {}: {}", rel_str, e))?;
+            w.write_all(&bytes)
+                .map_err(|e| format!("zip write {}: {}", rel_str, e))?;
         }
     }
     Ok(())
@@ -52,7 +64,10 @@ fn add_dir(w: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>, dir: &Path, base: &Path
 /// 任意层级中组件名命中排除集（`.visp`/`.git`/`node_modules`/`.codegraph`/`target`/`.DS_Store`）的路径均被跳过。
 pub fn build_game_zip(project_path: &Path) -> Result<Vec<u8>, String> {
     if !project_path.is_dir() {
-        return Err(format!("project path is not a directory: {}", project_path.display()));
+        return Err(format!(
+            "project path is not a directory: {}",
+            project_path.display()
+        ));
     }
     let mut cursor = Cursor::new(Vec::new());
     {

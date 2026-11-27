@@ -10,7 +10,13 @@ pub const MAX_COVER_SIZE: u64 = 10 * 1024 * 1024;
 const COVER_DIRS: [&str; 5] = ["", "assets", "images", "img", "public"];
 
 /// 封面候选文件名（大小写不敏感，按优先级排序）。
-const COVER_FILES: [&str; 5] = ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp", "cover.gif"];
+const COVER_FILES: [&str; 5] = [
+    "cover.png",
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.webp",
+    "cover.gif",
+];
 
 /// 在项目目录查找封面图。返回命中文件的 PathBuf；未找到返回 None。
 ///
@@ -132,10 +138,7 @@ mod tests {
 
     #[test]
     fn oversized_root_falls_back_to_assets() {
-        let root = make_project(&[
-            ("cover.png", MAX_COVER_SIZE + 1),
-            ("assets/cover.jpg", 10),
-        ]);
+        let root = make_project(&[("cover.png", MAX_COVER_SIZE + 1), ("assets/cover.jpg", 10)]);
         let found = find_cover(&root);
         assert_eq!(
             found.map(|p| rel(&root, &p)),
