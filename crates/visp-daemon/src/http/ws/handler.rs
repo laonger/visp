@@ -117,9 +117,18 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
             }
         }
 
-        WsClientMessage::CaptureResponse { request_id, path } => {
+        WsClientMessage::CaptureResponse {
+            request_id,
+            path,
+            error,
+        } => {
             if let Some(respond) = state.pending_captures.lock().unwrap().remove(&request_id) {
-                let _ = respond.send(Ok(path));
+                let result = match error {
+                    Some(e) => Err(e),
+                    None if path.is_empty() => Err("前端未返回有效截图路径".to_string()),
+                    None => Ok(path),
+                };
+                let _ = respond.send(result);
             } else {
                 warn!(%request_id, "capture_response for unknown request_id");
             }

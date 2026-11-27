@@ -88,6 +88,33 @@ async fn test_capture_returns_error_when_frontend_fails() {
     assert!(result.content.contains("drawer not open"));
 }
 
+/// 前端回传空 path → 工具返回 error（不再假装保存成功）。
+#[tokio::test]
+async fn test_capture_returns_error_on_empty_path() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let tool = CaptureGamePreviewTool;
+    let ctx = tool_ctx(tx);
+
+    let handle = tokio::spawn(async move { tool.execute(json!({}), &ctx).await });
+
+    let envelope = rx
+        .recv()
+        .await
+        .expect("expected CaptureGamePreview envelope");
+    let respond = match envelope.message {
+        AgentMessage::CaptureGamePreview { respond, .. } => respond,
+        _ => panic!("expected AgentMessage::CaptureGamePreview"),
+    };
+    respond
+        .send(Ok(String::new()))
+        .await
+        .expect("oneshot receiver should be alive");
+
+    let result = handle.await.expect("tool task panicked");
+    assert!(result.is_error, "expected error, got: {}", result.content);
+    assert!(result.content.contains("未返回有效截图路径"));
+}
+
 /// 无 global_tx → error（对齐 OpenGamePreviewTool）。
 #[tokio::test]
 async fn test_capture_without_global_tx() {

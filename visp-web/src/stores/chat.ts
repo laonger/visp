@@ -1221,31 +1221,31 @@ export const useChatStore = defineStore('chat', {
     async handleCaptureGamePreview(requestId: string) {
       if (!this.gamePreviewOpen) this.setGamePreviewOpen(true)
       if (!this.currentSessionId) {
-        this.sendCaptureResponse(requestId, '')
+        this.sendCaptureResponse(requestId, '', '无当前会话')
         return
       }
       const iframe = await this.waitForPreviewIframe(5000)
       if (!iframe) {
-        this.sendCaptureResponse(requestId, '')
+        this.sendCaptureResponse(requestId, '', '预览 iframe 未就绪')
         return
       }
       const shot = await captureFrame(iframe)
       if (!('dataUrl' in shot)) {
-        this.sendCaptureResponse(requestId, '')
+        this.sendCaptureResponse(requestId, '', `截图失败: ${shot.error}`)
         return
       }
       let file: File
       try {
         file = await dataURLToFile(shot.dataUrl, `screenshot_${requestId}.png`)
       } catch {
-        this.sendCaptureResponse(requestId, '')
+        this.sendCaptureResponse(requestId, '', '截图数据转换失败')
         return
       }
       try {
         const { path } = await uploadImage(this.currentSessionId, file)
         this.sendCaptureResponse(requestId, path)
       } catch {
-        this.sendCaptureResponse(requestId, '')
+        this.sendCaptureResponse(requestId, '', '截图上传失败')
       }
     },
 
@@ -1275,8 +1275,8 @@ export const useChatStore = defineStore('chat', {
       })
     },
 
-    sendCaptureResponse(requestId: string, path: string) {
-      wsSender?.({ type: 'capture_response', request_id: requestId, path })
+    sendCaptureResponse(requestId: string, path: string, error?: string) {
+      wsSender?.({ type: 'capture_response', request_id: requestId, path, error })
     },
 
     setProjectPath(path: string | null) {

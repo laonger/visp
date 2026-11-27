@@ -65,7 +65,12 @@ impl Tool for CaptureGamePreviewTool {
         }
 
         match tokio::time::timeout(Duration::from_secs(10), respond_rx.recv()).await {
-            Ok(Some(Ok(path))) => ToolResult::success(format!("截图已保存: {path}\n<image: {path}>")),
+            Ok(Some(Ok(path))) if !path.is_empty() => {
+                ToolResult::success(format!("截图已保存: {path}\n<image: {path}>"))
+            }
+            Ok(Some(Ok(_))) => {
+                ToolResult::error("[Capture] 截图失败: 前端未返回有效截图路径")
+            }
             Ok(Some(Err(e))) => ToolResult::error(format!("[Capture] 截图失败: {e}")),
             Ok(None) => ToolResult::error("[Capture] 截图回传通道意外关闭"),
             Err(_) => ToolResult::error("[Capture] 截图超时（10s），请重试"),

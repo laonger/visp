@@ -1218,7 +1218,7 @@ describe('chat store capture_game_preview handler', () => {
     })
   })
 
-  it('截图失败：发空 path（不上传、不成功路径）', async () => {
+  it('截图失败：发空 path + 失败原因（不上传、不成功路径）', async () => {
     const sender = vi.fn()
     registerWsSender(sender)
     const store = useChatStore()
@@ -1231,7 +1231,12 @@ describe('chat store capture_game_preview handler', () => {
 
     expect(captureFrameMock).toHaveBeenCalledTimes(1)
     expect(uploadImageMock).not.toHaveBeenCalled()
-    expect(sender).toHaveBeenCalledWith({ type: 'capture_response', request_id: 'req-3', path: '' })
+    expect(sender).toHaveBeenCalledWith({
+      type: 'capture_response',
+      request_id: 'req-3',
+      path: '',
+      error: '截图失败: timeout',
+    })
   })
 
   it('子会话（subagent）发起的 capture_game_preview 也应被处理（不被丢弃）', async () => {

@@ -25,7 +25,11 @@ pub enum WsClientMessage {
         text: Option<String>,
     },
     #[serde(rename = "capture_response")]
-    CaptureResponse { request_id: String, path: String },
+    CaptureResponse {
+        request_id: String,
+        path: String,
+        error: Option<String>,
+    },
     #[serde(rename = "cancel")]
     Cancel { session_id: String },
     #[serde(rename = "join_session")]
@@ -105,9 +109,32 @@ mod tests {
         let json = r#"{"type":"capture_response","request_id":"req-1","path":"/sess/.visp/images/shot.png"}"#;
         let msg: WsClientMessage = serde_json::from_str(json).unwrap();
         match msg {
-            WsClientMessage::CaptureResponse { request_id, path } => {
+            WsClientMessage::CaptureResponse {
+                request_id,
+                path,
+                error,
+            } => {
                 assert_eq!(request_id, "req-1");
                 assert_eq!(path, "/sess/.visp/images/shot.png");
+                assert!(error.is_none());
+            }
+            _ => panic!("expected CaptureResponse"),
+        }
+    }
+
+    #[test]
+    fn test_capture_response_deserialize_with_error() {
+        let json = r#"{"type":"capture_response","request_id":"req-2","path":"","error":"截图失败: timeout"}"#;
+        let msg: WsClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            WsClientMessage::CaptureResponse {
+                request_id,
+                path,
+                error,
+            } => {
+                assert_eq!(request_id, "req-2");
+                assert_eq!(path, "");
+                assert_eq!(error.as_deref(), Some("截图失败: timeout"));
             }
             _ => panic!("expected CaptureResponse"),
         }

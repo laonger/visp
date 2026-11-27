@@ -71,7 +71,7 @@ export type WsClientMessage =
   | { type: 'user_response'; query_id: string; selected_index: number; text?: string | null }
   | { type: 'cancel'; session_id: string }
   | { type: 'join_session'; session_id: string }
-  | { type: 'capture_response'; request_id: string; path: string }
+  | { type: 'capture_response'; request_id: string; path: string; error?: string }
 
 // ── WebSocket server -> client messages (SerializableAgentEvent) ──
 
