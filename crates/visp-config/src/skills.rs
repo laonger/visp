@@ -498,12 +498,7 @@ mod tests {
         let result = load_skills_inner(
             tmp.path(),
             Some(home_global_skills_dir(&home)),
-            Some(
-                home.path()
-                    .join(".config")
-                    .join("visp-game")
-                    .join("skills"),
-            ),
+            Some(home.path().join(".config").join("visp-game").join("skills")),
         );
         assert!(
             result.contains("Game version"),
@@ -519,7 +514,6 @@ mod tests {
         );
         assert!(result.contains("my-tool"), "should contain the skill name");
     }
-
 
     #[test]
     #[serial]
@@ -543,12 +537,7 @@ mod tests {
         let result = load_skills_inner(
             tmp.path(),
             Some(home_global_skills_dir(&home)),
-            Some(
-                home.path()
-                    .join(".config")
-                    .join("visp-game")
-                    .join("skills"),
-            ),
+            Some(home.path().join(".config").join("visp-game").join("skills")),
         );
         assert!(
             result.contains("game-only-skill"),

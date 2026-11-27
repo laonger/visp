@@ -7,7 +7,7 @@ pub mod ws;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use visp_agent::orchestrator::CancelSignal;
 use visp_agent::orchestrator::ClientMessage;
 use visp_codegraph::CodeGraph;

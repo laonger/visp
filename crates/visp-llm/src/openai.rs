@@ -502,7 +502,6 @@ fn build_openai_messages_raw(messages: &[Message]) -> Vec<serde_json::Value> {
     result
 }
 
-
 /// OpenAI SSE 流解析的内部事件
 #[derive(Debug)]
 pub(crate) enum OpenAiStreamEvent {

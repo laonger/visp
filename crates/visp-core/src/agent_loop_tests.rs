@@ -68,9 +68,9 @@ async fn test_call_llm_with_retry_cancels_during_sleep() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
-            parent_trace_id: None,
-            parent_w3c_span_id: None,
-            parent_langfuse_session_id: None,
+        parent_trace_id: None,
+        parent_w3c_span_id: None,
+        parent_langfuse_session_id: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -154,9 +154,9 @@ async fn test_call_llm_with_retry_503_succeeds_after_retries() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
-            parent_trace_id: None,
-            parent_w3c_span_id: None,
-            parent_langfuse_session_id: None,
+        parent_trace_id: None,
+        parent_w3c_span_id: None,
+        parent_langfuse_session_id: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -197,9 +197,9 @@ async fn test_call_llm_with_retry_emits_retry_event() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
-            parent_trace_id: None,
-            parent_w3c_span_id: None,
-            parent_langfuse_session_id: None,
+        parent_trace_id: None,
+        parent_w3c_span_id: None,
+        parent_langfuse_session_id: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -242,9 +242,9 @@ async fn test_call_llm_with_retry_503_exhausted() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
-            parent_trace_id: None,
-            parent_w3c_span_id: None,
-            parent_langfuse_session_id: None,
+        parent_trace_id: None,
+        parent_w3c_span_id: None,
+        parent_langfuse_session_id: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 3,

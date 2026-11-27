@@ -140,7 +140,9 @@ pub async fn fetch_latest(
 fn lock_cache<'a>(
     cache: &'a Mutex<Option<(Instant, Value)>>,
 ) -> std::sync::MutexGuard<'a, Option<(Instant, Value)>> {
-    cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -257,13 +259,16 @@ mod tests {
     }
 
     /// 通过完整 router 打请求，返回 (status, json body)。
-    async fn call_route(
-        state: AppState,
-        uri: &str,
-    ) -> (StatusCode, Value) {
+    async fn call_route(state: AppState, uri: &str) -> (StatusCode, Value) {
         let app = crate::http::routes::build_router(state);
         let resp = app
-            .oneshot(Request::builder().method("GET").uri(uri).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let status = resp.status();
@@ -280,8 +285,7 @@ mod tests {
 
     #[tokio::test]
     async fn route_returns_empty_when_base_url_none() {
-        let (status, value) =
-            call_route(test_state(None, 300), "/api/client-version/latest").await;
+        let (status, value) = call_route(test_state(None, 300), "/api/client-version/latest").await;
         assert_eq!(status, StatusCode::OK);
         assert_empty(&value);
     }
@@ -289,16 +293,16 @@ mod tests {
     #[tokio::test]
     async fn route_proxies_upstream() {
         let (base, mock) = spawn_version_mock().await;
-        let (status, value) = call_route(
-            test_state(Some(base), 300),
-            "/api/client-version/latest",
-        )
-        .await;
+        let (status, value) =
+            call_route(test_state(Some(base), 300), "/api/client-version/latest").await;
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(value["version"], json!("0.6.0"));
         assert_eq!(value["needs_update"], json!(true));
-        assert_eq!(value["download_url"], json!("https://example.com/visp-0.6.0.dmg"));
+        assert_eq!(
+            value["download_url"],
+            json!("https://example.com/visp-0.6.0.dmg")
+        );
         assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
         assert_eq!(
             mock.last_current_version.lock().unwrap().as_deref(),
@@ -324,11 +328,8 @@ mod tests {
         let router = Router::new().route("/client-version/latest", get(mock_error_handler));
         let base = spawn_mock(router).await;
 
-        let (status, value) = call_route(
-            test_state(Some(base), 300),
-            "/api/client-version/latest",
-        )
-        .await;
+        let (status, value) =
+            call_route(test_state(Some(base), 300), "/api/client-version/latest").await;
         assert_eq!(status, StatusCode::OK);
         assert_empty(&value);
     }
