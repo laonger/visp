@@ -146,6 +146,9 @@ pub struct DaemonConfig {
     pub hooks: HooksConfig,
     #[serde(default)]
     pub publish: PublishSection,
+    /// ggp 服务端配置节（设计 §3.1）：发布上传与升级检查共用的单一来源。
+    #[serde(default)]
+    pub ggp: GgpSection,
 }
 
 impl Default for DaemonConfig {
@@ -162,15 +165,117 @@ impl Default for DaemonConfig {
             observability: ObservabilityConfig::default(),
             hooks: HooksConfig::default(),
             publish: PublishSection::default(),
+            ggp: GgpSection::default(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PublishSection {
-    /// 上传接口 URL（如 "https://x/api/game/upload"）
+    /// 上传接口 URL（如 "https://x/api/game/upload"）。
+    ///
+    /// **已废弃（deprecated）**：仅为向后兼容迁移保留，新配置请改用 `[ggp] base_url`
+    /// （上传地址由 `base_url` 派生为 `{base_url}/game/upload`）。显式配置 `[ggp] base_url`
+    /// 时本字段被忽略；未配置 `[ggp] base_url` 时，加载阶段会尝试从中推导 `base_url`。
     #[serde(default)]
     pub upload_url: Option<String>,
+}
+
+fn default_ggp_timeout_secs() -> u64 {
+    5
+}
+
+fn default_ggp_cache_secs() -> u64 {
+    300
+}
+
+/// `[ggp]` 配置节（设计 §3.1）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GgpSection {
+    /// ggp 服务端基址（如 "https://your-host/api"），发布上传与升级检查共用单一来源；None = 功能关闭
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// 请求 ggp 的超时秒数，默认 5
+    #[serde(default = "default_ggp_timeout_secs")]
+    pub timeout_secs: u64,
+    /// 版本检查进程内缓存时长秒数，默认 300
+    #[serde(default = "default_ggp_cache_secs")]
+    pub cache_secs: u64,
+}
+
+impl Default for GgpSection {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            timeout_secs: default_ggp_timeout_secs(),
+            cache_secs: default_ggp_cache_secs(),
+        }
+    }
+}
+
+impl GgpSection {
+    /// 去掉 `base_url` 尾部 `/` 后返回（尾斜杠归一）；`base_url` 为 None 时返回 None。
+    fn normalized_base(&self) -> Option<&str> {
+        self.base_url
+            .as_deref()
+            .map(|url| url.strip_suffix('/').unwrap_or(url))
+    }
+
+    /// 发布上传地址：`{base_url}/game/upload`；`base_url` 未配置时返回 None。
+    pub fn upload_url(&self) -> Option<String> {
+        self.normalized_base()
+            .map(|base| format!("{base}/game/upload"))
+    }
+
+    /// 版本检查地址：`{base_url}/client-version/latest`；`base_url` 未配置时返回 None。
+    pub fn client_version_url(&self) -> Option<String> {
+        self.normalized_base()
+            .map(|base| format!("{base}/client-version/latest"))
+    }
+
+    /// 从旧的 `publish.upload_url` 推导 base_url（向后兼容迁移）。
+    ///
+    /// 精确匹配后缀 `/game/upload`（大小写敏感）；不匹配则返回 None。
+    pub fn migrate_from_publish(upload_url: Option<&str>) -> Option<String> {
+        let upload_url = upload_url?;
+        let base = upload_url.strip_suffix("/game/upload")?;
+        if base.is_empty() {
+            None
+        } else {
+            Some(base.to_string())
+        }
+    }
+}
+
+/// 在配置加载后执行 `[ggp] base_url` 的向后兼容迁移。
+///
+/// 仅当 `ggp.base_url` 未显式配置且 `publish.upload_url` 有值时尝试推导；
+/// 显式 `[ggp] base_url` 优先，不做迁移。
+fn apply_ggp_migration(config: &mut DaemonConfig) {
+    if config.ggp.base_url.is_some() {
+        return;
+    }
+    let Some(legacy_upload_url) = config.publish.upload_url.as_deref() else {
+        return;
+    };
+    match GgpSection::migrate_from_publish(Some(legacy_upload_url)) {
+        Some(base) => {
+            tracing::warn!(
+                upload_url = %legacy_upload_url,
+                base_url = %base,
+                "`publish.upload_url` is deprecated; derived `ggp.base_url` from it. \
+                 Migrate to `[ggp] base_url` in your config"
+            );
+            config.ggp.base_url = Some(base);
+        }
+        None => {
+            tracing::warn!(
+                upload_url = %legacy_upload_url,
+                "could not derive `ggp.base_url` from deprecated `publish.upload_url` \
+                 (expected suffix `/game/upload`); ggp features stay disabled"
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -985,6 +1090,7 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
         let mut config = load_from_file(path)?;
         degrade_invalid_hooks(&mut config.hooks, &path.display().to_string());
         validate_wire_matrix(&config.llm.models)?;
+        apply_ggp_migration(&mut config);
         return Ok(config);
     }
 
@@ -1100,6 +1206,9 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
 
     // 5. 校验显式配置的 (protocol, wire) 组合（merge 后、env 覆盖后的最终状态）
     validate_wire_matrix(&config.llm.models)?;
+
+    // 6. 向后兼容迁移：由旧 publish.upload_url 推导 ggp.base_url（显式 ggp.base_url 优先）
+    apply_ggp_migration(&mut config);
 
     Ok(config)
 }
@@ -1312,6 +1421,7 @@ fn default_config() -> DaemonConfig {
         observability: ObservabilityConfig::default(),
         hooks: HooksConfig::default(),
         publish: PublishSection::default(),
+        ggp: GgpSection::default(),
     }
 }
 
@@ -1834,6 +1944,169 @@ listen_addr = "[::1]:50051"
     #[test]
     fn test_publish_section_default_config_helper() {
         assert_eq!(default_config().publish.upload_url, None);
+    }
+
+    // ── [ggp] section tests (设计 §3.1) ──────────────────────
+
+    #[test]
+    fn ggp_section_from_toml_full() {
+        let toml_str = r#"
+[ggp]
+base_url = "https://x/api"
+timeout_secs = 10
+cache_secs = 120
+"#;
+        let config: DaemonConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.ggp.base_url.as_deref(), Some("https://x/api"));
+        assert_eq!(config.ggp.timeout_secs, 10);
+        assert_eq!(config.ggp.cache_secs, 120);
+    }
+
+    #[test]
+    fn ggp_section_default() {
+        // GgpSection::default()
+        let ggp = GgpSection::default();
+        assert_eq!(ggp.base_url, None);
+        assert_eq!(ggp.timeout_secs, 5);
+        assert_eq!(ggp.cache_secs, 300);
+
+        // 空 TOML（缺省 [ggp] 段）经 serde 也应用同样默认值
+        let config: DaemonConfig = toml::from_str("").unwrap();
+        assert_eq!(config.ggp.base_url, None);
+        assert_eq!(config.ggp.timeout_secs, 5);
+        assert_eq!(config.ggp.cache_secs, 300);
+    }
+
+    #[test]
+    fn default_config_contains_ggp() {
+        let cfg = default_config();
+        assert_eq!(cfg.ggp.base_url, None);
+        assert_eq!(cfg.ggp.timeout_secs, 5);
+        assert_eq!(cfg.ggp.cache_secs, 300);
+    }
+
+    #[test]
+    fn derive_upload_url() {
+        let ggp = GgpSection {
+            base_url: Some("https://x/api".into()),
+            ..GgpSection::default()
+        };
+        assert_eq!(
+            ggp.upload_url().as_deref(),
+            Some("https://x/api/game/upload")
+        );
+
+        // 尾斜杠归一
+        let with_trailing = GgpSection {
+            base_url: Some("https://x/api/".into()),
+            ..GgpSection::default()
+        };
+        assert_eq!(
+            with_trailing.upload_url().as_deref(),
+            Some("https://x/api/game/upload")
+        );
+    }
+
+    #[test]
+    fn derive_client_version_url() {
+        let ggp = GgpSection {
+            base_url: Some("https://x/api".into()),
+            ..GgpSection::default()
+        };
+        assert_eq!(
+            ggp.client_version_url().as_deref(),
+            Some("https://x/api/client-version/latest")
+        );
+
+        // 尾斜杠归一
+        let with_trailing = GgpSection {
+            base_url: Some("https://x/api/".into()),
+            ..GgpSection::default()
+        };
+        assert_eq!(
+            with_trailing.client_version_url().as_deref(),
+            Some("https://x/api/client-version/latest")
+        );
+    }
+
+    #[test]
+    fn migrate_from_publish_upload_url() {
+        assert_eq!(
+            GgpSection::migrate_from_publish(Some("https://x/api/game/upload")).as_deref(),
+            Some("https://x/api")
+        );
+        // None 输入不推导
+        assert_eq!(GgpSection::migrate_from_publish(None), None);
+    }
+
+    #[test]
+    fn migrate_unrecognized_suffix_ignored() {
+        assert_eq!(
+            GgpSection::migrate_from_publish(Some("https://x/api/game/download")),
+            None
+        );
+        // 大小写敏感
+        assert_eq!(
+            GgpSection::migrate_from_publish(Some("https://x/api/game/UPLOAD")),
+            None
+        );
+        // 仅 base 本身（无路径）也不匹配
+        assert_eq!(
+            GgpSection::migrate_from_publish(Some("https://x/api")),
+            None
+        );
+
+        // 经 apply_ggp_migration 后 base_url 仍为 None
+        let mut config: DaemonConfig = toml::from_str(
+            r#"
+[publish]
+upload_url = "https://x/api/game/download"
+"#,
+        )
+        .unwrap();
+        apply_ggp_migration(&mut config);
+        assert_eq!(config.ggp.base_url, None);
+    }
+
+    #[test]
+    fn explicit_base_url_wins() {
+        let mut config: DaemonConfig = toml::from_str(
+            r#"
+[ggp]
+base_url = "https://explicit/api"
+
+[publish]
+upload_url = "https://legacy/api/game/upload"
+"#,
+        )
+        .unwrap();
+        apply_ggp_migration(&mut config);
+        assert_eq!(config.ggp.base_url.as_deref(), Some("https://explicit/api"));
+        // publish.upload_url 不被迁移修改
+        assert_eq!(
+            config.publish.upload_url.as_deref(),
+            Some("https://legacy/api/game/upload")
+        );
+    }
+
+    #[test]
+    fn base_url_none_disables() {
+        let ggp = GgpSection::default();
+        assert_eq!(ggp.upload_url(), None);
+        assert_eq!(ggp.client_version_url(), None);
+    }
+
+    #[test]
+    fn migration_derives_base_url_when_ggp_absent() {
+        let mut config: DaemonConfig = toml::from_str(
+            r#"
+[publish]
+upload_url = "https://x/api/game/upload"
+"#,
+        )
+        .unwrap();
+        apply_ggp_migration(&mut config);
+        assert_eq!(config.ggp.base_url.as_deref(), Some("https://x/api"));
     }
 
     #[test]
