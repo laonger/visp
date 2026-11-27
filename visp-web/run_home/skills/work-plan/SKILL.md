@@ -91,7 +91,7 @@ description: Use when the user has a completed design document and is ready to c
 
 所有实现和集成测试完成后，执行游戏构建。规划阶段需确认：
 
-- **构建方式**：通过 `run_python` 工具运行 `run_home/tools/build_inline.py`
+- **构建方式**：通过 `run_python` 工具运行 `.visp/tools/build_inline.py`
 - **构建产物**：单个自包含 `index.html`（内联 CSS + JS）
 - **源码约束检查**：确认无 `export default`、无重名声明、无循环依赖
 - **验收标准**：`file://` 打开 `index.html` 确认游戏可玩（无黑屏、可交互）
@@ -182,11 +182,11 @@ description: Use when the user has a completed design document and is ready to c
 
 ### 构建方式
 
-通过内置 **`run_python` 工具**执行沙箱版构建脚本（`run_home/tools/build_inline.py`，纯计算、无文件系统访问），文件 I/O 由现有工具完成：
+通过内置 **`run_python` 工具**执行沙箱版构建脚本（`.visp/tools/build_inline.py`，纯计算、无文件系统访问），文件 I/O 由现有工具完成：
 
 1. `glob` 扫描 `js/**/*.js`（排除 `*.test.js`）-> 模块路径列表
 2. `read_file` 读取每个模块内容
-3. `run_python`：`files` 参数 = `{path: content}`（注入沙箱为 `files` 字典），`code` = 构建脚本内容（`run_home/tools/build_inline.py`），输出完整 `index.html` 内容
+3. `run_python`：`files` 参数 = `{path: content}`（注入沙箱为 `files` 字典），`code` = 构建脚本内容（`.visp/tools/build_inline.py`），输出完整 `index.html` 内容
 4. `write_file` 写入项目根 `index.html`
 5. 可选 `files["__title__"]` 键指定 `<title>`
 6. ⚠️ **构建脚本内容必须直接作为 `code` 参数传入**。沙箱不支持 `runpy`/`exec`/`eval`/`import` 加载脚本文件（monty 子集解释器无这些能力，且沙箱无文件系统），不得用 `runpy.run_path`、`exec(files[...])` 等方式间接加载。

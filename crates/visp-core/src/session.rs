@@ -263,6 +263,11 @@ impl SessionManager {
         let id = Uuid::new_v4().to_string();
         let prompt_template = load_system_prompt_template(project_path);
 
+        // 项目创建前期：把全局配置目录（run_home）下的构建脚本复制到
+        // 项目 .visp/tools/，供 agent 在游戏构建时读取。best-effort，
+        // 源缺失或复制失败均不阻断会话创建。
+        Self::copy_build_tool(project_path);
+
         let session = Session {
             id,
             project_path: project_path.to_path_buf(),
@@ -284,6 +289,31 @@ impl SessionManager {
         store.create(cloned)?;
 
         Ok(session)
+    }
+
+    /// 把全局配置目录（run_home）下的构建脚本复制到项目 .visp/tools/。
+    ///
+    /// best-effort：源不存在或复制失败时静默跳过，不阻断会话创建。
+    /// 目标已存在时跳过（幂等），避免覆盖用户修改过的脚本。
+    fn copy_build_tool(project_path: &Path) {
+        let Some(config_dir) = visp_config::path::global_config_dir() else {
+            return;
+        };
+        let src = config_dir.join("tools").join("build_inline.py");
+        if !src.is_file() {
+            return;
+        }
+        let dest = project_path.join(".visp").join("tools").join("build_inline.py");
+        if dest.exists() {
+            return;
+        }
+        if let Err(e) = std::fs::create_dir_all(dest.parent().unwrap()) {
+            tracing::warn!(error = %e, "failed to create .visp/tools dir");
+            return;
+        }
+        if let Err(e) = std::fs::copy(&src, &dest) {
+            tracing::warn!(error = %e, "failed to copy build_inline.py to project");
+        }
     }
 
     /// 创建子会话（多 Agent）

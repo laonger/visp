@@ -242,6 +242,48 @@ fn test_session_manager_create() {
 }
 
 #[test]
+fn test_create_copies_build_tool_to_visp_tools() {
+    // 设置 VISP_CONFIG_DIR 指向含 tools/build_inline.py 的临时目录
+    let config_dir = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(config_dir.path().join("tools")).unwrap();
+    std::fs::write(
+        config_dir.path().join("tools/build_inline.py"),
+        "print('build')",
+    )
+    .unwrap();
+    // SAFETY: test-only, no other test uses set_var for VISP_CONFIG_DIR
+    unsafe { std::env::set_var("VISP_CONFIG_DIR", config_dir.path()) };
+
+    let project = tempfile::TempDir::new().unwrap();
+    let manager = SessionManager::new(InMemorySessionStore::new());
+    manager
+        .create(project.path(), LlmConfig::default())
+        .unwrap();
+
+    let dest = project.path().join(".visp/tools/build_inline.py");
+    assert!(
+        dest.exists(),
+        "build_inline.py should be copied to project .visp/tools"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dest).unwrap(),
+        "print('build')",
+        "copied content should match source"
+    );
+
+    // 幂等：再次 create 不覆盖已存在的文件
+    std::fs::write(&dest, "user-modified").unwrap();
+    manager
+        .create(project.path(), LlmConfig::default())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&dest).unwrap(),
+        "user-modified",
+        "existing build_inline.py must not be overwritten"
+    );
+}
+
+#[test]
 fn test_session_manager_start_loop() {
     let manager = SessionManager::new(InMemorySessionStore::new());
     let session = manager

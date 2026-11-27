@@ -81,7 +81,7 @@
 
 ## 游戏构建（强制）
 
-交付前必须通过 `run_python` 工具运行 `run_home/tools/build_inline.py`，将所有 ES module 合并为单个内联 `<script type="module">` 的 `index.html`，保证 `file://` 双击即玩。修改 `js/**/*.js` 后必须重跑构建。
+交付前必须通过 `run_python` 工具运行 `.visp/tools/build_inline.py`，将所有 ES module 合并为单个内联 `<script type="module">` 的 `index.html`，保证 `file://` 双击即玩。修改 `js/**/*.js` 后必须重跑构建。
 
 详细构建步骤、源码约束、黑屏防御、构建与测试的关系见 `work-plan` 技能。
 
