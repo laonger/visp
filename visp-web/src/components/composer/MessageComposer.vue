@@ -8,6 +8,7 @@ import CommandPalette from './CommandPalette.vue'
 import SelectionModal, { type SelectionOption } from '../SelectionModal.vue'
 import { SLASH_COMMANDS, filterCommands, type SlashCommand } from '../../utils/commands'
 import type { SessionDto } from '../../api/types'
+import { useUpdateStore } from '../../stores/update'
 
 const HELP_TEXT = [
   '/clear              - Clear all messages',
@@ -27,6 +28,7 @@ const router = useRouter()
 const { store, sendMessage, sendCancel } = useChat()
 const { sessions, createSession } = useSessions()
 const { models } = useModels()
+const updateStore = useUpdateStore()
 
 const text = ref('')
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
@@ -79,7 +81,8 @@ function isImeEnter(event: KeyboardEvent): boolean {
 }
 
 const showPalette = computed(() => text.value.startsWith('/'))
-const canSend = computed(() => (text.value.trim().length > 0 || attachedImages.value.length > 0) && !store.generating)
+// 强制更新（required）时禁用发送——视觉阻断层之外的第二层逻辑兜底。
+const canSend = computed(() => (text.value.trim().length > 0 || attachedImages.value.length > 0) && !store.generating && updateStore.status !== 'required')
 const sessionId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
 function autoResize(): void {
@@ -302,6 +305,8 @@ function sendConfigUpdate(config: { model_key?: string; temperature?: number }) 
 }
 
 function submit(): void {
+  // 强制更新时拒绝一切发送入口（包括 Enter 键直接触发 submit）。
+  if (updateStore.status === 'required') return
   const content = text.value.trim()
   const sessionId = route.params.id
   if (!content && attachedImages.value.length === 0) return

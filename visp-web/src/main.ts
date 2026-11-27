@@ -5,6 +5,7 @@ import App from './App.vue'
 import router from './router'
 import './index.css'
 import { initServerUrl } from './api/config'
+import { useUpdateStore } from './stores/update'
 
 declare global {
   interface Window {
@@ -21,10 +22,14 @@ async function main(): Promise<void> {
   }
 
   const app = createApp(App)
-  app.use(createPinia())
+  const pinia = createPinia()
+  app.use(pinia)
   app.use(router)
   app.use(VueQueryPlugin)
   app.mount('#app')
+
+  // 进入主界面后检查一次新版本；失败静默，绝不阻塞首屏。
+  void useUpdateStore(pinia).check()
 }
 
 main()
