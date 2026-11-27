@@ -10,6 +10,7 @@ pub enum WsClientMessage {
     UserInput {
         text: String,
         session_id: String,
+        #[allow(dead_code)]
         request_id: String,
     },
     #[serde(rename = "config_update")]
@@ -37,6 +38,7 @@ pub struct ConfigUpdateBody {
 
 /// 服务端 -> 客户端消息（WebSocket）
 /// 直接序列化 SerializableAgentEvent 为 JSON
+#[allow(dead_code)]
 pub type WsServerMessage = SerializableAgentEvent;
 
 #[cfg(test)]

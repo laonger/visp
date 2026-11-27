@@ -1,7 +1,7 @@
 use axum::Json;
 
-use crate::http::dto::HealthDto;
 use crate::http::AppState;
+use crate::http::dto::HealthDto;
 
 pub async fn health(state: axum::extract::State<AppState>) -> Json<HealthDto> {
     let uptime = state.start_time.elapsed().as_secs();

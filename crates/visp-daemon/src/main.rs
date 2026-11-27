@@ -845,7 +845,10 @@ mod tests {
             "--http-addr".to_string(),
             "127.0.0.1:8080".to_string(),
         ];
-        assert_eq!(parse_http_addr_from(&args), Some("127.0.0.1:8080".to_string()));
+        assert_eq!(
+            parse_http_addr_from(&args),
+            Some("127.0.0.1:8080".to_string())
+        );
     }
 
     #[test]
@@ -869,7 +872,10 @@ mod tests {
             "--http-addr".to_string(),
             "0.0.0.0:9090".to_string(),
         ];
-        assert_eq!(parse_http_addr_from(&args), Some("0.0.0.0:9090".to_string()));
+        assert_eq!(
+            parse_http_addr_from(&args),
+            Some("0.0.0.0:9090".to_string())
+        );
 
         // Config path after the flag
         let args = vec![
@@ -878,7 +884,10 @@ mod tests {
             "0.0.0.0:9090".to_string(),
             "config.toml".to_string(),
         ];
-        assert_eq!(parse_http_addr_from(&args), Some("0.0.0.0:9090".to_string()));
+        assert_eq!(
+            parse_http_addr_from(&args),
+            Some("0.0.0.0:9090".to_string())
+        );
 
         // Config path only, no flag
         let args = vec!["visp-daemon".to_string(), "config.toml".to_string()];

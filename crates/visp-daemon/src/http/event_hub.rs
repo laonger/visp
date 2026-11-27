@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use visp_core::agent::{AgentEvent, AgentEventFrame};
 
-use super::event::{SerializableAgentEvent, SerializableEvent};
 use super::PendingQueries;
+use super::event::{SerializableAgentEvent, SerializableEvent};
 
 type ConnId = u64;
 
@@ -16,12 +16,14 @@ type ConnId = u64;
 /// UserQuery 事件的 oneshot::Sender 被提取后存入共享 pending_queries。
 pub struct EventHub {
     /// 后台 task 的 sender（用于在 unsubscribe 后让后台 task 退出）
+    #[allow(dead_code)]
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// 订阅者：conn_id -> sender
     subscribers: Arc<Mutex<HashMap<ConnId, mpsc::Sender<SerializableAgentEvent>>>>,
     /// 下一个连接 ID
     next_conn_id: AtomicU64,
     /// 共享 pending_queries
+    #[allow(dead_code)]
     pending_queries: PendingQueries,
 }
 
@@ -61,6 +63,7 @@ impl EventHub {
     }
 
     /// 停止 EventHub（daemon 关闭时调用）。
+    #[allow(dead_code)]
     pub async fn shutdown(&self) {
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
             let _ = tx.send(());
@@ -218,9 +221,8 @@ impl EventHub {
                     allow_other,
                     kind: kind.into(),
                 }
-            }
-            // SpawnRequest is an AgentMessage variant, not AgentEvent.
-            // It never arrives here via AgentEventFrame.
+            } // SpawnRequest is an AgentMessage variant, not AgentEvent.
+              // It never arrives here via AgentEventFrame.
         };
 
         SerializableAgentEvent {
@@ -237,6 +239,7 @@ impl EventHub {
 mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
+    use visp_core::agent::UserQueryResult;
 
     fn make_pending_queries() -> PendingQueries {
         Arc::new(StdMutex::new(HashMap::new()))

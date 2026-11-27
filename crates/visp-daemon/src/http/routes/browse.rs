@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
+use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::http::AppState;
@@ -39,16 +39,22 @@ pub async fn browse(
 
     // 安全检查：路径必须存在且为目录
     if !path.exists() {
-        return Err((StatusCode::NOT_FOUND, format!("path not found: {}", path.display())));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("path not found: {}", path.display()),
+        ));
     }
     if !path.is_dir() {
-        return Err((StatusCode::BAD_REQUEST, format!("not a directory: {}", path.display())));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("not a directory: {}", path.display()),
+        ));
     }
 
     let mut entries: Vec<DirEntry> = Vec::new();
 
-    let read_dir = std::fs::read_dir(&path)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let read_dir =
+        std::fs::read_dir(&path).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     for entry in read_dir.flatten() {
         let file_type = match entry.file_type() {
@@ -71,7 +77,7 @@ pub async fn browse(
         }
     }
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by_key(|a| a.name.to_lowercase());
 
     let parent = path.parent().map(|p| p.to_string_lossy().to_string());
 

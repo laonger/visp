@@ -23,12 +23,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![get_server_url])
         .setup(|app| {
             // 1. Find available port
-            let port = port::find_available_port(8080, 10)
-                .expect("Failed to find available port");
+            let port = port::find_available_port(8080, 10).expect("Failed to find available port");
 
             // 2. Spawn daemon
-            let child = daemon::spawn_daemon(port)
-                .expect("Failed to spawn visp-daemon");
+            let child = daemon::spawn_daemon(port).expect("Failed to spawn visp-daemon");
 
             let server_url = format!("http://127.0.0.1:{port}");
 

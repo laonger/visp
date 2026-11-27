@@ -36,6 +36,7 @@ pub type PendingQueries =
 pub struct AppState {
     pub session_mgr: Arc<SessionManager>,
     pub client_tx: mpsc::Sender<ClientMessage>,
+    #[allow(dead_code)]
     pub cancel_tx: mpsc::Sender<CancelSignal>,
     pub event_hub: Arc<event_hub::EventHub>,
     pub pending_queries: PendingQueries,
@@ -43,6 +44,7 @@ pub struct AppState {
     pub available_models: Arc<Vec<String>>,
     pub model_config_keys: Arc<Vec<String>>,
     pub default_llm_config_extra: Arc<std::collections::HashMap<String, String>>,
+    #[allow(dead_code)]
     pub codegraphs: CodeGraphMap,
     pub start_time: Instant,
     #[allow(dead_code)]
@@ -50,7 +52,10 @@ pub struct AppState {
 }
 
 /// 构建 axum Router 和启动 HTTP server
-pub async fn start_http_server(state: AppState, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn start_http_server(
+    state: AppState,
+    addr: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app = routes::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

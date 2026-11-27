@@ -22,7 +22,11 @@ pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
                     .ok()
                     .filter(|o| o.status.success())
                     .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-                    .and_then(|m| m.get("target_directory").and_then(|v| v.as_str()).map(PathBuf::from))
+                    .and_then(|m| {
+                        m.get("target_directory")
+                            .and_then(|v| v.as_str())
+                            .map(PathBuf::from)
+                    })
             })
             .unwrap_or_else(|| {
                 let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -57,10 +61,7 @@ pub fn resolve_daemon_binary() -> Result<PathBuf, String> {
 
 /// Build the command-line arguments for visp-daemon.
 fn build_daemon_args(port: u16) -> Vec<String> {
-    vec![
-        "--http-addr".to_string(),
-        format!("127.0.0.1:{port}"),
-    ]
+    vec!["--http-addr".to_string(), format!("127.0.0.1:{port}")]
 }
 
 /// Spawn the visp-daemon subprocess with the given HTTP port.
@@ -78,8 +79,7 @@ pub fn spawn_daemon(port: u16) -> Result<Child, String> {
 
     if cfg!(debug_assertions) {
         // Dev mode: inherit stdout/stderr for debugging
-        cmd.stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
+        cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
     } else {
         // Release mode: pipe to log file
         let home_dir = dirs::data_dir()
@@ -95,10 +95,12 @@ pub fn spawn_daemon(port: u16) -> Result<Child, String> {
             .open(&log_path)
             .map_err(|e| format!("Failed to open log file {}: {e}", log_path.display()))?;
         let err_file = log_file.try_clone().map_err(|e| e.to_string())?;
-        cmd.stdout(Stdio::from(log_file)).stderr(Stdio::from(err_file));
+        cmd.stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(err_file));
     }
 
-    cmd.spawn().map_err(|e| format!("Failed to spawn visp-daemon: {e}"))
+    cmd.spawn()
+        .map_err(|e| format!("Failed to spawn visp-daemon: {e}"))
 }
 
 /// Poll the daemon's /api/health endpoint until it responds or timeout.
@@ -127,7 +129,7 @@ pub async fn wait_for_ready(server_url: &str, timeout_secs: u64) -> bool {
 /// - Windows: taskkill /PID {pid} /T /F (tree kill)
 #[cfg(unix)]
 pub fn kill_daemon(child: &mut Child) {
-    use nix::sys::signal::{kill, Signal};
+    use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
     use std::thread;
 

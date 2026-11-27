@@ -17,9 +17,18 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/api/health", axum::routing::get(health::health))
-        .route("/api/sessions", axum::routing::get(sessions::list).post(sessions::create))
-        .route("/api/sessions/{id}", axum::routing::get(sessions::get).delete(sessions::delete))
-        .route("/api/sessions/{id}/messages", axum::routing::get(sessions::messages))
+        .route(
+            "/api/sessions",
+            axum::routing::get(sessions::list).post(sessions::create),
+        )
+        .route(
+            "/api/sessions/{id}",
+            axum::routing::get(sessions::get).delete(sessions::delete),
+        )
+        .route(
+            "/api/sessions/{id}/messages",
+            axum::routing::get(sessions::messages),
+        )
         .route("/api/browse", axum::routing::get(browse::browse))
         .route("/api/chat", axum::routing::get(ws_handler))
         .layer(cors)

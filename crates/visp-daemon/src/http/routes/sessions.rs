@@ -1,15 +1,20 @@
 use std::path::PathBuf;
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::Deserialize;
 
-use crate::http::dto::{MessageDto, SessionDto};
 use crate::http::AppState;
+use crate::http::dto::{MessageDto, SessionDto};
 
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SessionDto>>, (StatusCode, String)> {
-    let sessions = state.session_mgr.list().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+pub async fn list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SessionDto>>, (StatusCode, String)> {
+    let sessions = state
+        .session_mgr
+        .list()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let dtos = sessions.iter().map(|s| session_to_dto(s, &state)).collect();
     Ok(Json(dtos))
 }
@@ -94,9 +99,10 @@ fn message_to_dto(msg: &visp_core::message::Message) -> MessageDto {
         kind: kind.to_string(),
         content: msg.content.clone(),
         tool_call_id: msg.tool_call_id.clone(),
-        tool_calls: msg.tool_calls.as_ref().map(|calls| {
-            serde_json::to_string(calls).unwrap_or_default()
-        }),
+        tool_calls: msg
+            .tool_calls
+            .as_ref()
+            .map(|calls| serde_json::to_string(calls).unwrap_or_default()),
         tool_result_is_error: msg.tool_result_is_error,
     }
 }
@@ -116,10 +122,7 @@ fn session_to_dto(session: &visp_core::session::Session, state: &AppState) -> Se
 }
 
 /// Build a default LlmConfig from the first available model config.
-fn build_llm_config(
-    state: &AppState,
-    model_key: Option<&str>,
-) -> visp_core::provider::LlmConfig {
+fn build_llm_config(state: &AppState, model_key: Option<&str>) -> visp_core::provider::LlmConfig {
     let configs = &state.model_configs;
     let model_config = if let Some(key) = model_key {
         configs.iter().find(|c| c.key() == key)
@@ -127,8 +130,10 @@ fn build_llm_config(
         configs.first()
     };
 
-    let mut config = visp_core::provider::LlmConfig::default();
-    config.extra = state.default_llm_config_extra.as_ref().clone();
+    let mut config = visp_core::provider::LlmConfig {
+        extra: state.default_llm_config_extra.as_ref().clone(),
+        ..Default::default()
+    };
 
     if let Some(mc) = model_config {
         config.model = mc.model.clone();

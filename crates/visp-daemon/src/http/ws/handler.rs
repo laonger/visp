@@ -1,10 +1,10 @@
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use tracing::{info, warn};
 
-use crate::http::ws::protocol::WsClientMessage;
 use crate::http::AppState;
+use crate::http::ws::protocol::WsClientMessage;
 
 /// WebSocket 升级处理
 pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
@@ -117,10 +117,7 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
             }
         }
 
-        WsClientMessage::ConfigUpdate {
-            session_id,
-            config,
-        } => {
+        WsClientMessage::ConfigUpdate { session_id, config } => {
             if let Ok(session) = state.session_mgr.get(&session_id) {
                 let mut new_config = session.config.clone();
                 if let Some(model_key) = config.model_key {
@@ -134,7 +131,10 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
         }
 
         WsClientMessage::JoinSession { session_id } => {
-            info!(session_id, "join_session requested (replay not yet implemented)");
+            info!(
+                session_id,
+                "join_session requested (replay not yet implemented)"
+            );
         }
     }
 }

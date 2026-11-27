@@ -176,9 +176,6 @@ pub struct DaemonSection {
     /// `/reload` 形态。daemon.toml 不热重载，故该开关重启生效。
     #[serde(default = "default_filewatcher")]
     pub filewatcher: bool,
-    /// HTTP/WS 服务器监听地址（HTTP 模块）。
-    #[serde(default = "default_http_listen_addr")]
-    pub http_listen_addr: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -891,9 +888,6 @@ fn default_log_level() -> String {
 fn default_filewatcher() -> bool {
     true
 }
-fn default_http_listen_addr() -> String {
-    "[::1]:8080".into()
-}
 fn default_bash_timeout() -> u64 {
     120
 }
@@ -1172,7 +1166,6 @@ fn default_daemon_section() -> DaemonSection {
         http_listen_addr: default_http_listen_addr(),
         log_level: default_log_level(),
         filewatcher: default_filewatcher(),
-        http_listen_addr: default_http_listen_addr(),
     }
 }
 
@@ -1713,6 +1706,22 @@ max_concurrent_subagents = 5
         let config: DaemonConfig = toml::from_str("").unwrap();
         assert_eq!(config.agent.max_concurrent_subagents, 3);
         assert_eq!(default_agent_section().max_concurrent_subagents, 3);
+    }
+
+    #[test]
+    fn test_daemon_section_http_listen_addr_default() {
+        let section = default_daemon_section();
+        assert_eq!(section.http_listen_addr, "127.0.0.1:8080");
+    }
+
+    #[test]
+    fn test_daemon_section_http_listen_addr_from_toml() {
+        let toml_str = r#"
+[daemon]
+http_listen_addr = "0.0.0.0:9000"
+"#;
+        let config: DaemonConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.daemon.http_listen_addr, "0.0.0.0:9000");
     }
 
     #[test]
