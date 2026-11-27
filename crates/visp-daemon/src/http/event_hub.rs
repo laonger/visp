@@ -200,6 +200,7 @@ impl EventHub {
             },
             AgentEvent::ImageError { reason } => SerializableEvent::ImageError { reason },
             AgentEvent::Done => SerializableEvent::Done,
+            AgentEvent::OpenGamePreview => SerializableEvent::GamePreviewOpen,
             AgentEvent::UserQuery {
                 query_id,
                 message,

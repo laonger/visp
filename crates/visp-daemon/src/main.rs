@@ -295,6 +295,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .register(Arc::new(visp_tools::skill::SkillTool::new(&cwd)))
         .map_err(|e| format!("register skill: {e}"))?;
 
+    // ── 游戏预览工具（LLM 决定何时打开预览抽屉）──
+    tool_registry
+        .register(Arc::new(visp_tools::preview::OpenGamePreviewTool))
+        .map_err(|e| format!("register open_game_preview: {e}"))?;
+
     let tool_registry = Arc::new(tool_registry);
 
     // ── 锁定核心工具（MCP 工具不能覆盖这些名称）──

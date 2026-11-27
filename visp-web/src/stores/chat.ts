@@ -661,8 +661,10 @@ export const useChatStore = defineStore('chat', {
             this.streamingText = ''
             this.streamingAgentName = ''
           }
-          // Auto-open game preview when agent finishes
-          this.gamePreviewOpen = true
+          break
+        case 'game_preview_open':
+          // Opened only when the agent explicitly calls open_game_preview
+          this.setGamePreviewOpen(true)
           break
         case 'spawn_request':
           // Ignored in Phase 1

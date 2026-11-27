@@ -136,6 +136,7 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
         AgentEvent::PreToolUse { .. } => None, // 不产出：仅为 hook 事实，无对应 AgentMessage
         AgentEvent::ImageBlock { .. } | AgentEvent::ImageError { .. } => None,
         AgentEvent::Done => Some(AgentMessage::Done),
+        AgentEvent::OpenGamePreview => Some(AgentMessage::OpenGamePreview),
     }
 }
 

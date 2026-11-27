@@ -362,6 +362,32 @@ impl Orchestrator {
             AgentMessage::ToolCallResult { .. } => {
                 // ToolCallResult 已由工具执行任务直接送达 CLI
             }
+            AgentMessage::OpenGamePreview => {
+                // 由 open_game_preview 工具触发：转发为 AgentEventFrame，
+                // 经 EventHub 广播到 WS，前端据此打开游戏预览抽屉。
+                let agent_name = self
+                    .active_agents
+                    .get(&session_id)
+                    .map(|a| a.agent_name.clone())
+                    .unwrap_or_default();
+                let parent_session_id = self
+                    .active_agents
+                    .get(&session_id)
+                    .and_then(|a| a.parent_session_id.clone());
+                let parent_session_name = parent_session_id
+                    .as_ref()
+                    .and_then(|pid| self.active_agents.get(pid).map(|a| a.agent_name.clone()));
+                let _ = self
+                    .grpc_tx
+                    .send(AgentEventFrame {
+                        event: AgentEvent::OpenGamePreview,
+                        session_id: session_id.clone(),
+                        agent_name,
+                        parent_session_id,
+                        parent_session_name,
+                    })
+                    .await;
+            }
             AgentMessage::UserQuery {
                 query_id,
                 message,

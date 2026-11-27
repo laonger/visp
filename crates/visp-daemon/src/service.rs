@@ -1875,6 +1875,9 @@ fn agent_event_to_server_message(
                 session_id: sid,
             })),
         }),
+        // game_preview_open is a desktop-only signal (WS); gRPC clients
+        // (CLI) have no preview UI, so it maps to an empty payload.
+        AgentEvent::OpenGamePreview => proto::ServerMessage { payload: None },
     }
 }
 

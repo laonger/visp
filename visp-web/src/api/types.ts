@@ -72,6 +72,7 @@ export type SerializableEvent =
   | { type: 'image_block'; path: string; mime_type: string; remote_url: string | null }
   | { type: 'image_error'; reason: string }
   | { type: 'done' }
+  | { type: 'game_preview_open' }
 
 // ── Subagent UI state (frontend-side, derived from wire events) ──
 

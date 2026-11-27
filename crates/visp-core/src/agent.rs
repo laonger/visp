@@ -167,6 +167,8 @@ pub enum AgentEvent {
         kind: PermissionKind,
         respond: mpsc::Sender<UserQueryResult>,
     },
+    /// LLM 决定打开游戏预览抽屉（通过 open_game_preview 工具触发）
+    OpenGamePreview,
 }
 
 /// Agent 事件帧：AgentEvent 及其来源上下文。
@@ -244,6 +246,8 @@ pub enum AgentMessage {
         response_tx: Option<tokio::sync::oneshot::Sender<String>>,
     },
     Done,
+    /// 前端打开游戏预览抽屉（由 open_game_preview 工具触发）
+    OpenGamePreview,
 }
 
 /// Orchestrator → Agent 消息（通过专属 inbox）

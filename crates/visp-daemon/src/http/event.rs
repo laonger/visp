@@ -121,6 +121,8 @@ pub enum SerializableEvent {
     },
     #[serde(rename = "done")]
     Done,
+    #[serde(rename = "game_preview_open")]
+    GamePreviewOpen,
 }
 
 #[cfg(test)]
