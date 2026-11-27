@@ -104,7 +104,7 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
                 text: text.clone(),
             };
             if let Some(respond) = state.pending_queries.lock().unwrap().remove(&query_id) {
-                let _ = respond.send(result);
+                let _ = respond.try_send(result);
             } else {
                 let _ = state
                     .client_tx
@@ -128,7 +128,7 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
                     None if path.is_empty() => Err("前端未返回有效截图路径".to_string()),
                     None => Ok(path),
                 };
-                let _ = respond.send(result);
+                let _ = respond.try_send(result);
             } else {
                 warn!(%request_id, "capture_response for unknown request_id");
             }
