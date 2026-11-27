@@ -52,6 +52,13 @@ async fn test_capture_sends_request_and_returns_path() {
         result.content
     );
     assert!(result.content.contains("/sess/.visp/images/shot.png"));
+    assert!(
+        result
+            .content
+            .contains("<image: /sess/.visp/images/shot.png>"),
+        "success content should carry <image: path> marker for vision agents, got: {}",
+        result.content
+    );
 }
 
 /// 前端回传错误 → 工具返回 error 并携带错误信息。
