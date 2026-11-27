@@ -1,4 +1,4 @@
-import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto, PublishResult, ProjectFilesResult } from './types'
+import type { SessionDto, HealthDto, CreateSessionBody, MessageDto, ChildSessionDto, PublishResult, ProjectFilesResult, ClientVersionDto } from './types'
 import { getApiBase } from './config'
 
 export class ApiError extends Error {
@@ -28,6 +28,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export async function fetchHealth(): Promise<HealthDto> {
   return request<HealthDto>('/health')
+}
+
+export async function fetchClientVersion(): Promise<ClientVersionDto> {
+  return request<ClientVersionDto>('/client-version/latest')
 }
 
 export async function fetchSessions(): Promise<SessionDto[]> {

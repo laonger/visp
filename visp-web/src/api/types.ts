@@ -36,6 +36,14 @@ export interface HealthDto {
   uptime_seconds: number
 }
 
+export interface ClientVersionDto {
+  version: string | null
+  download_url: string | null
+  release_notes: string | null
+  force_update: boolean
+  needs_update: boolean
+}
+
 export interface CreateSessionBody {
   project_path: string
   model_key?: string
