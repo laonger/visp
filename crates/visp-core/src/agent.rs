@@ -167,8 +167,11 @@ pub enum AgentEvent {
         kind: PermissionKind,
         respond: mpsc::Sender<UserQueryResult>,
     },
-    /// LLM 决定打开游戏预览抽屉（通过 open_game_preview 工具触发）
-    OpenGamePreview,
+    /// LLM 决定打开游戏预览抽屉（通过 open_game_preview 工具触发）。
+    /// path 为要加载的文件（相对项目根，默认 index.html；如 test/test.html）。
+    OpenGamePreview {
+        path: Option<String>,
+    },
     /// 请求前端截取游戏预览画面（capture_game_preview 工具触发）。
     /// respond 回传截图文件路径（Ok）或错误信息（Err）。
     CaptureGamePreview {
@@ -252,8 +255,11 @@ pub enum AgentMessage {
         response_tx: Option<tokio::sync::oneshot::Sender<String>>,
     },
     Done,
-    /// 前端打开游戏预览抽屉（由 open_game_preview 工具触发）
-    OpenGamePreview,
+    /// 前端打开游戏预览抽屉（由 open_game_preview 工具触发）。
+    /// path 为要加载的文件（相对项目根，默认 index.html；如 test/test.html）。
+    OpenGamePreview {
+        path: Option<String>,
+    },
     /// LLM 调用 capture_game_preview 工具：请求前端截图并回传路径。
     /// respond 回传截图文件路径（Ok）或错误信息（Err）。
     CaptureGamePreview {

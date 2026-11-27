@@ -23,17 +23,24 @@ impl Tool for OpenGamePreviewTool {
          Call this ONLY after the game has been fully generated and saved \
          (all files written, no pending steps). The frontend will display \
          the game in a preview drawer so the user can play it immediately. \
-         This does not require any arguments."
+         Optional 'path' selects the file to load (relative to project root, \
+         default 'index.html'); pass 'test/test.html' to open the browser \
+         test page and collect results via get_test_results."
     }
 
     fn parameters(&self) -> serde_json::Value {
         json!({
             "type": "object",
-            "properties": {}
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "File to load in the preview (relative to project root). Defaults to 'index.html'. Use 'test/test.html' to open the browser test page."
+                }
+            }
         })
     }
 
-    async fn execute(&self, _arguments: serde_json::Value, context: &ToolContext) -> ToolResult {
+    async fn execute(&self, arguments: serde_json::Value, context: &ToolContext) -> ToolResult {
         let global_tx = match &context.global_tx {
             Some(tx) => tx.clone(),
             None => {
@@ -44,9 +51,14 @@ impl Tool for OpenGamePreviewTool {
             }
         };
 
+        let path = arguments
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
         let envelope = Envelope {
             session_id: context.session_id.clone().unwrap_or_default(),
-            message: AgentMessage::OpenGamePreview,
+            message: AgentMessage::OpenGamePreview { path },
             trace_context: None,
         };
 
@@ -90,8 +102,35 @@ mod tests {
         );
 
         let envelope = rx.try_recv().expect("expected OpenGamePreview envelope");
-        assert!(matches!(envelope.message, AgentMessage::OpenGamePreview));
+        assert!(matches!(
+            envelope.message,
+            AgentMessage::OpenGamePreview { path: None }
+        ));
         assert_eq!(envelope.session_id, "sess-1");
+    }
+
+    #[tokio::test]
+    async fn test_open_game_preview_with_path() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let tool = OpenGamePreviewTool;
+        let ctx = tool_ctx(tx);
+
+        let result = tool
+            .execute(json!({ "path": "test/test.html" }), &ctx)
+            .await;
+        assert!(
+            !result.is_error,
+            "expected success, got: {}",
+            result.content
+        );
+
+        let envelope = rx.try_recv().expect("expected OpenGamePreview envelope");
+        match envelope.message {
+            AgentMessage::OpenGamePreview { path } => {
+                assert_eq!(path.as_deref(), Some("test/test.html"));
+            }
+            _ => panic!("expected OpenGamePreview message"),
+        }
     }
 
     #[tokio::test]

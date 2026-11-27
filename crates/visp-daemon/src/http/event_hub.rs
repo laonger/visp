@@ -225,7 +225,7 @@ impl EventHub {
             },
             AgentEvent::ImageError { reason } => SerializableEvent::ImageError { reason },
             AgentEvent::Done => SerializableEvent::Done,
-            AgentEvent::OpenGamePreview => SerializableEvent::GamePreviewOpen,
+            AgentEvent::OpenGamePreview { path } => SerializableEvent::GamePreviewOpen { path },
             AgentEvent::CaptureGamePreview {
                 request_id,
                 respond,

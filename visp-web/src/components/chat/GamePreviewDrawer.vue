@@ -19,7 +19,8 @@ let reloadTimer: ReturnType<typeof setTimeout> | null = null
 
 const previewUrl = computed(() => {
   if (!store.currentSessionId) return ''
-  return `${getApiBase()}/sessions/${store.currentSessionId}/preview/index.html?_=${iframeKey.value}`
+  const file = store.previewPath || 'index.html'
+  return `${getApiBase()}/sessions/${store.currentSessionId}/preview/${encodeURIComponent(file)}?_=${iframeKey.value}`
 })
 
 const watchUrl = computed(() => {

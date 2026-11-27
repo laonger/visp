@@ -259,7 +259,10 @@ function applyMainEvent(
   runtime: SessionRuntime,
   event: SerializableAgentEvent,
   isActive: boolean,
-  ui?: { setGamePreviewOpen(v: boolean): void; handleCaptureGamePreview(requestId: string): void },
+  ui?: {
+    setGamePreviewOpen(v: boolean, path?: string | null): void
+    handleCaptureGamePreview(requestId: string): void
+  },
 ) {
   const ev = event.event
   switch (ev.type) {
@@ -423,7 +426,7 @@ function applyMainEvent(
       }
       break
     case 'game_preview_open':
-      if (isActive) ui?.setGamePreviewOpen(true)
+      if (isActive) ui?.setGamePreviewOpen(true, ev.path ?? null)
       break
     case 'capture_game_preview':
       if (isActive) void ui?.handleCaptureGamePreview(ev.request_id)
@@ -602,6 +605,8 @@ export const useChatStore = defineStore('chat', {
     agentCallBindings: new Map<string, string>(),
     activeSubagentId: null as string | null,
     gamePreviewOpen: false,
+    // 预览抽屉要加载的文件（相对项目根，默认 index.html；如 test/test.html）
+    previewPath: null as string | null,
     // 后台会话缓存：切走的会话状态 + 切走期间路由过来的事件（切回时恢复，
     // 不中断后台推理）
     backgroundSessions: new Map<string, SessionRuntime>(),
@@ -1139,8 +1144,9 @@ export const useChatStore = defineStore('chat', {
       this.clearPendingQuery()
     },
 
-    setGamePreviewOpen(open: boolean) {
+    setGamePreviewOpen(open: boolean, path?: string | null) {
       this.gamePreviewOpen = open
+      if (path !== undefined) this.previewPath = path
     },
 
     /// GamePreviewDrawer 渲染/卸载 iframe 时同步引用（供截图 handler 使用）。

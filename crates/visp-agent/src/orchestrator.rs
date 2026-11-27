@@ -362,7 +362,7 @@ impl Orchestrator {
             AgentMessage::ToolCallResult { .. } => {
                 // ToolCallResult 已由工具执行任务直接送达 CLI
             }
-            AgentMessage::OpenGamePreview => {
+            AgentMessage::OpenGamePreview { path } => {
                 // 由 open_game_preview 工具触发：转发为 AgentEventFrame，
                 // 经 EventHub 广播到 WS，前端据此打开游戏预览抽屉。
                 let agent_name = self
@@ -378,7 +378,7 @@ impl Orchestrator {
                     .as_ref()
                     .and_then(|pid| self.active_agents.get(pid).map(|a| a.agent_name.clone()));
                 let frame = AgentEventFrame {
-                    event: AgentEvent::OpenGamePreview,
+                    event: AgentEvent::OpenGamePreview { path },
                     session_id: session_id.clone(),
                     agent_name,
                     parent_session_id,

@@ -122,7 +122,10 @@ pub enum SerializableEvent {
     #[serde(rename = "done")]
     Done,
     #[serde(rename = "game_preview_open")]
-    GamePreviewOpen,
+    GamePreviewOpen {
+        #[serde(default)]
+        path: Option<String>,
+    },
     #[serde(rename = "capture_game_preview")]
     CaptureGamePreview { request_id: String },
 }
