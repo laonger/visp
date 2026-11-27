@@ -1,5 +1,6 @@
 pub mod browse;
 pub mod health;
+pub mod js_errors;
 pub mod preview;
 pub mod publish;
 pub mod sessions;
@@ -64,6 +65,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/test/results",
             axum::routing::post(test_results::submit).get(test_results::get_results),
+        )
+        .route(
+            "/api/sessions/{id}/js-errors",
+            axum::routing::post(js_errors::submit).get(js_errors::get_errors),
         )
         .route("/api/chat", axum::routing::get(ws_handler))
         .layer(cors)

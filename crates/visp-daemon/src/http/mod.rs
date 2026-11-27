@@ -60,6 +60,8 @@ pub struct AppState {
     pub publish_upload_url: Option<String>,
     /// 浏览器测试结果存储（按 session_id 索引）
     pub test_results: visp_core::TestResultsStore,
+    /// 浏览器 JS 错误存储（按 session_id 索引）
+    pub js_errors: visp_core::JsErrorStore,
 }
 
 /// 构建 axum Router 和启动 HTTP server

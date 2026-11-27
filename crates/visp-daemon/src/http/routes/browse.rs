@@ -446,6 +446,7 @@ mod tests {
             mcp_manager: Arc::new(McpManager::new(Vec::new())),
             publish_upload_url: None,
             test_results: visp_core::new_test_results_store(),
+            js_errors: visp_core::new_js_error_store(),
         }
     }
 

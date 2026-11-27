@@ -74,11 +74,8 @@ pub async fn preview_file(
     let content = if content_type.starts_with("text/html") {
         match std::str::from_utf8(&content) {
             Ok(text) => {
-                let mut html = inject_capture_bridge(text);
-                // test/ 目录下的 HTML 文件额外注入测试结果回传 JS
-                if file_path.starts_with("test/") {
-                    html = inject_test_bridge(&html);
-                }
+                // 统一注入：固定顺序 cap → err → test（见 inject_bridges）
+                let html = inject_bridges(text, &session_id, file_path.starts_with("test/"));
                 html.into_bytes()
             }
             Err(_) => content,
@@ -137,16 +134,107 @@ const CAPTURE_BRIDGE_SCRIPT: &str = "<script>
 })();
 </script>";
 
-/// Inject the capture bridge script into an HTML document.
+/// JS injected into all preview pages to capture runtime JS errors and POST
+/// them to the daemon independently of test-result reporting.
 ///
-/// The script is inserted before `</head>` when present, otherwise before
-/// `</body>`, and appended to the end as a last resort.
-fn inject_capture_bridge(html: &str) -> String {
-    let script_len = CAPTURE_BRIDGE_SCRIPT.len();
+/// - Captures: window 'error', console.error, unhandledrejection (with stack).
+/// - Local queue capped at 50 entries (force-flush to avoid huge bodies).
+/// - Debounced ~500ms; `pagehide` flushes via navigator.sendBeacon (survives unload,
+///   which is the real loss path when the agent switches preview pages).
+/// - Fully defensive: all try/catch, fetch failures silent, never calls
+///   console.error itself (prevents self-recursive capture).
+/// - session_id placeholder replaced by daemon (`__VISP_SESSION_ID__`).
+const ERROR_BRIDGE_SCRIPT: &str = r#"<script>
+(function() {
+  var queue = [];
+  var timer = null;
+  var sessionId = '__VISP_SESSION_ID__';
+  var pageUrl = location.pathname + location.search;
+
+  function pushError(o) { queue.push(o); if (queue.length >= 50) flush(); else schedule(); }
+  function schedule() { if (timer) return; timer = setTimeout(flush, 500); }
+  function flush() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (queue.length === 0) return;
+    var batch = queue; queue = [];
+    try {
+      var body = JSON.stringify({ page_url: pageUrl, errors: batch });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/sessions/' + sessionId + '/js-errors', body);
+      } else {
+        fetch('/api/sessions/' + sessionId + '/js-errors', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+        }).catch(function() {});
+      }
+    } catch (e) { /* 静默：桥自身绝不报错 */ }
+  }
+
+  function describeError(e) {
+    var o = { message: '', error_type: null, stack: null, source: null, line: null, col: null };
+    try {
+      if (typeof e === 'string') { o.message = e; return o; }
+      if (e && typeof e === 'object') {
+        o.message = String(e.message || e.reason && e.reason.message || e);
+        o.error_type = e.name || (e.reason && e.reason.name) || null;
+        o.stack = e.stack || (e.reason && e.reason.stack) || null;
+      }
+    } catch (_) {}
+    if (o.stack && o.stack.length > 2000) o.stack = o.stack.substring(0, 2000);
+    return o;
+  }
+
+  window.addEventListener('error', function(ev) {
+    try {
+      var o = describeError(ev.error || ev.message);
+      o.source = ev.filename || null;
+      o.line = ev.lineno != null ? ev.lineno : null;
+      o.col = ev.colno != null ? ev.colno : null;
+      pushError(o);
+    } catch (e) {}
+  }, true);
+
+  window.addEventListener('unhandledrejection', function(ev) {
+    try {
+      pushError(describeError(ev.reason));
+    } catch (e) {}
+  });
+
+  var origError = console.error;
+  console.error = function() {
+    try {
+      var args = Array.prototype.slice.call(arguments);
+      pushError(describeError(args.length === 1 ? args[0] : args.join(' ')));
+    } catch (e) {}
+    // 用原始引用转发，避免桥内再次调用被包装的 console.error（防自循环）
+    origError.apply(console, arguments);
+  };
+
+  // unload 时 flush：页面导航/切换/reload 的真实丢失路径
+  window.addEventListener('pagehide', flush);
+})();
+</script>"#;
+
+/// 统一注入三桥：固定顺序 cap（截图）→ err（错误）→ test（测试结果，仅 test/ 页）。
+/// session_id 以占位符写入 ERROR_BRIDGE，由 daemon 替换（比浏览器侧正则提取更稳）。
+fn inject_bridges(html: &str, session_id: &str, is_test: bool) -> String {
+    // cap（截图桥）最先注入
+    let mut out = inject_capture_bridge(html);
+    // err（错误桥）其次，session_id 占位符替换
+    let err_script = ERROR_BRIDGE_SCRIPT.replace("__VISP_SESSION_ID__", session_id);
+    out = inject_script_before_head(&out, &err_script);
+    // test（测试结果桥）仅 test/ 页，最后注入
+    if is_test {
+        out = inject_test_bridge(&out);
+    }
+    out
+}
+
+/// 在 `</head>`（否则 `</body>`，再否则末尾）前插入脚本。
+fn inject_script_before_head(html: &str, script: &str) -> String {
     let insert_before = |idx: usize| {
-        let mut out = String::with_capacity(html.len() + script_len);
+        let mut out = String::with_capacity(html.len() + script.len());
         out.push_str(&html[..idx]);
-        out.push_str(CAPTURE_BRIDGE_SCRIPT);
+        out.push_str(script);
         out.push_str(&html[idx..]);
         out
     };
@@ -155,8 +243,16 @@ fn inject_capture_bridge(html: &str) -> String {
     } else if let Some(idx) = html.find("</body>") {
         insert_before(idx)
     } else {
-        format!("{html}{CAPTURE_BRIDGE_SCRIPT}")
+        format!("{html}{script}")
     }
+}
+
+/// Inject the capture bridge script into an HTML document.
+///
+/// The script is inserted before `</head>` when present, otherwise before
+/// `</body>`, and appended to the end as a last resort.
+fn inject_capture_bridge(html: &str) -> String {
+    inject_script_before_head(html, CAPTURE_BRIDGE_SCRIPT)
 }
 
 /// JS injected into test pages (test/*.html) to collect test results and
@@ -236,21 +332,7 @@ const TEST_BRIDGE_SCRIPT: &str = "<script>
 
 /// Inject the test bridge script into an HTML document (for test pages only).
 fn inject_test_bridge(html: &str) -> String {
-    let script_len = TEST_BRIDGE_SCRIPT.len();
-    let insert_before = |idx: usize| {
-        let mut out = String::with_capacity(html.len() + script_len);
-        out.push_str(&html[..idx]);
-        out.push_str(TEST_BRIDGE_SCRIPT);
-        out.push_str(&html[idx..]);
-        out
-    };
-    if let Some(idx) = html.find("</head>") {
-        insert_before(idx)
-    } else if let Some(idx) = html.find("</body>") {
-        insert_before(idx)
-    } else {
-        format!("{html}{TEST_BRIDGE_SCRIPT}")
-    }
+    inject_script_before_head(html, TEST_BRIDGE_SCRIPT)
 }
 
 /// Simple MIME type mapping based on file extension.
@@ -498,5 +580,54 @@ mod tests {
         assert!(out.contains("payload.passed"));
         assert!(out.contains("payload.failed"));
         assert!(out.contains("payload.details"));
+    }
+
+    #[test]
+    fn error_bridge_injects_into_all_pages() {
+        let out = inject_bridges("<html><head></head><body>hi</body></html>", "sess-1", false);
+        assert!(out.contains("visp-capture"), "cap 桥应注入");
+        assert!(out.contains("js-errors"), "err 桥应注入");
+        assert!(out.contains("sess-1"), "session_id 占位符应被替换");
+        assert!(!out.contains("__VISP_SESSION_ID__"), "占位符不应残留");
+    }
+
+    #[test]
+    fn error_bridge_session_id_replaced() {
+        let out = inject_bridges("<html><head></head><body>hi</body></html>", "abc123", false);
+        assert!(out.contains("var sessionId = 'abc123'"));
+        assert!(!out.contains("__VISP_SESSION_ID__"));
+    }
+
+    #[test]
+    fn inject_bridges_order_cap_then_error_then_test() {
+        let out = inject_bridges("<html><head></head><body>hi</body></html>", "sess-1", true);
+        let cap = out.find("visp-capture").unwrap();
+        let err = out.find("js-errors").unwrap();
+        let test = out.find("__vispReportTestResults").unwrap();
+        assert!(cap < err, "cap 桥应在 err 桥之前");
+        assert!(
+            err < test,
+            "err 桥应在 test 桥之前（test 仅 is_test 时注入）"
+        );
+    }
+
+    #[test]
+    fn test_bridge_not_injected_for_non_test_page() {
+        let out = inject_bridges("<html><head></head><body>hi</body></html>", "sess-1", false);
+        assert!(
+            !out.contains("__vispReportTestResults"),
+            "非测试页不注入 test 桥"
+        );
+    }
+
+    #[test]
+    fn error_bridge_is_defensive() {
+        let out = inject_bridges("<html><head></head><body>hi</body></html>", "sess-1", false);
+        assert!(out.contains("try/catch") || out.contains("catch(function()"));
+        assert!(
+            out.contains("sendBeacon"),
+            "pagehide 应使用 sendBeacon flush"
+        );
+        assert!(out.contains("pagehide"));
     }
 }
