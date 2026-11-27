@@ -64,6 +64,8 @@ impl ToolResult {
 
 /// 工具抽象 trait
 /// 所有工具（内置 + MCP）都必须实现此 trait
+// 同 provider.rs：async-trait 生成代码触发 clippy::double_must_use。
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Tool: Send + Sync {
     /// 工具名称

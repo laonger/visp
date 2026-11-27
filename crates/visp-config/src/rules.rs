@@ -511,6 +511,7 @@ mod tests {
     // ---- 步骤 2a：RuleEngine 重载 ----
 
     #[test]
+    #[serial]
     fn test_reload_applies_new_content() {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("AGENTS.md"), "<Role>旧角色</Role>").unwrap();
@@ -529,6 +530,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_reload_discovers_ancestor_agents_md_in_order() {
         // project/subdir 与 project 各有一个 AGENTS.md，重扫按「近先远后」拼接
         let tmp = tempdir().unwrap();
@@ -548,6 +550,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_reload_io_failure_keeps_old_state() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -571,6 +574,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_reload_missing_rules_dir_is_tolerated() {
         let dir = tempdir().unwrap();
         // 无 .visp/rules 目录
@@ -584,6 +588,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_reload_exposes_concatenated_content_for_guard() {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("AGENTS.md"), "守卫素材 A").unwrap();
@@ -606,6 +611,7 @@ mod tests {
 
     /// 用例 1：某层含 `.git` 目录 → 处理完该层后停止，git 根之上不加载。
     #[test]
+    #[serial]
     fn test_ancestors_stop_at_git_root() {
         let tmp = tempdir().unwrap();
         let repo = tmp.path().join("repo");
@@ -626,6 +632,7 @@ mod tests {
 
     /// 用例 2：monorepo 子目录项目加载至 git 根的各层。
     #[test]
+    #[serial]
     fn test_monorepo_loads_up_to_git_root() {
         let tmp = tempdir().unwrap();
         let repo = tmp.path().join("repo");
@@ -648,6 +655,7 @@ mod tests {
 
     /// 用例 3：`.git` 是文件（worktree / submodule）→ 同样视为边界。
     #[test]
+    #[serial]
     fn test_git_file_is_boundary_for_worktree() {
         let tmp = tempdir().unwrap();
         let worktree = tmp.path().join("worktree");
@@ -671,6 +679,7 @@ mod tests {
 
     /// 用例 4：非 git 且项目在 `$HOME` 之下 → 止于 `$HOME`（该层含在内）。
     #[test]
+    #[serial]
     fn test_non_git_under_home_stops_at_home_inclusive() {
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -692,6 +701,7 @@ mod tests {
 
     /// 用例 5：非 git 且项目不在 `$HOME` 之下 → 不向上，只加载项目层。
     #[test]
+    #[serial]
     fn test_project_outside_home_does_not_walk_up() {
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -712,6 +722,7 @@ mod tests {
 
     /// 用例 6：`$HOME` 不可解析 → 只加载项目层。
     #[test]
+    #[serial]
     fn test_unresolvable_home_loads_only_project_layer() {
         let tmp = tempdir().unwrap();
         let parent = tmp.path().join("a");
@@ -730,6 +741,7 @@ mod tests {
 
     /// 用例 7：祖先链函数可复用——输出为祖先目录列表（近先远后，均为目录）。
     #[test]
+    #[serial]
     fn test_ancestor_chain_resolver_is_reusable() {
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -749,6 +761,7 @@ mod tests {
 
     /// 用例 8：全局 AGENTS.md 通道不受边界改动影响（与向上遍历正交）。
     #[test]
+    #[serial]
     fn test_global_agents_md_channel_unchanged() {
         let tmp = tempdir().unwrap();
         let project = tmp.path().join("proj");

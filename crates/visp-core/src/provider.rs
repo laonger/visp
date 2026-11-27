@@ -74,6 +74,9 @@ pub enum ChatEvent {
 ///
 /// 继承 [`std::any::Any`] 以便调用方（如 visp-llm 工厂测试）对 trait 对象
 /// 做具体类型 downcast；所有实现类型均为 `'static`。
+// async-trait 生成的 boxed Future 返回值已自带 must_use，此处会触发
+// clippy::double_must_use（clippy 1.99），对 trait 整体豁免。
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait LlmProvider: Send + Sync + std::any::Any {
     /// 流式对话

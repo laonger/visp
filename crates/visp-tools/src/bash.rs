@@ -14,23 +14,6 @@ const BLOCKED_COMMANDS: &[&str] = &["sudo", "rm -rf /", "chmod 777", "chmod 7777
 /// 词边界匹配，避免误伤 sshd、rsyncd 等无关词。
 const APPROVAL_REQUIRED_COMMANDS: &[&str] = &["ssh", "scp", "rsync"];
 
-/// Kill a timed-out child and reap it.
-///
-/// On Unix the child runs in its own process group (see `shell_command`), so
-/// the entire group is SIGKILLed: some shells fork() instead of exec()-ing the
-/// command, and killing only the shell would orphan grandchildren (e.g.
-/// `sleep 61` keeps running for its full duration). `start_kill` is kept as a
-/// fallback in case the child is somehow not in the expected group.
-async fn kill_child(child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // process_group(0) made the child a group leader, so pgid == pid.
-        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-    }
-    let _ = child.start_kill();
-    let _ = child.wait().await;
-}
-
 /// Bash 命令执行工具，支持 per-tool 配置
 pub struct Bash {
     blocked_commands: Vec<String>,

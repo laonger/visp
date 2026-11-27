@@ -172,32 +172,6 @@ fn parse_esbuild_bin() -> Option<String> {
     parse_esbuild_bin_from(&std::env::args().collect::<Vec<_>>())
 }
 
-/// Wait for the process-level shutdown signal supported by the host OS.
-///
-/// Unix can receive SIGTERM from the desktop launcher, while Windows only
-/// exposes Ctrl+C through Tokio's portable signal API. The desktop launcher
-/// uses taskkill for the Windows close path.
-#[cfg(unix)]
-async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("SIGINT received, stopping server");
-        }
-        _ = sigterm.recv() => {
-            tracing::info!("SIGTERM received, stopping server");
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
-    tokio::signal::ctrl_c().await?;
-    tracing::info!("Ctrl+C received, stopping server");
-    Ok(())
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 0. If --config-dir is given, enter exclusive config mode: all config
