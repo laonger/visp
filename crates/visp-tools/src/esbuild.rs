@@ -97,18 +97,22 @@ impl Tool for RunEsbuildTool {
             Some(o) if !o.trim().is_empty() => o,
             _ => return ToolResult::error("Missing required parameter: outfile"),
         };
-        let title = arguments
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Web Game");
         let minify = arguments
             .get("minify")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // test 模式：显式 test 参数优先；否则根据 outfile 路径自动推断
+        // （outfile 以 test/ 开头 → 测试页）。避免 agent 忘记传 test:true
+        // 导致测试页用了 boot() 入口而报 ReferenceError。
         let is_test = arguments
             .get("test")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+            .unwrap_or_else(|| is_test_outfile(outfile));
+        let title = arguments
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(if is_test { "逻辑测试" } else { "Web Game" });
 
         if self.esbuild_bin.as_os_str().is_empty() {
             return ToolResult::error(
@@ -153,8 +157,16 @@ impl Tool for RunEsbuildTool {
             return ToolResult::error("esbuild produced empty output");
         }
 
-        // 注入 HTML 模板并写文件
+        // 注入 HTML 模板并写文件（自动创建输出目录，避免 test/ 目录不存在报错）
         let html = build_html(&bundle, title, is_test);
+        if let Some(parent) = out_path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return ToolResult::error(format!(
+                "failed to create output dir {}: {e}",
+                parent.display()
+            ));
+        }
         if let Err(e) = std::fs::write(&out_path, html) {
             return ToolResult::error(format!("failed to write {}: {e}", out_path.display()));
         }
@@ -169,6 +181,11 @@ impl Tool for RunEsbuildTool {
             bundle.lines().count()
         ))
     }
+}
+
+/// 根据 outfile 路径推断是否为测试页（outfile 以 test/ 开头）。
+fn is_test_outfile(outfile: &str) -> bool {
+    outfile.trim_start_matches("./").starts_with("test/")
 }
 
 /// 把相对项目根的路径解析为绝对路径。
