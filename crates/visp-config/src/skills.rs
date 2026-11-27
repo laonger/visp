@@ -1,7 +1,7 @@
 //! 内置技能定义与技能加载
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 单个内置技能的数据结构
 pub struct BuiltinSkill {
@@ -276,6 +276,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_empty_dir_still_has_builtins() {
         let tmp = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
@@ -286,6 +287,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_with_skill_file() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
@@ -306,6 +308,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_ignores_non_skill_dirs() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
@@ -323,6 +326,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_global_skills_loaded() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
@@ -353,6 +357,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_project_overrides_global() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
@@ -390,6 +395,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_both_project_and_global() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
@@ -454,6 +460,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_load_skills_visp_game_overrides_project_and_global() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
@@ -516,6 +523,40 @@ mod tests {
     }
 
     #[test]
+    #[serial]
+    fn test_load_skills_respects_visp_config_dir() {
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let config_dir = TempDir::new().unwrap();
+
+        // Create a skill under VISP_CONFIG_DIR/skills/
+        let skill_dir = config_dir.path().join("skills").join("config-dir-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let mut f = std::fs::File::create(skill_dir.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: From config dir\n---\n\nContent.\n")
+            .unwrap();
+
+        // Isolate HOME so no real-system skills leak in
+        let orig_home = std::env::var("HOME").ok();
+        unsafe { std::env::set_var("HOME", tmp.path()) };
+        unsafe { std::env::set_var("VISP_CONFIG_DIR", config_dir.path()) };
+        let result = load_skills(tmp.path());
+        unsafe { std::env::remove_var("VISP_CONFIG_DIR") };
+        if let Some(h) = orig_home {
+            unsafe { std::env::set_var("HOME", h) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        assert!(
+            result.contains("config-dir-skill"),
+            "should load skill from VISP_CONFIG_DIR/skills"
+        );
+        assert!(result.contains("From config dir"));
+    }
+
+    #[test]
+    #[serial]
     fn test_load_skills_visp_game_adds_new_skill() {
         use std::io::Write;
         let tmp = TempDir::new().unwrap();
