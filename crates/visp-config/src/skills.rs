@@ -12,30 +12,11 @@ pub struct BuiltinSkill {
 
 /// 返回所有内置技能
 pub fn builtin_skills() -> &'static [BuiltinSkill] {
-    &[BuiltinSkill {
-        name: "delegation-workflow",
-        description: "Prefer this workflow for code exploration and implementation tasks.",
-        content: concat!(
-            "## When to Delegate (PREFERRED)\n",
-            "\n",
-            "**Prefer delegation over doing it yourself.** Delegate when the task involves:\n",
-            "\n",
-            "- Searching or exploring the codebase → `explorer`\n",
-            "- Making code changes (edit, write, refactor, fix) → `fixer`\n",
-            "\n",
-            "## When NOT to Delegate\n",
-            "\n",
-            "- Reading a single file with a known path → use `read_file` directly\n",
-            "- Running build/test/git commands → use `bash` directly\n",
-            "- Quick symbol lookup → use `codegraph_*` tools directly\n",
-            "\n",
-            "## Delegation Workflow\n",
-            "\n",
-            "1. **Explore**: delegate to `explorer` to gather context\n",
-            "2. **Implement**: delegate to `fixer` with the gathered context\n",
-            "3. **Review**: verify sub-agent results before proceeding\n",
-        ),
-    }]
+    // 无内建 skill：skill 体系完全由文件层掌控（项目 .visp/skills / 全局配置目录 skills / visp-game skills）。
+    // 历史：曾内建 "delegation-workflow"（通用 AI 委托流程），但它在 VISP_CONFIG_DIR 重定向下仍恒存在，
+    // 与 run_home 的游戏开发 skill 体系（technical-design/work-plan/building/testing）竞争且无法被同名覆盖，
+    // 诱导主 agent 偏离游戏专属流程（f40 实测调用 4 次）。移除后 skill 单一来源为文件层。
+    &[]
 }
 
 /// 按名称查找内置技能
@@ -210,9 +191,10 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_skills_non_empty() {
+    fn test_builtin_skills_empty() {
+        // 无内建 skill：skill 体系完全由文件层掌控（避免 builtin 与 run_home 游戏流程竞争）
         let skills = builtin_skills();
-        assert!(!skills.is_empty());
+        assert!(skills.is_empty());
     }
 
     #[test]
@@ -224,10 +206,9 @@ mod tests {
     }
 
     #[test]
-    fn test_find_builtin_skill_exists() {
-        let skill = find_builtin_skill("delegation-workflow");
-        assert!(skill.is_some());
-        assert_eq!(skill.unwrap().name, "delegation-workflow");
+    fn test_find_builtin_skill_none_after_removal() {
+        // delegation-workflow 已从 builtin 移除（回归：曾内建并诱导主 agent 偏离游戏流程）
+        assert!(find_builtin_skill("delegation-workflow").is_none());
     }
 
     #[test]
@@ -236,10 +217,13 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_skill_content_contains_workflow() {
-        let skill = find_builtin_skill("delegation-workflow").unwrap();
-        assert!(skill.content.contains("PREFERRED"));
-        assert!(skill.content.contains("Delegation Workflow"));
+    fn test_builtin_skill_no_delegation_workflow() {
+        // 回归：builtin 中不存在任何诱导性委托流程 skill（delegation-workflow 已移除）
+        assert!(
+            builtin_skills()
+                .iter()
+                .all(|s| !s.content.contains("PREFERRED"))
+        );
     }
 
     #[test]
@@ -277,13 +261,20 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_load_skills_empty_dir_still_has_builtins() {
+    fn test_load_skills_empty_dir_no_builtins() {
         let tmp = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
-        // No skills dir → only built-in skills
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
-        assert!(result.contains("delegation-workflow"));
-        assert!(result.contains("Available Skills"));
+        // 无技能目录且无内建 skill → 无 "Available Skills" 段（builtin 已移除，skill 完全来自文件层）
+        let orig_home = std::env::var("HOME").ok();
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let result = load_skills(tmp.path());
+        if let Some(h) = orig_home {
+            unsafe { std::env::set_var("HOME", h) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+        assert!(!result.contains("delegation-workflow"));
+        assert!(!result.contains("Available Skills"));
     }
 
     #[test]
@@ -522,38 +513,6 @@ mod tests {
         assert!(result.contains("my-tool"), "should contain the skill name");
     }
 
-    #[test]
-    #[serial]
-    fn test_load_skills_respects_visp_config_dir() {
-        use std::io::Write;
-        let tmp = TempDir::new().unwrap();
-        let config_dir = TempDir::new().unwrap();
-
-        // Create a skill under VISP_CONFIG_DIR/skills/
-        let skill_dir = config_dir.path().join("skills").join("config-dir-skill");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        let mut f = std::fs::File::create(skill_dir.join("SKILL.md")).unwrap();
-        f.write_all(b"---\ndescription: From config dir\n---\n\nContent.\n")
-            .unwrap();
-
-        // Isolate HOME so no real-system skills leak in
-        let orig_home = std::env::var("HOME").ok();
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        unsafe { std::env::set_var("VISP_CONFIG_DIR", config_dir.path()) };
-        let result = load_skills(tmp.path());
-        unsafe { std::env::remove_var("VISP_CONFIG_DIR") };
-        if let Some(h) = orig_home {
-            unsafe { std::env::set_var("HOME", h) };
-        } else {
-            unsafe { std::env::remove_var("HOME") };
-        }
-
-        assert!(
-            result.contains("config-dir-skill"),
-            "should load skill from VISP_CONFIG_DIR/skills"
-        );
-        assert!(result.contains("From config dir"));
-    }
 
     #[test]
     #[serial]
