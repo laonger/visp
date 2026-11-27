@@ -47,7 +47,11 @@ pub fn find_builtin_skill(name: &str) -> Option<&'static BuiltinSkill> {
 /// 每个技能目录下需有 `SKILL.md` 文件。
 /// 项目级技能优先级高于全局级（同名时项目技能覆盖全局技能）。
 pub fn load_skills(project_path: &Path) -> String {
-    load_skills_inner(project_path, crate::path::skills_dir_global())
+    load_skills_inner(
+        project_path,
+        crate::path::skills_dir_global(),
+        crate::path::skills_dir_visp_game(),
+    )
 }
 
 /// 与 `load_skills` 相同，但允许指定全局技能目录（用于测试隔离）。
@@ -55,7 +59,11 @@ pub fn load_skills(project_path: &Path) -> String {
 /// 全局技能目录默认由 `crate::path::skills_dir_global()` 解析，该函数基于
 /// `global_config_dir()`，因此 `VISP_CONFIG_DIR`（`--config-dir` CLI 参数）
 /// 会生效，而不是硬编码 `~/.config/visp`。
-fn load_skills_inner(project_path: &Path, global_skills_dir: Option<PathBuf>) -> String {
+fn load_skills_inner(
+    project_path: &Path,
+    global_skills_dir: Option<PathBuf>,
+    visp_game_skills_dir: Option<PathBuf>,
+) -> String {
     let mut seen_names = HashSet::new();
     let mut sections = Vec::new();
 
@@ -73,12 +81,17 @@ fn load_skills_inner(project_path: &Path, global_skills_dir: Option<PathBuf>) ->
 
     // 1. Project skills (higher priority)
     let project_dir = crate::path::skills_dir_project(project_path);
-    load_skills_from_dir(&project_dir, &mut seen_names, &mut sections);
+    load_skills_from_dir(&project_dir, &mut seen_names, &mut sections, false);
 
     // 2. Global skills (lower priority, skipped if project already has same name)
     //    路径来自 skills_dir_global()，遵循 VISP_CONFIG_DIR。
     if let Some(global_dir) = global_skills_dir {
-        load_skills_from_dir(&global_dir, &mut seen_names, &mut sections);
+        load_skills_from_dir(&global_dir, &mut seen_names, &mut sections, false);
+    }
+
+    // 3. visp-game skills (highest priority, overrides project and global on name clash)
+    if let Some(game_dir) = visp_game_skills_dir {
+        load_skills_from_dir(&game_dir, &mut seen_names, &mut sections, true);
     }
 
     if sections.is_empty() {
@@ -93,9 +106,17 @@ fn load_skills_inner(project_path: &Path, global_skills_dir: Option<PathBuf>) ->
 }
 
 /// 从单个技能目录加载技能。
-/// `seen_names` 跟踪已加载的技能名，同名跳过（用于项目优先级覆盖全局）。
+/// `seen_names` 跟踪已加载的技能名。
+/// - `override_existing = false`（默认优先级语义）：同名跳过（先加载的优先）。
+/// - `override_existing = true`（visp-game 最高优先级语义）：同名时移除旧条目，替换为新条目。
+///
 /// `sections` 追加加载到的技能格式化片段。
-fn load_skills_from_dir(dir: &Path, seen_names: &mut HashSet<String>, sections: &mut Vec<String>) {
+fn load_skills_from_dir(
+    dir: &Path,
+    seen_names: &mut HashSet<String>,
+    sections: &mut Vec<String>,
+    override_existing: bool,
+) {
     if !dir.is_dir() {
         return;
     }
@@ -115,8 +136,12 @@ fn load_skills_from_dir(dir: &Path, seen_names: &mut HashSet<String>, sections: 
             Some(n) => n.to_string_lossy().to_string(),
             None => continue,
         };
-        // 同名跳过（项目级已加载的优先）
-        if !seen_names.insert(skill_name.clone()) {
+        let section_prefix = format!("### {skill_name}\n");
+        if override_existing {
+            // 覆盖模式：移除所有已存在的同名条目（替换为 visp-game 版本）
+            sections.retain(|s| !s.starts_with(&section_prefix));
+        } else if !seen_names.insert(skill_name.clone()) {
+            // 同名跳过（先前加载的优先）
             continue;
         }
         let skill_file = path.join("SKILL.md");
@@ -255,7 +280,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         // No skills dir → only built-in skills
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)));
+        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
         assert!(result.contains("delegation-workflow"));
         assert!(result.contains("Available Skills"));
     }
@@ -273,7 +298,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)));
+        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
         assert!(result.contains("my-skill"));
         assert!(result.contains("A custom skill"));
         assert!(!result.contains("Do something useful.")); // body 不应包含在提示词中
@@ -293,7 +318,7 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join(".visp").join("skills").join("not-a-skill"))
             .unwrap();
 
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)));
+        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
         assert!(result.contains("my-skill"));
     }
 
@@ -315,7 +340,7 @@ mod tests {
         f.write_all(b"---\ndescription: A global skill\n---\n\nDo stuff.\n")
             .unwrap();
 
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)));
+        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
         assert!(
             result.contains("global-tool"),
             "should contain global skill"
@@ -352,7 +377,7 @@ mod tests {
         f.write_all(b"---\ndescription: Global version\n---\n\nGlobal content.\n")
             .unwrap();
 
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)));
+        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
         assert!(
             result.contains("Project version"),
             "should use project version description"
@@ -389,7 +414,7 @@ mod tests {
         f.write_all(b"---\ndescription: Global only\n---\n\nContent.\n")
             .unwrap();
 
-        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)));
+        let result = load_skills_inner(tmp.path(), Some(home_global_skills_dir(&home)), None);
         assert!(
             result.contains("proj-skill"),
             "should contain project skill"
@@ -426,5 +451,102 @@ mod tests {
             "global skills must honor VISP_CONFIG_DIR, got: {result}"
         );
         assert!(result.contains("From config dir"));
+    }
+
+    #[test]
+    fn test_load_skills_visp_game_overrides_project_and_global() {
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+
+        // Create project skill
+        let project_skill = tmp.path().join(".visp").join("skills").join("my-tool");
+        std::fs::create_dir_all(&project_skill).unwrap();
+        let mut f = std::fs::File::create(project_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Project version\n---\n\nProject content.\n")
+            .unwrap();
+
+        // Create global skill with same name
+        let global_skill = home
+            .path()
+            .join(".config")
+            .join("visp")
+            .join("skills")
+            .join("my-tool");
+        std::fs::create_dir_all(&global_skill).unwrap();
+        let mut f = std::fs::File::create(global_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Global version\n---\n\nGlobal content.\n")
+            .unwrap();
+
+        // Create visp-game skill with same name (highest priority)
+        let game_skill = home
+            .path()
+            .join(".config")
+            .join("visp-game")
+            .join("skills")
+            .join("my-tool");
+        std::fs::create_dir_all(&game_skill).unwrap();
+        let mut f = std::fs::File::create(game_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Game version\n---\n\nGame content.\n")
+            .unwrap();
+
+        let result = load_skills_inner(
+            tmp.path(),
+            Some(home_global_skills_dir(&home)),
+            Some(
+                home.path()
+                    .join(".config")
+                    .join("visp-game")
+                    .join("skills"),
+            ),
+        );
+        assert!(
+            result.contains("Game version"),
+            "should use visp-game version description"
+        );
+        assert!(
+            !result.contains("Project version"),
+            "should NOT contain project version description"
+        );
+        assert!(
+            !result.contains("Global version"),
+            "should NOT contain global version description"
+        );
+        assert!(result.contains("my-tool"), "should contain the skill name");
+    }
+
+    #[test]
+    fn test_load_skills_visp_game_adds_new_skill() {
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+
+        // visp-game skill with unique name
+        let game_skill = home
+            .path()
+            .join(".config")
+            .join("visp-game")
+            .join("skills")
+            .join("game-only-skill");
+        std::fs::create_dir_all(&game_skill).unwrap();
+        let mut f = std::fs::File::create(game_skill.join("SKILL.md")).unwrap();
+        f.write_all(b"---\ndescription: Game only\n---\n\nContent.\n")
+            .unwrap();
+
+        let result = load_skills_inner(
+            tmp.path(),
+            Some(home_global_skills_dir(&home)),
+            Some(
+                home.path()
+                    .join(".config")
+                    .join("visp-game")
+                    .join("skills"),
+            ),
+        );
+        assert!(
+            result.contains("game-only-skill"),
+            "should contain visp-game skill"
+        );
+        assert!(result.contains("Game only"));
     }
 }

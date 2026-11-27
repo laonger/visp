@@ -114,6 +114,23 @@ fn build_ruleset(
 ) -> std::io::Result<RuleSet> {
     let mut files = Vec::new();
 
+    // 0. visp-game（最高优先级）：AGENTS.md + rules/，位于所有其他源之前
+    if let Some(game_agents) = crate::path::visp_game_agents_md()
+        && game_agents.is_file()
+        && let Ok(content) = std::fs::read_to_string(&game_agents)
+    {
+        let header = format!("Instructions from: {}", game_agents.display());
+        files.push(RuleFile {
+            path: game_agents,
+            content: format!("{header}\n{content}"),
+        });
+    }
+    if let Some(game_rules) = crate::path::rules_dir_visp_game()
+        && game_rules.is_dir()
+    {
+        collect_rules(&game_rules, &mut files)?;
+    }
+
     // 1. AGENTS.md from project directory upward (bounded, closest first)
     for md in discover_agents_md(project_path, home) {
         if let Ok(content) = std::fs::read_to_string(&md) {
@@ -203,6 +220,7 @@ fn has_always_apply_true(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
     use std::fs;
     use tempfile::tempdir;
 
@@ -725,5 +743,97 @@ mod tests {
             rules.find("项目 AGENTS").unwrap() < rules.find("全局 AGENTS").unwrap(),
             "项目/祖先 AGENTS 应先于全局通道"
         );
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_rules_highest_priority() {
+        // visp-game 目录配置优先级最高：位于所有其他源之前
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+
+        // 全局规则 ~/.config/visp/rules/
+        let global_rules = home.path().join(".config").join("visp").join("rules");
+        fs::create_dir_all(&global_rules).unwrap();
+        fs::write(
+            global_rules.join("a.md"),
+            "alwaysApply: true\n# Global rule",
+        )
+        .unwrap();
+
+        // visp-game 规则 ~/.config/visp-game/rules/
+        let game_rules = home.path().join(".config").join("visp-game").join("rules");
+        fs::create_dir_all(&game_rules).unwrap();
+        fs::write(game_rules.join("a.md"), "alwaysApply: true\n# Game rule").unwrap();
+
+        // visp-game AGENTS.md
+        fs::write(
+            home.path()
+                .join(".config")
+                .join("visp-game")
+                .join("AGENTS.md"),
+            "<Role>Game agent role</Role>",
+        )
+        .unwrap();
+
+        // 设置 HOME 指向临时目录
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let engine = RuleEngine::new(dir.path()).unwrap();
+        // 恢复 HOME
+        // safety: 同上
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        let rules = engine.get_active_rules();
+        assert!(rules.contains("# Game rule"));
+        assert!(rules.contains("Game agent role"));
+        assert!(rules.contains("# Global rule"));
+
+        // visp-game 内容应排在全局之前（最高优先级）
+        let game_pos = rules.find("# Game rule").unwrap();
+        let game_agents_pos = rules.find("Game agent role").unwrap();
+        let global_pos = rules.find("# Global rule").unwrap();
+        assert!(game_agents_pos < global_pos);
+        assert!(game_pos < global_pos);
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_rules_absent_keeps_existing_order() {
+        // 无 visp-game 目录：保持原有顺序（项目 AGENTS.md < 全局 rules）
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+
+        fs::write(dir.path().join("AGENTS.md"), "<Role>Project role</Role>").unwrap();
+
+        let global_rules = home.path().join(".config").join("visp").join("rules");
+        fs::create_dir_all(&global_rules).unwrap();
+        fs::write(
+            global_rules.join("a.md"),
+            "alwaysApply: true\n# Global rule",
+        )
+        .unwrap();
+
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let engine = RuleEngine::new(dir.path()).unwrap();
+        // 恢复 HOME
+        // safety: 同上
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        let rules = engine.get_active_rules();
+        let project_pos = rules.find("Project role").unwrap();
+        let global_pos = rules.find("# Global rule").unwrap();
+        assert!(project_pos < global_pos);
     }
 }

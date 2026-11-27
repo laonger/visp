@@ -1,10 +1,20 @@
 use std::path::Path;
 
 /// 按优先级加载系统 prompt 模板：
-/// 1. 项目目录 `.visp/system-prompt.md`
-/// 2. 全局配置 `~/.config/visp/system-prompt.md`
-/// 3. 内置默认
+/// 1. visp-game 配置 `~/.config/visp-game/system-prompt.md`（最高优先级）
+/// 2. 项目目录 `.visp/system-prompt.md`
+/// 3. 全局配置 `~/.config/visp/system-prompt.md`
+/// 4. 内置默认
 pub fn load_system_prompt_template(project_path: &Path) -> String {
+    // Priority 0: visp-game ~/.config/visp-game/system-prompt.md (highest)
+    if let Some(game_prompt) = crate::path::system_prompt_visp_game()
+        && game_prompt.is_file()
+        && let Ok(content) = std::fs::read_to_string(&game_prompt)
+        && !content.trim().is_empty()
+    {
+        return content;
+    }
+
     // Priority 1: project .visp/system-prompt.md
     let project_prompt = crate::path::system_prompt_project(project_path);
     if project_prompt.is_file()
@@ -107,10 +117,69 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = concat!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     #[test]
     fn test_default_prompt_contains_role() {
         assert!(DEFAULT_SYSTEM_PROMPT.contains("visp"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_prompt_highest_priority() {
+        // visp-game system-prompt.md 优先级最高，覆盖项目级与全局
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+
+        // 项目级 prompt
+        let project_dir = tmp.path().join(".visp");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(project_dir.join("system-prompt.md"), "Project prompt").unwrap();
+
+        // visp-game prompt
+        let game_dir = home.path().join(".config").join("visp-game");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("system-prompt.md"), "Game prompt").unwrap();
+
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let result = load_system_prompt_template(tmp.path());
+        // 恢复 HOME
+        // safety: 同上
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        assert_eq!(result, "Game prompt");
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_prompt_absent_uses_project() {
+        // 无 visp-game prompt：项目级生效
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+
+        let project_dir = tmp.path().join(".visp");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(project_dir.join("system-prompt.md"), "Project prompt").unwrap();
+
+        let original_home = std::env::var("HOME").ok();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let result = load_system_prompt_template(tmp.path());
+        // 恢复 HOME
+        // safety: 同上
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+
+        assert_eq!(result, "Project prompt");
     }
 
     #[test]

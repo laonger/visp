@@ -72,12 +72,37 @@ impl WebFetch {
             .unwrap_or_default()
     }
 
+    /// 加载 visp-game 白名单配置 ~/.config/visp-game/webfetch.toml
+    async fn load_visp_game_config() -> Vec<String> {
+        let config_path = match visp_config::path::webfetch_toml_visp_game() {
+            Some(p) => p,
+            None => return Vec::new(),
+        };
+        let content = match tokio::fs::read_to_string(&config_path).await {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
+        let value: toml::Value = match toml::from_str(&content) {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        };
+        value
+            .get("allow_domains")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// 检查域名是否在白名单中（精确匹配）
     fn host_in_allow_list(host: &str, allow_domains: &[String]) -> bool {
         allow_domains.iter().any(|d| d == host)
     }
 
-    /// 检查域名是否在 daemon 或项目级白名单中
+    /// 检查域名是否在 daemon、项目级或 visp-game 白名单中
     async fn is_url_allowed(&self, url: &str, project_dir: &Path) -> bool {
         let parsed = match reqwest::Url::parse(url) {
             Ok(u) => u,
@@ -95,7 +120,13 @@ impl WebFetch {
 
         // 检查项目级白名单
         let project_domains = Self::load_project_config(project_dir).await;
-        Self::host_in_allow_list(&host, &project_domains)
+        if Self::host_in_allow_list(&host, &project_domains) {
+            return true;
+        }
+
+        // 检查 visp-game 白名单
+        let game_domains = Self::load_visp_game_config().await;
+        Self::host_in_allow_list(&host, &game_domains)
     }
 
     /// URL 协议校验

@@ -149,6 +149,57 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// visp-game 配置目录根（最高优先级配置层）。
+///
+/// 优先级：
+/// 1. 环境变量 `VISP_GAME_CONFIG_DIR`
+/// 2. `~/.config/visp-game`（默认）
+///
+/// 该目录下的配置覆盖所有其他配置源（全局 + 项目级）。
+pub fn visp_game_config_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("VISP_GAME_CONFIG_DIR")
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir));
+    }
+    home_dir().map(|h| h.join(".config").join("visp-game"))
+}
+
+/// 返回 `~/.config/visp-game/daemon.toml`
+pub fn daemon_toml_visp_game() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("daemon.toml"))
+}
+
+/// 返回 `~/.config/visp-game/rules`
+pub fn rules_dir_visp_game() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("rules"))
+}
+
+/// 返回 `~/.config/visp-game/skills`
+pub fn skills_dir_visp_game() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("skills"))
+}
+
+/// 返回 `~/.config/visp-game/agents`
+pub fn agents_dir_visp_game() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("agents"))
+}
+
+/// 返回 `~/.config/visp-game/system-prompt.md`
+pub fn system_prompt_visp_game() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("system-prompt.md"))
+}
+
+/// 返回 `~/.config/visp-game/AGENTS.md`
+pub fn visp_game_agents_md() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("AGENTS.md"))
+}
+
+/// 返回 `~/.config/visp-game/webfetch.toml`
+pub fn webfetch_toml_visp_game() -> Option<PathBuf> {
+    visp_game_config_dir().map(|d| d.join("webfetch.toml"))
+}
+
 /// 返回 `~/.config/visp/.startup-error`（daemon 启动失败时写入，launcher 读取后删除）
 pub fn startup_error_file() -> Option<PathBuf> {
     global_config_dir().map(|d| d.join(".startup-error"))
@@ -435,6 +486,107 @@ mod tests {
         set_home(None);
         // When HOME is not set, return the path as-is
         assert_eq!(expand_home("~/foo"), PathBuf::from("~/foo"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_dir() {
+        set_home(Some("/home/user"));
+        unsafe { std::env::remove_var("VISP_GAME_CONFIG_DIR") };
+        assert_eq!(
+            visp_game_config_dir(),
+            Some(PathBuf::from("/home/user/.config/visp-game"))
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_dir_no_home() {
+        set_home(None);
+        unsafe { std::env::remove_var("VISP_GAME_CONFIG_DIR") };
+        assert_eq!(visp_game_config_dir(), None);
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_dir_env_override() {
+        set_home(Some("/home/user"));
+        unsafe { std::env::set_var("VISP_GAME_CONFIG_DIR", "/custom/game-config") };
+        assert_eq!(
+            visp_game_config_dir(),
+            Some(PathBuf::from("/custom/game-config"))
+        );
+        unsafe { std::env::remove_var("VISP_GAME_CONFIG_DIR") };
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_dir_env_empty_falls_back() {
+        set_home(Some("/home/user"));
+        unsafe { std::env::set_var("VISP_GAME_CONFIG_DIR", "") };
+        assert_eq!(
+            visp_game_config_dir(),
+            Some(PathBuf::from("/home/user/.config/visp-game"))
+        );
+        unsafe { std::env::remove_var("VISP_GAME_CONFIG_DIR") };
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_paths() {
+        set_home(Some("/home/user"));
+        unsafe { std::env::remove_var("VISP_GAME_CONFIG_DIR") };
+
+        assert_eq!(
+            daemon_toml_visp_game(),
+            Some(PathBuf::from("/home/user/.config/visp-game/daemon.toml"))
+        );
+        assert_eq!(
+            rules_dir_visp_game(),
+            Some(PathBuf::from("/home/user/.config/visp-game/rules"))
+        );
+        assert_eq!(
+            skills_dir_visp_game(),
+            Some(PathBuf::from("/home/user/.config/visp-game/skills"))
+        );
+        assert_eq!(
+            agents_dir_visp_game(),
+            Some(PathBuf::from("/home/user/.config/visp-game/agents"))
+        );
+        assert_eq!(
+            system_prompt_visp_game(),
+            Some(PathBuf::from(
+                "/home/user/.config/visp-game/system-prompt.md"
+            ))
+        );
+        assert_eq!(
+            visp_game_agents_md(),
+            Some(PathBuf::from("/home/user/.config/visp-game/AGENTS.md"))
+        );
+        assert_eq!(
+            webfetch_toml_visp_game(),
+            Some(PathBuf::from("/home/user/.config/visp-game/webfetch.toml"))
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_paths_env_override() {
+        set_home(Some("/home/user"));
+        unsafe { std::env::set_var("VISP_GAME_CONFIG_DIR", "/custom/game") };
+        assert_eq!(
+            daemon_toml_visp_game(),
+            Some(PathBuf::from("/custom/game/daemon.toml"))
+        );
+        assert_eq!(
+            rules_dir_visp_game(),
+            Some(PathBuf::from("/custom/game/rules"))
+        );
+        assert_eq!(
+            skills_dir_visp_game(),
+            Some(PathBuf::from("/custom/game/skills"))
+        );
+        unsafe { std::env::remove_var("VISP_GAME_CONFIG_DIR") };
     }
 
     #[test]

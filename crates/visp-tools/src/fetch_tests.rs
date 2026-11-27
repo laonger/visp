@@ -254,6 +254,54 @@ async fn test_load_project_config_not_exists() {
     assert!(domains.is_empty());
 }
 
+// ── visp-game 配置加载 ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_load_visp_game_config_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let game_dir = home.path().join(".config").join("visp-game");
+    tokio::fs::create_dir_all(&game_dir).await.unwrap();
+    tokio::fs::write(
+        game_dir.join("webfetch.toml"),
+        r#"allow_domains = ["game.local", "api.game-platform.example.com"]"#,
+    )
+    .await
+    .unwrap();
+
+    let original_home = std::env::var("HOME").ok();
+    // safety: 测试中单线程执行，env var 操作安全
+    unsafe { std::env::set_var("HOME", home.path()) };
+    let domains = WebFetch::load_visp_game_config().await;
+    // 恢复 HOME
+    // safety: 同上
+    if let Some(home) = original_home {
+        unsafe { std::env::set_var("HOME", &home) };
+    } else {
+        unsafe { std::env::remove_var("HOME") };
+    }
+
+    assert_eq!(domains, vec!["game.local", "api.game-platform.example.com"]);
+}
+
+#[tokio::test]
+async fn test_load_visp_game_config_not_exists() {
+    let home = tempfile::tempdir().unwrap();
+
+    let original_home = std::env::var("HOME").ok();
+    // safety: 测试中单线程执行，env var 操作安全
+    unsafe { std::env::set_var("HOME", home.path()) };
+    let domains = WebFetch::load_visp_game_config().await;
+    // 恢复 HOME
+    // safety: 同上
+    if let Some(home) = original_home {
+        unsafe { std::env::set_var("HOME", &home) };
+    } else {
+        unsafe { std::env::remove_var("HOME") };
+    }
+
+    assert!(domains.is_empty());
+}
+
 // ── 完整工具执行（仅测错误路径，不发起 HTTP）────────────────────────
 
 #[tokio::test]

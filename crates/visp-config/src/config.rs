@@ -1020,6 +1020,24 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
         }
     }
 
+    // 3.5 加载 visp-game 配置 ~/.config/visp-game/daemon.toml，merge 到已有配置（最高优先级，最后覆盖）
+    //     合并范围与项目级一致：[llm] 全部字段 + [[agent.builtin]]（按 name 字段级合并）
+    if let Some(game_path) = path::daemon_toml_visp_game().filter(|p| p.exists()) {
+        tracing::info!(
+            path = %game_path.display(),
+            "loading visp-game config"
+        );
+        match load_from_file(&game_path) {
+            Ok(game_config) => {
+                merge_llm_sections(&mut config.llm, &game_config.llm);
+                merge_agent_builtins(&mut config.agent.builtin, &game_config.agent.builtin);
+            }
+            Err(e) => {
+                tracing::warn!(path = %game_path.display(), error = %e, "failed to load visp-game config, ignoring");
+            }
+        }
+    }
+
     // 4. 环境变量覆盖（最高优先级，仅在对应的 env var 已设置时生效）
     //    VISP_LISTEN_ADDR -> daemon.listen_addr
     if let Ok(addr) = std::env::var("VISP_LISTEN_ADDR") {
@@ -2315,6 +2333,172 @@ file_max_size_bytes = 256000
         );
         assert_eq!(config.tools.bash_timeout_secs, 30);
         assert_eq!(config.agent.soft_limit, 5);
+    }
+
+    /// 在临时 HOME 下写入 global 配置 + visp-game 配置，执行 `load_config(None)`。
+    /// 测试期间设置/清理 env vars，结束后恢复原值。
+    /// 返回 (config, tmp_dir)，tmp_dir 在调用方存活期间有效。
+    fn run_load_config_with_game(
+        global_toml: &str,
+        game_toml: Option<&str>,
+        envs: &[(&str, Option<&str>)],
+    ) -> (Result<DaemonConfig, String>, tempfile::TempDir) {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join(".config").join("visp");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("daemon.toml"), global_toml).unwrap();
+
+        // visp-game 配置目录 ~/.config/visp-game/daemon.toml
+        if let Some(game) = game_toml {
+            let game_dir = tmp.path().join(".config").join("visp-game");
+            fs::create_dir_all(&game_dir).unwrap();
+            fs::write(game_dir.join("daemon.toml"), game).unwrap();
+        }
+
+        let original_home = std::env::var("HOME").ok();
+        // 记录并清理全部环境变量覆盖项，再设置本次测试的 env vars
+        const OVERRIDE_VARS: [&str; 5] = [
+            "VISP_LISTEN_ADDR",
+            "RUST_LOG",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "VISP_GAME_CONFIG_DIR",
+        ];
+        let originals: Vec<(String, Option<String>)> = OVERRIDE_VARS
+            .iter()
+            .map(|k| (k.to_string(), std::env::var(k).ok()))
+            .collect();
+        // safety: 测试中单线程执行，env var 操作安全
+        unsafe { std::env::set_var("HOME", tmp.path()) };
+        for (key, _) in &originals {
+            unsafe { std::env::remove_var(key) };
+        }
+        for (key, value) in envs {
+            match value {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+
+        let result = load_config(None);
+
+        // 恢复 env vars 与 HOME
+        // safety: 同上
+        for (key, value) in originals {
+            match value {
+                Some(v) => unsafe { std::env::set_var(&key, v) },
+                None => unsafe { std::env::remove_var(&key) },
+            }
+        }
+        if let Some(home) = original_home {
+            unsafe { std::env::set_var("HOME", &home) };
+        } else {
+            unsafe { std::env::remove_var("HOME") };
+        }
+        (result, tmp)
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_overrides_global() {
+        let global_toml = r#"
+[daemon]
+listen_addr = "0.0.0.0:8080"
+
+[llm]
+[[llm.models]]
+name = "DeepSeek"
+protocol = "ollama"
+model = "deepseek-v4-flash"
+temperature = 0.1
+
+[tools]
+
+[agent]
+"#;
+        let game_toml = r#"
+[daemon]
+listen_addr = "0.0.0.0:9999"
+
+[llm]
+[[llm.models]]
+name = "DeepSeek"
+protocol = "ollama"
+model = "deepseek-v4-flash"
+temperature = 0.9
+
+[tools]
+
+[agent]
+"#;
+        let (result, _tmp) = run_load_config_with_game(global_toml, Some(game_toml), &[]);
+        let config = result.unwrap();
+        // visp-game 覆盖全局：同 name 模型的 temperature 取 visp-game 值
+        assert_eq!(config.llm.models[0].temperature, Some(0.9));
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_adds_new_model() {
+        let global_toml = r#"
+[daemon]
+listen_addr = "0.0.0.0:8080"
+
+[llm]
+[[llm.models]]
+name = "DeepSeek"
+protocol = "ollama"
+model = "deepseek-v4-flash"
+
+[tools]
+
+[agent]
+"#;
+        let game_toml = r#"
+[daemon]
+listen_addr = "0.0.0.0:9999"
+
+[llm]
+[[llm.models]]
+name = "GameModel"
+protocol = "openai"
+model = "game-special-model"
+
+[tools]
+
+[agent]
+"#;
+        let (result, _tmp) = run_load_config_with_game(global_toml, Some(game_toml), &[]);
+        let config = result.unwrap();
+        // visp-game 新增的模型被追加到列表末尾
+        assert_eq!(config.llm.models.len(), 2);
+        assert_eq!(config.llm.models[1].name, "GameModel");
+    }
+
+    #[test]
+    #[serial]
+    fn test_visp_game_config_absent_keeps_global() {
+        let global_toml = r#"
+[daemon]
+listen_addr = "0.0.0.0:8080"
+
+[llm]
+[[llm.models]]
+name = "DeepSeek"
+protocol = "ollama"
+model = "deepseek-v4-flash"
+temperature = 0.1
+
+[tools]
+
+[agent]
+"#;
+        let (result, _tmp) = run_load_config_with_game(global_toml, None, &[]);
+        let config = result.unwrap();
+        // 无 visp-game 配置：保持全局值
+        assert_eq!(config.llm.models[0].temperature, Some(0.1));
     }
 
     /// Helper: 在临时 HOME 下写入 global 配置并执行 `load_config(None)`。
