@@ -17,6 +17,8 @@ html-to-markdown-rs = "3"
 toml = "0.8"
 tokio-stream.workspace = true
 similar = "2"
+monty-pool = "0.0.21"
+monty-types = "0.0.21"
 
 [dev-dependencies]
 tempfile = "3"

@@ -6,7 +6,7 @@ mod shutdown;
 
 use arc_swap::ArcSwap;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
@@ -30,6 +30,7 @@ use visp_tools::{
     },
     fetch::WebFetch,
     file::{EditFile, ReadFile, WriteFile},
+    python::RunPythonTool,
     search::{Glob, Grep},
 };
 
@@ -96,6 +97,56 @@ fn parse_http_addr() -> Option<String> {
     parse_http_addr_from(&std::env::args().collect::<Vec<_>>())
 }
 
+/// Scan command-line arguments for `--listen-addr <value>` (gRPC listen address).
+///
+/// Returns the value following `--listen-addr`, `None` if the flag is absent
+/// or has no value following it.
+fn parse_listen_addr_from(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--listen-addr" {
+            return iter.next().cloned();
+        }
+    }
+    None
+}
+
+/// Read the `--listen-addr` override from the real process arguments.
+fn parse_listen_addr() -> Option<String> {
+    parse_listen_addr_from(&std::env::args().collect::<Vec<_>>())
+}
+
+/// Scan command-line arguments for `--monty-bin <value>`.
+///
+/// Returns the value following `--monty-bin`, `None` if the flag is absent or
+/// has no value following it.
+fn parse_monty_bin_from(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--monty-bin" {
+            return iter.next().cloned();
+        }
+    }
+    None
+}
+
+/// Read the `--monty-bin` override from the real process arguments.
+fn parse_monty_bin() -> Option<String> {
+    parse_monty_bin_from(&std::env::args().collect::<Vec<_>>())
+}
+
+/// Search PATH for a `monty` executable (fallback when no explicit path).
+fn find_monty_in_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join("monty");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 0. If --config-dir is given, export it as VISP_CONFIG_DIR so that all
@@ -140,6 +191,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Allow the launcher to override the HTTP listen address via CLI flag.
     if let Some(addr) = parse_http_addr() {
         config.daemon.http_listen_addr = addr;
+    }
+    // Allow the launcher to override the gRPC listen address via CLI flag
+    // (desktop allocates a free port so leftover daemons can't collide on
+    // the fixed default 50051).
+    if let Some(addr) = parse_listen_addr() {
+        config.daemon.listen_addr = addr;
     }
 
     // 2. Init observability (tracing subscriber stack)
@@ -285,6 +342,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tool_registry
         .register(Arc::new(visp_tools::capture::CaptureGamePreviewTool))
         .map_err(|e| format!("register capture_game_preview: {e}"))?;
+
+    // ── Python 沙箱工具（monty 解释器 worker 池）──
+    // monty_bin 解析优先级：--monty-bin CLI（desktop 打包路径）> daemon.toml
+    // [tool.run_python] monty_bin > PATH 查找。均缺失时留空，执行时报错。
+    let monty_bin = parse_monty_bin()
+        .map(PathBuf::from)
+        .or_else(|| {
+            config
+                .tool
+                .get("run_python")
+                .and_then(|v| v.get("monty_bin"))
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+        })
+        .or_else(find_monty_in_path)
+        .unwrap_or_default();
+    if monty_bin.as_os_str().is_empty() {
+        tracing::warn!("monty binary not configured; run_python tool will fail at execution");
+    } else {
+        tracing::info!(monty_bin = %monty_bin.display(), "run_python tool configured");
+    }
+    tool_registry
+        .register(Arc::new(RunPythonTool::from_toml(
+            config.tool.get("run_python"),
+            monty_bin,
+        )))
+        .map_err(|e| format!("register run_python: {e}"))?;
 
     let tool_registry = Arc::new(tool_registry);
 

@@ -23,13 +23,18 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![get_server_url])
         .setup(|app| {
-            // 1. Find available port
+            // 1. Find available ports. The HTTP port starts at 8080; the gRPC
+            //    port starts at 50051. Both must be free — leftover daemons
+            //    holding the fixed gRPC default would otherwise make the
+            //    spawned daemon fail to serve.
             let port = port::find_available_port(8080, 10).expect("Failed to find available port");
+            let grpc_port =
+                port::find_available_port(50051, 10).expect("Failed to find available gRPC port");
 
             // 2. Spawn daemon (release mode locates bundled binaries via the
             //    Tauri resource dir; dev mode uses the cargo target dir)
             let resource_dir = app.path().resource_dir().ok();
-            let child = daemon::spawn_daemon(port, resource_dir.as_deref())
+            let child = daemon::spawn_daemon(port, grpc_port, resource_dir.as_deref())
                 .expect("Failed to spawn visp-daemon");
 
             let server_url = format!("http://127.0.0.1:{port}");

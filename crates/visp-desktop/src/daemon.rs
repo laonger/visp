@@ -93,18 +93,69 @@ pub fn resolve_run_home_dir(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     }
 }
 
+/// Resolve the path to the monty worker binary (run_python tool's sandbox
+/// interpreter).
+///
+/// - Dev mode: `crates/visp-desktop/binaries/monty` (build.rs installs it)
+/// - Release mode: use the Tauri resource dir (bundled binary under Resources/binaries/)
+pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if cfg!(debug_assertions) {
+        // Dev mode: build.rs ensures the monty binary lives in binaries/.
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let binary = manifest_dir.join("binaries").join("monty");
+        if binary.exists() {
+            Ok(binary)
+        } else {
+            Err(format!(
+                "monty binary not found at {}. Run `cargo build -p visp-desktop` first.",
+                binary.display()
+            ))
+        }
+    } else {
+        // Release mode: the monty binary is bundled under Resources/binaries/.
+        let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
+        let binary = resource_dir.join("binaries").join("monty");
+        if binary.exists() {
+            Ok(binary)
+        } else {
+            Err(format!("monty binary not found at {}", binary.display()))
+        }
+    }
+}
+
 /// Build the command-line arguments for visp-daemon.
-fn build_daemon_args(port: u16, config_dir: Option<&Path>) -> Vec<String> {
-    let mut args = vec!["--http-addr".to_string(), format!("127.0.0.1:{port}")];
+///
+/// `grpc_port` is passed as `--listen-addr` so leftover daemons holding the
+/// default gRPC port (50051) can't make the spawned daemon fail to serve.
+fn build_daemon_args(
+    port: u16,
+    grpc_port: u16,
+    config_dir: Option<&Path>,
+    monty_bin: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--http-addr".to_string(),
+        format!("127.0.0.1:{port}"),
+        "--listen-addr".to_string(),
+        format!("[::1]:{grpc_port}"),
+    ];
     if let Some(dir) = config_dir {
         args.push("--config-dir".to_string());
         args.push(dir.to_string_lossy().to_string());
     }
+    if let Some(bin) = monty_bin {
+        args.push("--monty-bin".to_string());
+        args.push(bin.to_string_lossy().to_string());
+    }
     args
 }
 
-/// Spawn the visp-daemon subprocess with the given HTTP port.
-pub fn spawn_daemon(port: u16, resource_dir: Option<&Path>) -> Result<Child, String> {
+/// Spawn the visp-daemon subprocess with the given HTTP and gRPC ports.
+pub fn spawn_daemon(
+    port: u16,
+    grpc_port: u16,
+    resource_dir: Option<&Path>,
+) -> Result<Child, String> {
     let binary = resolve_daemon_binary(resource_dir)?;
 
     // Resolve the run_home directory and pass it as --config-dir so the
@@ -115,7 +166,15 @@ pub fn spawn_daemon(port: u16, resource_dir: Option<&Path>) -> Result<Child, Str
             e
         })
         .ok();
-    let args = build_daemon_args(port, config_dir.as_deref());
+    // Resolve the monty worker binary and pass it as --monty-bin so the
+    // daemon's run_python tool can find the sandbox interpreter.
+    let monty_bin = resolve_monty_binary(resource_dir)
+        .map_err(|e| {
+            tracing::warn!("Failed to resolve monty binary, run_python tool unavailable: {e}");
+            e
+        })
+        .ok();
+    let args = build_daemon_args(port, grpc_port, config_dir.as_deref(), monty_bin.as_deref());
 
     tracing::info!(?binary, ?args, "spawning visp-daemon");
 
@@ -237,21 +296,48 @@ mod tests {
 
     #[test]
     fn test_build_daemon_args_no_config_dir() {
-        let args = build_daemon_args(9090, None);
-        assert_eq!(args, vec!["--http-addr", "127.0.0.1:9090"]);
-    }
-
-    #[test]
-    fn test_build_daemon_args_with_config_dir() {
-        let config_dir = std::path::Path::new("/custom/config");
-        let args = build_daemon_args(9090, Some(config_dir));
+        let args = build_daemon_args(9090, 50051, None, None);
         assert_eq!(
             args,
             vec![
                 "--http-addr",
                 "127.0.0.1:9090",
+                "--listen-addr",
+                "[::1]:50051"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_build_daemon_args_with_config_dir() {
+        let config_dir = std::path::Path::new("/custom/config");
+        let args = build_daemon_args(9090, 50051, Some(config_dir), None);
+        assert_eq!(
+            args,
+            vec![
+                "--http-addr",
+                "127.0.0.1:9090",
+                "--listen-addr",
+                "[::1]:50051",
                 "--config-dir",
                 "/custom/config"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_build_daemon_args_with_monty_bin() {
+        let monty_bin = std::path::Path::new("/opt/monty");
+        let args = build_daemon_args(9090, 50051, None, Some(monty_bin));
+        assert_eq!(
+            args,
+            vec![
+                "--http-addr",
+                "127.0.0.1:9090",
+                "--listen-addr",
+                "[::1]:50051",
+                "--monty-bin",
+                "/opt/monty"
             ]
         );
     }

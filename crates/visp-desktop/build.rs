@@ -7,6 +7,10 @@ fn main() {
     // dir. We must copy it into binaries/ before tauri_build runs so that
     // plain `cargo build` / `cargo clippy` work without the dev.sh wrapper.
     ensure_daemon_binary();
+    // Same for the monty worker binary (run_python tool's sandbox interpreter):
+    // built from the monty-runtime dependency, copied into binaries/ so it can
+    // be bundled as a Tauri resource.
+    ensure_monty_binary();
     // The bundled app needs a run_home inside the crate so Tauri can package
     // it without `..` relative paths (which it flattens to `_up_`). The
     // source of truth stays in visp-web/run_home; this is a build-time mirror.
@@ -120,16 +124,91 @@ fn ensure_daemon_binary() {
         return;
     }
 
-    // Copy if missing, stale (source newer), or dest is a placeholder.
-    let needs_copy = match std::fs::metadata(&dest) {
+    copy_binary_if_needed(&src, &dest, "visp-daemon");
+}
+
+/// Ensure the `monty` worker binary (run_python tool's sandbox interpreter)
+/// exists at `crates/visp-desktop/binaries/monty`.
+///
+/// monty-runtime is a bin-only crate, so cargo cannot build it as a
+/// dependency. Instead we `cargo install` it into a dedicated root under the
+/// target dir (first build compiles it, later builds skip), then copy the
+/// binary into binaries/ so it can be bundled as a Tauri resource.
+fn ensure_monty_binary() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let dest = manifest_dir.join("binaries").join("monty");
+
+    // Already present and not a placeholder → nothing to do.
+    if let Ok(meta) = std::fs::metadata(&dest)
+        && meta.len() >= 1024
+    {
+        println!("cargo:rerun-if-changed={}", dest.display());
+        return;
+    }
+
+    // OUT_DIR = <target>/<profile>/build/<crate-hash>/out
+    // We need <target> for the install root, which is ancestors().nth(4).
+    let Some(target_dir) = std::env::var("OUT_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .and_then(|d| d.ancestors().nth(4).map(Path::to_path_buf))
+    else {
+        return;
+    };
+    let install_root = target_dir.join("monty-install");
+    let installed = install_root.join("bin").join("monty");
+
+    if !installed.exists() {
+        // --target-dir points at a dedicated dir so the install build doesn't
+        // contend for the same target lock as the outer `cargo build`.
+        let status = std::process::Command::new("cargo")
+            .args(["install", "monty-runtime", "--version", "0.0.21", "--root"])
+            .arg(&install_root)
+            .arg("--target-dir")
+            .arg(install_root.join("target"))
+            .arg("--locked")
+            .status();
+        match status {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                println!(
+                    "cargo:warning=cargo install monty-runtime failed with status {s}; \
+                     run_python tool will be unavailable"
+                );
+                return;
+            }
+            Err(e) => {
+                println!(
+                    "cargo:warning=failed to run cargo install monty-runtime: {e}; \
+                     run_python tool will be unavailable"
+                );
+                return;
+            }
+        }
+    }
+
+    if installed.exists() {
+        let _ = std::fs::create_dir_all(dest.parent().unwrap());
+        if let Err(e) = std::fs::copy(&installed, &dest) {
+            println!("cargo:warning=failed to copy monty binary: {e}");
+        }
+    }
+    println!("cargo:rerun-if-changed={}", dest.display());
+}
+
+/// Copy `src` to `dest` if missing, stale (source newer), or dest is a
+/// placeholder. Emits `cargo:rerun-if-changed` for the source so rebuilds
+/// trigger when the binary changes.
+fn copy_binary_if_needed(src: &Path, dest: &Path, label: &str) {
+    let needs_copy = match std::fs::metadata(dest) {
         Ok(dest_meta) => {
-            // Placeholder is ~43 bytes; real binary is ~74 MB. If dest is
+            // Placeholder is ~43 bytes; real binary is tens of MB. If dest is
             // tiny, it's a placeholder from a previous build and must be
             // replaced even if mtime says it's newer.
             if dest_meta.len() < 1024 {
                 true
             } else {
-                let src_mtime = std::fs::metadata(&src).and_then(|m| m.modified()).ok();
+                let src_mtime = std::fs::metadata(src).and_then(|m| m.modified()).ok();
                 let dest_mtime = dest_meta.modified().ok();
                 match (src_mtime, dest_mtime) {
                     (Some(s), Some(d)) => s > d,
@@ -147,8 +226,8 @@ fn ensure_daemon_binary() {
 
     // Ensure the binaries/ directory exists before copying.
     let _ = std::fs::create_dir_all(dest.parent().unwrap());
-    if let Err(e) = std::fs::copy(&src, &dest) {
-        println!("cargo:warning=failed to copy daemon binary: {e}");
+    if let Err(e) = std::fs::copy(src, dest) {
+        println!("cargo:warning=failed to copy {label} binary: {e}");
     }
 
     println!("cargo:rerun-if-changed={}", src.display());

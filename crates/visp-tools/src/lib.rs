@@ -5,6 +5,7 @@ pub mod fetch;
 pub mod file;
 pub mod path;
 pub mod preview;
+pub mod python;
 pub mod search;
 pub mod skill;
 pub mod truncate;
