@@ -63,9 +63,16 @@ impl PromptBuilder {
         max_context_tokens: Option<u32>,
         output_tokens: u32,
         trimmer: &dyn crate::context::ContextTrimmer,
+        allow_user_query: bool,
     ) -> Vec<Message> {
         let kind_instruction = match agent_kind {
-            AgentKind::Primary => USER_QUERY_INSTRUCTION,
+            AgentKind::Primary => {
+                if allow_user_query {
+                    USER_QUERY_INSTRUCTION
+                } else {
+                    ""
+                }
+            }
             AgentKind::Sub => SUB_AGENT_INSTRUCTION,
         };
         let mut system_content = match (system_template.is_empty(), rules.is_empty()) {

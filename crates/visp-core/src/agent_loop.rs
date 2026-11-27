@@ -288,6 +288,9 @@ async fn setup_iteration(
         Some(ctx.config.max_context_tokens),
         ctx.config.max_output_tokens,
         ctx.context_trimmer.as_ref(),
+        // Sub-agents must not ask the user for input (the frontend has no
+        // user_query handler for sub-agent events, so it would hang forever).
+        ctx.agent_kind == AgentKind::Primary,
     );
 
     cleanup_orphan_tool_uses(&mut messages);
@@ -973,6 +976,47 @@ async fn handle_stream_result(
                     let _ = sm.finish_loop(sid, SessionStatus::Error);
                     return Err(());
                 }
+            }
+
+            // Sub-agents must not block on user input: the frontend has no
+            // user_query handler for sub-agent events, so the query would be
+            // dropped and the sub-agent would hang forever waiting on the
+            // oneshot response. Instead, strip the marker (done above) and
+            // complete normally so the result is returned to the parent agent.
+            if ctx.agent_kind == AgentKind::Sub {
+                tracing::info!(
+                    session_id = %sid,
+                    "sub-agent emitted [USER_QUERY] marker; stripping and completing without user input"
+                );
+                send_event(
+                    tx,
+                    sm,
+                    sid,
+                    &ctx.global_tx,
+                    &ctx.session_id,
+                    AgentEvent::UsageInfo {
+                        input_tokens,
+                        output_tokens,
+                        tool_calls: total_tool_calls,
+                        cache_creation_input_tokens,
+                        cache_read_input_tokens,
+                        cost,
+                        cache_creation_5m_input_tokens,
+                        cache_creation_1h_input_tokens,
+                    },
+                )
+                .await?;
+                send_event(
+                    tx,
+                    sm,
+                    sid,
+                    &ctx.global_tx,
+                    &ctx.session_id,
+                    AgentEvent::Done,
+                )
+                .await?;
+                let _ = sm.finish_loop(sid, SessionStatus::Completed);
+                return Ok(StreamDecision::Done);
             }
 
             // Send UserQuery event

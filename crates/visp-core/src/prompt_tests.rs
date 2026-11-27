@@ -44,6 +44,7 @@ fn test_system_message() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].role, Role::System);
@@ -77,6 +78,7 @@ fn test_history_order() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 4);
     assert_eq!(messages[0].role, Role::System);
@@ -103,6 +105,7 @@ fn test_empty_rules() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 1);
     assert!(messages[0].content.starts_with("You are helpful"));
@@ -122,6 +125,7 @@ fn test_empty_template() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 1);
     assert!(
@@ -145,6 +149,7 @@ fn test_empty_both() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 1);
     assert!(messages[0].content.contains("[USER_QUERY]"));
@@ -171,6 +176,7 @@ fn test_skip_context_messages_filtered() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 3); // system + 2 non-skipped
     assert_eq!(messages[1], Message::user("Hello"));
@@ -201,6 +207,7 @@ fn test_sub_agent_prompt_forbids_user_query() {
         None,
         4096,
         &trimmer,
+        true,
     );
     let system = &messages[0].content;
     assert!(
@@ -230,6 +237,7 @@ fn test_primary_prompt_keeps_user_query_instruction() {
         None,
         4096,
         &trimmer,
+        true,
     );
     let system = &messages[0].content;
     assert!(system.contains("[USER_QUERY]"));
@@ -254,6 +262,7 @@ fn test_build_no_context_trimming() {
         None,
         4096,
         &trimmer,
+        true,
     );
     // None → no trimming: system + all 3 messages, trimmer not called
     assert_eq!(messages.len(), 4);
@@ -279,6 +288,7 @@ fn test_build_with_context_trimming() {
         Some(3000),
         4096,
         &trimmer,
+        true,
     );
     // trimmer is called
     assert!(!messages.is_empty());
@@ -303,6 +313,7 @@ fn test_build_passes_through_tool_output_when_no_trimming() {
         None,
         4096,
         &trimmer,
+        true,
     );
     // No trimming means no truncation — tool output passes through as-is
     let tool_result = &messages[2]; // system + user + tool
@@ -330,6 +341,7 @@ fn test_build_skip_context_excluded() {
         None,
         4096,
         &trimmer,
+        true,
     );
     assert_eq!(messages.len(), 2); // system + 1 non-skipped
     assert_eq!(messages[1], Message::user("keep me"));
