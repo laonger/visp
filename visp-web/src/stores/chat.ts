@@ -200,6 +200,7 @@ export const useChatStore = defineStore('chat', {
     subagents: new Map<string, SubagentState>(),
     agentCallBindings: new Map<string, string>(),
     activeSubagentId: null as string | null,
+    gamePreviewOpen: false,
   }),
 
   actions: {
@@ -660,6 +661,8 @@ export const useChatStore = defineStore('chat', {
             this.streamingText = ''
             this.streamingAgentName = ''
           }
+          // Auto-open game preview when agent finishes
+          this.gamePreviewOpen = true
           break
         case 'spawn_request':
           // Ignored in Phase 1
@@ -820,6 +823,10 @@ export const useChatStore = defineStore('chat', {
       this.pendingQuery = null
     },
 
+    setGamePreviewOpen(open: boolean) {
+      this.gamePreviewOpen = open
+    },
+
     reset() {
       this.messages = []
       this.streamingText = ''
@@ -832,6 +839,7 @@ export const useChatStore = defineStore('chat', {
       this.subagents = new Map()
       this.agentCallBindings = new Map()
       this.activeSubagentId = null
+      this.gamePreviewOpen = false
     },
 
     setGenerating(value: boolean) {

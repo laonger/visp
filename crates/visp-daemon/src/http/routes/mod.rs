@@ -1,5 +1,6 @@
 pub mod browse;
 pub mod health;
+pub mod preview;
 pub mod sessions;
 
 use axum::Router;
@@ -40,6 +41,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/images",
             axum::routing::post(sessions::upload_image),
+        )
+        .route(
+            "/api/sessions/{id}/preview/watch",
+            axum::routing::get(preview::preview_watch),
+        )
+        .route(
+            "/api/sessions/{id}/preview/{*file_path}",
+            axum::routing::get(preview::preview_file),
         )
         .route("/api/browse", axum::routing::get(browse::browse))
         .route("/api/chat", axum::routing::get(ws_handler))

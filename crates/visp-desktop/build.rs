@@ -7,8 +7,81 @@ fn main() {
     // dir. We must copy it into binaries/ before tauri_build runs so that
     // plain `cargo build` / `cargo clippy` work without the dev.sh wrapper.
     ensure_daemon_binary();
+    ensure_run_home_resources();
 
     tauri_build::build()
+}
+
+/// Copy the `run_home` config directory from `visp-web/` into
+/// `crates/visp-desktop/run_home` so it can be bundled as a Tauri resource.
+///
+/// `tauri.conf.json` declares `run_home` as a resource, and
+/// `tauri_build::build()` checks at compile time that the path exists. The
+/// source lives in the workspace's `visp-web/run_home` and is NOT part of the
+/// desktop crate, so we mirror it here before tauri_build runs.
+fn ensure_run_home_resources() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let src = manifest_dir
+        .join("..")
+        .join("..")
+        .join("visp-web")
+        .join("run_home");
+    let dest = manifest_dir.join("run_home");
+
+    println!("cargo:rerun-if-changed={}", src.display());
+
+    if !src.exists() {
+        // Source missing: create a minimal placeholder so tauri_build doesn't
+        // hard-fail. The daemon will fall back to its default config dir.
+        println!(
+            "cargo:warning=run_home source directory not found at {}, created placeholder",
+            src.display()
+        );
+        if std::fs::create_dir_all(&dest).is_ok() {
+            let gitkeep = dest.join(".gitkeep");
+            if !gitkeep.exists() {
+                std::fs::write(&gitkeep, b"").ok();
+            }
+        }
+        return;
+    }
+
+    // Re-copy from scratch so deleted/renamed files don't linger in the bundle.
+    let _ = std::fs::remove_dir_all(&dest);
+    if let Err(e) = copy_run_home_dir(&src, &dest) {
+        println!("cargo:warning=failed to copy run_home resources: {e}");
+    }
+}
+
+/// Recursively copy the contents of `src_dir` into `dest_dir`.
+///
+/// Excludes `.DS_Store` files, `.env` files (which may contain secrets),
+/// and `__pycache__` directories.
+fn copy_run_home_dir(src_dir: &Path, dest_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest_dir)?;
+    for entry in std::fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+
+        // Skip excluded entries.
+        if name_str == ".DS_Store" || name_str == ".env" {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() && name_str == "__pycache__" {
+            continue;
+        }
+
+        let src_path = entry.path();
+        let dest_path = dest_dir.join(&name);
+        if file_type.is_dir() {
+            copy_run_home_dir(&src_path, &dest_path)?;
+        } else {
+            std::fs::copy(&src_path, &dest_path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Locate the compiled `visp-daemon` binary and copy it to

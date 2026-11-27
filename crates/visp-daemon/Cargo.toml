@@ -44,6 +44,7 @@ axum = { version = "0.8", features = ["ws", "multipart"] }
 >>>>>>> 93b8f1e5 (chore: enable axum multipart feature for image upload)
 tower-http = { version = "0.6", features = ["cors"] }
 dirs = "6"
+notify.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

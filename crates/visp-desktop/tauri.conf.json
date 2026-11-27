@@ -17,7 +17,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src http://127.0.0.1:*"
     }
   },
   "bundle": {
@@ -31,7 +31,8 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "binaries/visp-daemon"
+      "binaries/visp-daemon",
+      "run_home"
     ]
   }
 }

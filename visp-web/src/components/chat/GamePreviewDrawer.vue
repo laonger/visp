@@ -1,0 +1,138 @@
+<script setup lang="ts">
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { useChatStore } from '../../stores/chat'
+import { getApiBase } from '../../api/config'
+
+const store = useChatStore()
+
+const iframeKey = ref(0)
+let watchWs: WebSocket | null = null
+let reloadTimer: ReturnType<typeof setTimeout> | null = null
+
+const previewUrl = computed(() => {
+  if (!store.currentSessionId) return ''
+  return `${getApiBase()}/sessions/${store.currentSessionId}/preview/index.html`
+})
+
+const watchUrl = computed(() => {
+  if (!store.currentSessionId) return ''
+  // Convert http(s):// to ws(s):// for the watch endpoint
+  const apiBase = getApiBase()
+  const wsBase = apiBase.replace(/^http/, 'ws')
+  return `${wsBase}/sessions/${store.currentSessionId}/preview/watch`
+})
+
+function reload() {
+  iframeKey.value++
+}
+
+function openInNewTab() {
+  if (previewUrl.value) {
+    window.open(previewUrl.value, '_blank')
+  }
+}
+
+function close() {
+  store.setGamePreviewOpen(false)
+}
+
+function connectWatcher() {
+  disconnectWatcher()
+  if (!watchUrl.value) return
+
+  watchWs = new WebSocket(watchUrl.value)
+
+  watchWs.onmessage = () => {
+    // Debounce reloads: if multiple files change in quick succession,
+    // only reload once after the last change.
+    if (reloadTimer) clearTimeout(reloadTimer)
+    reloadTimer = setTimeout(() => {
+      reload()
+    }, 300)
+  }
+
+  watchWs.onerror = () => {
+    // Silent error - the watcher will auto-disconnect. The user can still
+    // manually reload with the ↻ button.
+  }
+}
+
+function disconnectWatcher() {
+  if (reloadTimer) {
+    clearTimeout(reloadTimer)
+    reloadTimer = null
+  }
+  if (watchWs) {
+    watchWs.close()
+    watchWs = null
+  }
+}
+
+// Connect watcher when drawer opens, disconnect when it closes
+watch(
+  () => store.gamePreviewOpen,
+  (open) => {
+    if (open) {
+      connectWatcher()
+    } else {
+      disconnectWatcher()
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  disconnectWatcher()
+})
+</script>
+
+<template>
+  <div
+    v-if="store.gamePreviewOpen && previewUrl"
+    class="game-preview-drawer h-full w-3/5 shrink-0 border-l border-blue-800/60 bg-gray-900 shadow-xl transition-all duration-300"
+  >
+    <!-- Header -->
+    <div class="flex items-center justify-between border-b border-blue-800/40 px-4 py-3">
+      <div class="flex items-center gap-2">
+        <span class="text-sm font-semibold text-blue-400">🎮 Game Preview</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100"
+          title="Reload"
+          @click="reload"
+        >
+          ↻
+        </button>
+        <button
+          type="button"
+          class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100"
+          title="Open in new tab"
+          @click="openInNewTab"
+        >
+          ↗
+        </button>
+        <button
+          type="button"
+          class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100"
+          title="Close"
+          @click="close"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <!-- Game iframe -->
+    <div class="h-[calc(100%-3.5rem)] w-full">
+      <iframe
+        :key="iframeKey"
+        :src="previewUrl"
+        class="h-full w-full border-0"
+        sandbox="allow-scripts allow-same-origin allow-pointer-lock"
+        allow="autoplay; fullscreen; gamepad; accelerometer; gyroscope"
+        title="Game Preview"
+      />
+    </div>
+  </div>
+</template>
