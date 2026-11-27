@@ -8,6 +8,7 @@ import StatusLine from './StatusLine.vue'
 import ErrorBlock from './ErrorBlock.vue'
 import ImageBlock from './ImageBlock.vue'
 import StreamingText from './StreamingText.vue'
+import UserQueryPanel from './UserQueryPanel.vue'
 
 const store = useChatStore()
 
@@ -31,6 +32,8 @@ function componentFor(msg: Message): Component {
       return ErrorBlock
     case 'image':
       return ImageBlock
+    case 'user_query':
+      return UserQueryPanel
     default:
       return 'div' as unknown as Component
   }

@@ -296,9 +296,23 @@ fn resolve_bin(name: &str) -> PathBuf {
         if sibling.is_file() {
             return sibling;
         }
+        #[cfg(windows)]
+        {
+            let sibling_exe = sibling.with_extension("exe");
+            if sibling_exe.is_file() {
+                return sibling_exe;
+            }
+        }
     }
     // 回退到 PATH
-    PathBuf::from(name)
+    #[cfg(windows)]
+    {
+        PathBuf::from(format!("{name}.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(name)
+    }
 }
 
 /// Parse an address like "[::1]:50051" or "127.0.0.1:9090" into (host, port).

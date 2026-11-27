@@ -21,11 +21,22 @@ const EXCLUDE_DIRS: &[&str] = &[
 
 /// 检查 rg (ripgrep) 是否可用
 fn has_rg() -> bool {
-    std::process::Command::new("which")
-        .arg("rg")
+    // `which` is not a standard Windows command. Asking rg for its version
+    // works consistently on Windows, macOS, Linux, and Git Bash.
+    std::process::Command::new("rg")
+        .arg("--version")
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn powershell_array<'a>(values: impl Iterator<Item = &'a str>) -> String {
+    let items = values.map(powershell_quote).collect::<Vec<_>>().join(", ");
+    format!("@({items})")
 }
 
 /// 构建 grep/rg 命令参数
@@ -64,6 +75,43 @@ fn build_grep_args(
         args.push(pattern.into());
         args.push(path.into());
         ("rg", args)
+    } else if cfg!(windows) {
+        let excludes = powershell_array(
+            EXCLUDE_DIRS
+                .iter()
+                .copied()
+                .chain(exclude_dirs.iter().map(String::as_str)),
+        );
+        let include_filter = include
+            .map(|pattern| {
+                let quoted = powershell_quote(pattern);
+                format!(" -and ($_.Name -like {quoted} -or $relative -like {quoted})")
+            })
+            .unwrap_or_default();
+        let context_arg = if context_lines > 0 {
+            format!(" -Context {context_lines},{context_lines}")
+        } else {
+            String::new()
+        };
+        let script = format!(
+            "$root = (Resolve-Path -LiteralPath {path}).Path.TrimEnd([char]92, [char]47); $excluded = {excludes}; Get-ChildItem -LiteralPath {path} -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {{ $parts = $_.FullName -split '[\\\\/]'; $relative = $_.FullName.Substring($root.Length).TrimStart([char]92, [char]47).Replace([char]92, [char]47); ($parts | Where-Object {{ $excluded -contains $_ }}).Count -eq 0{include_filter} -and ([IO.File]::ReadAllBytes($_.FullName) -notcontains 0) }} | ForEach-Object {{ Select-String -LiteralPath $_.FullName -Pattern {pattern} -CaseSensitive:$false{context_arg} -ErrorAction SilentlyContinue }} | Select-Object -First {max_matches} | ForEach-Object {{ \"{{0}}:{{1}}:{{2}}\" -f $_.Path, $_.LineNumber, $_.Line }}",
+            excludes = excludes,
+            path = powershell_quote(path),
+            pattern = powershell_quote(pattern),
+            include_filter = include_filter,
+            context_arg = context_arg,
+            max_matches = max_matches,
+        );
+        (
+            "powershell.exe",
+            vec![
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                script,
+            ],
+        )
     } else {
         let mut args: Vec<String> = vec!["-rnI".into()];
         if cfg!(target_os = "linux") {
@@ -89,6 +137,24 @@ fn build_glob_args(pattern: &str, path: &str, use_rg: bool) -> (&'static str, Ve
         (
             "rg",
             vec!["--files".into(), "-g".into(), pattern.into(), path.into()],
+        )
+    } else if cfg!(windows) {
+        let excludes = powershell_array(EXCLUDE_DIRS.iter().copied());
+        let script = format!(
+            "$root = (Resolve-Path -LiteralPath {path}).Path.TrimEnd([char]92, [char]47); $excluded = {excludes}; Get-ChildItem -LiteralPath {path} -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {{ $parts = $_.FullName -split '[\\\\/]'; $relative = $_.FullName.Substring($root.Length).TrimStart([char]92, [char]47).Replace([char]92, [char]47); ($parts | Where-Object {{ $excluded -contains $_ }}).Count -eq 0 -and ($_.Name -like {pattern} -or $relative -like {pattern}) }} | Sort-Object LastWriteTime -Descending | ForEach-Object {{ $_.FullName.Substring($root.Length).TrimStart([char]92, [char]47).Replace([char]92, [char]47) }}",
+            excludes = excludes,
+            path = powershell_quote(path),
+            pattern = powershell_quote(pattern),
+        );
+        (
+            "powershell.exe",
+            vec![
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                script,
+            ],
         )
     } else {
         ("find", vec![path.into(), "-name".into(), pattern.into()])
@@ -290,7 +356,9 @@ impl Tool for Grep {
         };
 
         if !stdout.is_empty() {
-            let warning = if !use_rg {
+            let warning = if !use_rg && cfg!(windows) {
+                "Note: ripgrep not found, falling back to PowerShell Select-String. Install ripgrep for better performance.\n"
+            } else if !use_rg {
                 "Note: ripgrep not found, falling back to grep. Install ripgrep for better performance and regex support.\n"
             } else {
                 ""
@@ -431,7 +499,9 @@ impl Tool for Glob {
                 ToolResult::error(format!("{} error: {}", program, stderr.trim()))
             }
         } else {
-            let warning = if !use_rg {
+            let warning = if !use_rg && cfg!(windows) {
+                "Note: ripgrep not found, falling back to PowerShell Get-ChildItem. Install ripgrep for better performance.\n"
+            } else if !use_rg {
                 "Note: ripgrep not found, falling back to find. Install ripgrep for better performance.\n"
             } else {
                 ""

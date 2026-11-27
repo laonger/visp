@@ -84,8 +84,19 @@ impl PromptBuilder {
             }
         };
 
+        let shell = std::env::var_os("VISP_SHELL")
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    "PowerShell".to_string()
+                } else {
+                    "sh".to_string()
+                }
+            });
         let env_context = format!(
-            "\n\n## Current Context\n\nDate: {date_str}\nWorking Directory: {}",
+            "\n\n## Current Context\n\nDate: {date_str}\nOperating System: {} ({})\nShell: {shell}\nWorking Directory: {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
             working_dir.display()
         );
         system_content.push_str(&env_context);

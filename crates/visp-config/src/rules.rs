@@ -225,6 +225,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    #[serial]
     fn test_loads_always_apply_true() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -243,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_skips_always_apply_false() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -259,6 +261,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_skips_no_marker() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -271,10 +274,16 @@ mod tests {
         .unwrap();
 
         let engine = RuleEngine::new(dir.path()).unwrap();
-        assert!(engine.get_active_rules().is_empty());
+        let active = engine.get_active_rules();
+        assert!(
+            active.is_empty(),
+            "expected no active rules, got: {:?}",
+            active
+        );
     }
 
     #[test]
+    #[serial]
     fn test_skips_non_md() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -294,6 +303,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_missing_dir_no_error() {
         let dir = tempdir().unwrap();
         let engine = RuleEngine::new(dir.path());
@@ -302,6 +312,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_multiple_files_sorted() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -323,6 +334,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_project_before_global_order() {
         // Test ordering via collect_rules directly, avoiding env var manipulation.
         let project_dir = tempdir().unwrap();
@@ -349,6 +361,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_check_only_first_five_lines() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -363,6 +376,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_allow_whitespace_around_marker() {
         let dir = tempdir().unwrap();
         let rules_dir = dir.path().join(".visp").join("rules");
@@ -380,6 +394,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_loads_project_agents_md() {
         let dir = tempdir().unwrap();
         let agents_path = dir.path().join("AGENTS.md");
@@ -396,6 +411,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_missing_agents_md_no_error() {
         let dir = tempdir().unwrap();
         // No AGENTS.md file exists
@@ -405,6 +421,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_agents_md_before_rules_order() {
         let dir = tempdir().unwrap();
         // Create AGENTS.md
@@ -427,6 +444,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_discover_ancestor_agents_md() {
         // Simulate: project/subdir/ with AGENTS.md in project/
         let tmp = tempdir().unwrap();
@@ -445,6 +463,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_agents_md_closest_highest_priority() {
         // Simulate: project/AGENTS.md and project/subdir/AGENTS.md
         let tmp = tempdir().unwrap();

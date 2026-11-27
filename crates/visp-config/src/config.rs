@@ -1060,11 +1060,29 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
             }
         }
     }
-    //    ANTHROPIC_API_KEY -> 回填 anthropic 模型的 api_key（仅当该模型未配置 api_key）
-    if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
+    //    ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN -> 回填 anthropic 模型的 api_key
+    //    ANTHROPIC_API_KEY 优先，AUTH_TOKEN 兼容 Claude Code 风格的代理配置。
+    if let Some(api_key) =
+        non_empty_env("ANTHROPIC_API_KEY").or_else(|| non_empty_env("ANTHROPIC_AUTH_TOKEN"))
+    {
         for model in &mut config.llm.models {
             if model.api_key.is_none() && model_matches_provider(model, "anthropic") {
                 model.api_key = Some(api_key.clone());
+            }
+        }
+    }
+    // Claude Code 兼容代理通常通过环境变量提供 API 根地址和模型名。
+    if let Some(base_url) = non_empty_env("ANTHROPIC_BASE_URL") {
+        for model in &mut config.llm.models {
+            if model_matches_provider(model, "anthropic") {
+                model.base_url = Some(base_url.clone());
+            }
+        }
+    }
+    if let Some(model_name) = non_empty_env("ANTHROPIC_DEFAULT_HAIKU_MODEL") {
+        for model in &mut config.llm.models {
+            if model_matches_provider(model, "anthropic") {
+                model.model = model_name.clone();
             }
         }
     }
@@ -1112,6 +1130,12 @@ fn model_matches_provider(model: &LlmModelConfig, keyword: &str) -> bool {
         .map(|p| p.to_lowercase().contains(keyword))
         .unwrap_or(false);
     protocol_matches || provider_matches
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn load_from_file(path: &Path) -> Result<DaemonConfig, String> {
@@ -2289,11 +2313,14 @@ file_max_size_bytes = 256000
         // 设置 HOME 指向临时目录
         let original_home = std::env::var("HOME").ok();
         // 清理环境变量覆盖项，避免外部环境（如 CI）干扰测试结果
-        const OVERRIDE_VARS: [&str; 4] = [
+        const OVERRIDE_VARS: [&str; 7] = [
             "VISP_LISTEN_ADDR",
             "RUST_LOG",
             "OPENAI_API_KEY",
             "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         ];
         let original_overrides: Vec<(String, Option<String>)> = OVERRIDE_VARS
             .iter()
@@ -2359,11 +2386,14 @@ file_max_size_bytes = 256000
 
         let original_home = std::env::var("HOME").ok();
         // 记录并清理全部环境变量覆盖项，再设置本次测试的 env vars
-        const OVERRIDE_VARS: [&str; 5] = [
+        const OVERRIDE_VARS: [&str; 8] = [
             "VISP_LISTEN_ADDR",
             "RUST_LOG",
             "OPENAI_API_KEY",
             "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
             "VISP_GAME_CONFIG_DIR",
         ];
         let originals: Vec<(String, Option<String>)> = OVERRIDE_VARS
@@ -2516,11 +2546,14 @@ temperature = 0.1
 
         let original_home = std::env::var("HOME").ok();
         // 记录并清理全部环境变量覆盖项，再设置本次测试的 env vars
-        const OVERRIDE_VARS: [&str; 4] = [
+        const OVERRIDE_VARS: [&str; 7] = [
             "VISP_LISTEN_ADDR",
             "RUST_LOG",
             "OPENAI_API_KEY",
             "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         ];
         let originals: Vec<(String, Option<String>)> = OVERRIDE_VARS
             .iter()
@@ -2722,6 +2755,82 @@ model = "gpt-4o"
         assert_eq!(config.llm.models[0].api_key.as_deref(), Some("sk-ant-123"));
         // openai 模型不应被 anthropic key 回填
         assert_eq!(config.llm.models[1].api_key, None);
+    }
+
+    #[test]
+    #[serial]
+    fn test_env_anthropic_proxy_config() {
+        let global_toml = r#"
+[daemon]
+listen_addr = "[::1]:50051"
+
+[llm]
+[[llm.models]]
+name = "Sonnet"
+protocol = "anthropic"
+model = "claude-sonnet-4-20250514"
+
+[[llm.models]]
+name = "GPT-4o"
+protocol = "openai"
+model = "gpt-4o"
+
+[tools]
+
+[agent]
+"#;
+        let config = run_load_config_with_env(
+            global_toml,
+            &[
+                ("ANTHROPIC_AUTH_TOKEN", Some("proxy-token")),
+                (
+                    "ANTHROPIC_BASE_URL",
+                    Some("https://proxy.example/anthropic"),
+                ),
+                ("ANTHROPIC_DEFAULT_HAIKU_MODEL", Some("proxy-model")),
+            ],
+        )
+        .unwrap();
+
+        let anthropic = &config.llm.models[0];
+        assert_eq!(anthropic.api_key.as_deref(), Some("proxy-token"));
+        assert_eq!(
+            anthropic.base_url.as_deref(),
+            Some("https://proxy.example/anthropic")
+        );
+        assert_eq!(anthropic.model, "proxy-model");
+
+        let openai = &config.llm.models[1];
+        assert_eq!(openai.api_key, None);
+        assert_eq!(openai.base_url, None);
+        assert_eq!(openai.model, "gpt-4o");
+    }
+
+    #[test]
+    #[serial]
+    fn test_env_anthropic_api_key_precedes_auth_token() {
+        let global_toml = r#"
+[daemon]
+
+[llm]
+[[llm.models]]
+name = "Sonnet"
+protocol = "anthropic"
+model = "claude-sonnet-4-20250514"
+
+[tools]
+
+[agent]
+"#;
+        let config = run_load_config_with_env(
+            global_toml,
+            &[
+                ("ANTHROPIC_API_KEY", Some("api-key")),
+                ("ANTHROPIC_AUTH_TOKEN", Some("auth-token")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(config.llm.models[0].api_key.as_deref(), Some("api-key"));
     }
 
     #[test]

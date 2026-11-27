@@ -13,6 +13,18 @@ fn test_context(dir: &Path) -> ToolContext {
     }
 }
 
+fn command_for_host<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
+}
+
+fn read_file_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("Get-Content -Raw -LiteralPath '{}'", path.replace('\'', "''"))
+    } else {
+        format!("cat {}", path)
+    }
+}
+
 #[tokio::test]
 async fn test_bash_echo() {
     let dir = tempdir().unwrap();
@@ -34,7 +46,7 @@ async fn test_bash_timeout() {
     let ctx = test_context(dir.path());
     let result = Bash::default()
         .execute(
-            serde_json::json!({"command": "sleep 10", "timeout": 2}),
+            serde_json::json!({"command": command_for_host("sleep 10", "Start-Sleep -Seconds 10"), "timeout": 2}),
             &ctx,
         )
         .await;
@@ -65,9 +77,12 @@ async fn test_bash_blocked_command() {
 async fn test_bash_stdin_closed() {
     let dir = tempdir().unwrap();
     let ctx = test_context(dir.path());
-    // cat without input should return immediately because stdin is null
+    // A command with null stdin should return immediately.
     let result = Bash::default()
-        .execute(serde_json::json!({"command": "cat", "timeout": 5}), &ctx)
+        .execute(
+            serde_json::json!({"command": command_for_host("cat", "exit 0"), "timeout": 5}),
+            &ctx,
+        )
         .await;
     // Should not hang; cat with closed stdin exits cleanly
     assert!(!result.is_error, "cat with null stdin should succeed");
@@ -80,15 +95,21 @@ async fn test_bash_current_dir() {
     let canonical = std::fs::canonicalize(dir.path()).unwrap();
     let ctx = test_context(&canonical);
     let result = Bash::default()
-        .execute(serde_json::json!({"command": "pwd"}), &ctx)
+        .execute(
+            serde_json::json!({"command": command_for_host("pwd", "(Get-Location).Path")}),
+            &ctx,
+        )
         .await;
     assert!(!result.is_error, "pwd should succeed");
     let pwd_output = result.content.trim();
-    assert_eq!(
-        pwd_output,
-        canonical.to_string_lossy().as_ref(),
-        "pwd should match working_dir"
-    );
+    // Windows canonicalize returns a verbatim path (\\?\C:\...) while
+    // pwd/Get-Location report the normal form; compare modulo that prefix.
+    let expected = canonical
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| canonical.to_string_lossy().into_owned());
+    assert_eq!(pwd_output, expected.as_str(), "pwd should match working_dir");
 }
 
 // ── is_destructive_command 测试 ───────────────────────────────────────
@@ -510,8 +531,11 @@ async fn test_bash_non_utf8_output() {
     let ctx = test_context(dir.path());
     let result = Bash::default()
         .execute(
-            // Use octal escapes (POSIX compatible) instead of \xNN (bash extension)
-            serde_json::json!({"command": "printf '\\377\\376\\000\\001'"}),
+            serde_json::json!({"command": command_for_host(
+                // Use octal escapes (POSIX compatible) instead of \xNN (bash extension)
+                "printf '\\377\\376\\000\\001'",
+                "[Console]::OpenStandardOutput().Write([byte[]](255,254,0,1),0,4)"
+            )}),
             &ctx,
         )
         .await;
@@ -567,10 +591,10 @@ async fn test_bash_workdir_param_executes_in_subdir() {
     let subdir = dir.path().join("sub");
     std::fs::create_dir(&subdir).unwrap();
     std::fs::write(subdir.join("marker.txt"), "found").unwrap();
-    // Use workdir param to run `cat marker.txt` from the subdir
+    // Use workdir param to read a file from the subdir.
     let result = Bash::default()
         .execute(
-            serde_json::json!({"command": "cat marker.txt", "workdir": "sub"}),
+            serde_json::json!({"command": read_file_command("marker.txt"), "workdir": "sub"}),
             &ctx,
         )
         .await;
@@ -593,7 +617,7 @@ async fn test_bash_workdir_param_absolute_path() {
     let abs_path = subdir.to_string_lossy().to_string();
     let result = Bash::default()
         .execute(
-            serde_json::json!({"command": "cat abs_marker.txt", "workdir": abs_path}),
+            serde_json::json!({"command": read_file_command("abs_marker.txt"), "workdir": abs_path}),
             &ctx,
         )
         .await;
@@ -653,10 +677,15 @@ async fn test_bash_workdir_absolute_path_outside_project_rejected() {
 async fn test_bash_workdir_system_path_rejected() {
     let dir = tempdir().unwrap();
     let ctx = test_context(dir.path());
-    // Well-known system path that definitely exists but is outside project
+    // Well-known system path that definitely exists but is outside project.
+    let system_path = if cfg!(windows) {
+        std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string())
+    } else {
+        "/tmp".to_string()
+    };
     let result = Bash::default()
         .execute(
-            serde_json::json!({"command": "echo hello", "workdir": "/tmp"}),
+            serde_json::json!({"command": "echo hello", "workdir": system_path}),
             &ctx,
         )
         .await;
@@ -694,7 +723,7 @@ async fn test_bash_workdir_empty_falls_back_to_context() {
     // Empty workdir should fall back to context.working_dir
     let result = Bash::default()
         .execute(
-            serde_json::json!({"command": "cat root_marker.txt", "workdir": ""}),
+            serde_json::json!({"command": read_file_command("root_marker.txt"), "workdir": ""}),
             &ctx,
         )
         .await;
@@ -713,7 +742,10 @@ async fn test_bash_no_workdir_uses_context() {
     std::fs::write(dir.path().join("ctx_marker.txt"), "ctx").unwrap();
     // No workdir param at all
     let result = Bash::default()
-        .execute(serde_json::json!({"command": "cat ctx_marker.txt"}), &ctx)
+        .execute(
+            serde_json::json!({"command": read_file_command("ctx_marker.txt")}),
+            &ctx,
+        )
         .await;
     assert!(!result.is_error, "should use context working_dir");
     assert!(
@@ -872,7 +904,10 @@ async fn test_bash_large_output_no_deadlock() {
     // concurrently while waiting for the process to exit.
     let result = Bash::default()
         .execute(
-            serde_json::json!({"command": "head -c 90000 /dev/zero", "timeout": 10}),
+            serde_json::json!({"command": command_for_host(
+                "head -c 90000 /dev/zero",
+                "$stream=[Console]::OpenStandardOutput();$bytes=New-Object byte[] 90000;$stream.Write($bytes,0,$bytes.Length);$stream.Flush()"
+            ), "timeout": 10}),
             &ctx,
         )
         .await;

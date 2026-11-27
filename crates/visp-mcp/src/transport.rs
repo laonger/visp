@@ -3,6 +3,8 @@
 //! 封装 rmcp transport 的创建逻辑，根据配置创建 stdio 或 Streamable HTTP transport。
 
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::path::Path;
 
 use rmcp::transport::TokioChildProcess;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -10,16 +12,46 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use crate::config::McpTransport;
 use crate::error::McpError;
 
+/// Build a child command for an MCP stdio server.
+///
+/// On Windows, package-manager entry points such as `npx` and `pnpm` are
+/// commonly installed as `.cmd` files. `CreateProcess` does not reliably
+/// launch those scripts directly, so route the known script commands through
+/// `cmd.exe /C`. Native executables (for example `python` or `node`) keep the
+/// direct process path.
+fn stdio_command(command: &str, args: &[String]) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let name = Path::new(command)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(command)
+            .trim_end_matches(".cmd")
+            .trim_end_matches(".bat")
+            .to_ascii_lowercase();
+        if matches!(name.as_str(), "npm" | "npx" | "pnpm" | "yarn")
+            || command.to_ascii_lowercase().ends_with(".cmd")
+            || command.to_ascii_lowercase().ends_with(".bat")
+        {
+            let mut cmd = tokio::process::Command::new("cmd.exe");
+            cmd.args(["/D", "/S", "/C", command]);
+            cmd.args(args);
+            return cmd;
+        }
+    }
+
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(args);
+    cmd
+}
+
 /// 创建 stdio transport（子进程方式）
 ///
 /// daemon 以子进程方式启动 MCP 服务器，通过 stdin/stdout 通信。
 pub fn create_stdio_transport(config: &McpTransport) -> Result<TokioChildProcess, McpError> {
     match config {
         McpTransport::Stdio { command, args, env } => {
-            let mut cmd = tokio::process::Command::new(command);
-            if !args.is_empty() {
-                cmd.args(args);
-            }
+            let mut cmd = stdio_command(command, args);
             // 设置环境变量（继承当前环境 + 叠加配置中的 env）
             if !env.is_empty() {
                 cmd.envs(env);
@@ -74,13 +106,25 @@ mod tests {
     use super::*;
     use crate::config::McpTransport;
 
+    fn echo_transport(env: HashMap<String, String>) -> McpTransport {
+        if cfg!(windows) {
+            McpTransport::Stdio {
+                command: "cmd.exe".into(),
+                args: vec!["/D".into(), "/C".into(), "echo hello".into()],
+                env,
+            }
+        } else {
+            McpTransport::Stdio {
+                command: "echo".into(),
+                args: vec!["hello".into()],
+                env,
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_create_stdio_transport_simple_command() {
-        let transport = McpTransport::Stdio {
-            command: "echo".into(),
-            args: vec!["hello".into()],
-            env: HashMap::new(),
-        };
+        let transport = echo_transport(HashMap::new());
         let result = create_stdio_transport(&transport);
         assert!(
             result.is_ok(),
@@ -93,11 +137,7 @@ mod tests {
     async fn test_create_stdio_transport_with_env() {
         let mut env = HashMap::new();
         env.insert("MCP_KEY".into(), "secret".into());
-        let transport = McpTransport::Stdio {
-            command: "echo".into(),
-            args: vec![],
-            env,
-        };
+        let transport = echo_transport(env);
         let result = create_stdio_transport(&transport);
         assert!(result.is_ok());
     }

@@ -5,7 +5,7 @@ import { getApiBase } from '../../api/config'
 import { fetchSession } from '../../api/client'
 import { inferGameName } from '../../utils/gameName'
 import { captureFrame } from '../../utils/captureFrame'
-import { buildPreviewUrl } from '../../utils/previewUrl'
+import { encodePreviewPath, resolvePreviewEntry } from '../../utils/previewEntry'
 import PublishGameModal from './PublishGameModal.vue'
 
 const store = useChatStore()
@@ -16,13 +16,16 @@ const publishOpen = ref(false)
 const defaultGameName = ref('')
 const coverDataUrl = ref('')
 const previewError = ref(false)
+const previewEntryPath = ref('index.html')
 let watchWs: WebSocket | null = null
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 
 const previewUrl = computed(() => {
   if (!store.currentSessionId) return ''
-  const file = store.previewPath || 'index.html'
-  return buildPreviewUrl(getApiBase(), store.currentSessionId, file, iframeKey.value)
+const previewUrl = computed(() => {
+  if (!store.currentSessionId) return ''
+  return `${getApiBase()}/sessions/${store.currentSessionId}/preview/${encodePreviewPath(previewEntryPath.value)}?_=${iframeKey.value}`
+})
 })
 
 const watchUrl = computed(() => {
@@ -128,9 +131,17 @@ watch(iframeRef, syncIframeRef)
 
 // Connect watcher when drawer opens, disconnect when it closes
 watch(
-  () => store.gamePreviewOpen,
-  (open) => {
+  [() => store.gamePreviewOpen, () => store.currentSessionId] as const,
+  ([open, sessionId]) => {
     if (open) {
+      previewEntryPath.value = 'index.html'
+      if (sessionId) {
+        void resolvePreviewEntry(sessionId).then((path) => {
+          if (store.gamePreviewOpen && store.currentSessionId === sessionId) {
+            previewEntryPath.value = path
+          }
+        })
+      }
       connectWatcher()
       // 抽屉 DOM 渲染完成后聚焦 iframe，确保游戏能接收键盘事件
       nextTick(focusIframe)

@@ -2,6 +2,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+fn executable_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        path.with_extension("exe")
+    } else {
+        path
+    }
+}
+
 /// Resolve the path to the visp-daemon binary.
 ///
 /// - Dev mode: relative to CARGO_MANIFEST_DIR, find workspace target/debug/visp-daemon
@@ -36,7 +44,7 @@ pub fn resolve_daemon_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Str
                     .map(|root| root.join("target"))
                     .unwrap_or_else(|| PathBuf::from("target"))
             });
-        let binary = target_dir.join("debug/visp-daemon");
+        let binary = executable_path(target_dir.join("debug/visp-daemon"));
         if binary.exists() {
             Ok(binary)
         } else {
@@ -48,7 +56,7 @@ pub fn resolve_daemon_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Str
     } else {
         // Release mode: the daemon binary is bundled under Resources/binaries/.
         let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
-        let binary = resource_dir.join("binaries").join("visp-daemon");
+        let binary = executable_path(resource_dir.join("binaries").join("visp-daemon"));
         if binary.exists() {
             Ok(binary)
         } else {
@@ -93,6 +101,37 @@ pub fn resolve_run_home_dir(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     }
 }
 
+/// Return a writable per-user config directory for the daemon.
+///
+/// The checked-in/bundled `run_home` directory is a read-only template. Copy
+/// it into the user's config directory before starting the daemon in both
+/// development and bundled builds, so development never mutates the source
+/// tree and installed apps never write into their resource directory.
+pub fn resolve_config_dir(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let template = resolve_run_home_dir(resource_dir)?;
+    let config_root = dirs::config_dir()
+        .ok_or("Cannot resolve the platform config directory")?
+        .join("visp");
+    copy_missing_files(&template, &config_root)
+        .map_err(|e| format!("Failed to initialize user config directory: {e}"))?;
+    Ok(config_root)
+}
+
+fn copy_missing_files(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_missing_files(&source_path, &destination_path)?;
+        } else if !destination_path.exists() {
+            std::fs::copy(source_path, destination_path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Resolve the path to the monty worker binary (run_python tool's sandbox
 /// interpreter).
 ///
@@ -104,7 +143,7 @@ pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     if cfg!(debug_assertions) {
         // Dev mode: build.rs ensures the monty binary lives in binaries/.
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let binary = manifest_dir.join("binaries").join(name);
+        let binary = executable_path(manifest_dir.join("binaries").join("monty"));
         if binary.exists() {
             Ok(binary)
         } else {
@@ -116,7 +155,7 @@ pub fn resolve_monty_binary(resource_dir: Option<&Path>) -> Result<PathBuf, Stri
     } else {
         // Release mode: the monty binary is bundled under Resources/binaries/.
         let resource_dir = resource_dir.ok_or("no resource dir in release mode")?;
-        let binary = resource_dir.join("binaries").join(name);
+        let binary = executable_path(resource_dir.join("binaries").join("monty"));
         if binary.exists() {
             Ok(binary)
         } else {
@@ -200,11 +239,11 @@ pub fn spawn_daemon(
 ) -> Result<Child, String> {
     let binary = resolve_daemon_binary(resource_dir)?;
 
-    // Resolve the run_home directory and pass it as --config-dir so the
-    // daemon uses it as the highest-priority config directory.
-    let config_dir = resolve_run_home_dir(resource_dir)
+    // Prepare the writable user config directory and pass it as --config-dir
+    // so the daemon uses it as the highest-priority config directory.
+    let config_dir = resolve_config_dir(resource_dir)
         .map_err(|e| {
-            tracing::warn!("Failed to resolve run_home config dir, falling back to default: {e}");
+            tracing::warn!("Failed to resolve user config dir, falling back to default: {e}");
             e
         })
         .ok();
@@ -240,15 +279,20 @@ pub fn spawn_daemon(
     // Set working directory to current dir (daemon loads config from cwd)
     cmd.current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
+    // Keep mutable daemon data outside the bundled resource directory. This
+    // covers SQLite sessions, logs, and image cache on Windows and desktop
+    // installs on other platforms.
+    if let Some(data_dir) = dirs::data_local_dir().map(|dir| dir.join("visp")) {
+        cmd.env("VISP_DATA_DIR", data_dir);
+    }
+
     if cfg!(debug_assertions) {
         // Dev mode: inherit stdout/stderr for debugging
         cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
     } else {
         // Release mode: pipe to log file
-        let home_dir = dirs::data_dir()
-            .or_else(|| std::env::temp_dir().into())
-            .ok_or("Cannot resolve log dir")?;
-        let log_dir = home_dir.join("com.visp.desktop").join("logs");
+        let data_dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
+        let log_dir = data_dir.join("visp").join("logs");
         std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
         let log_path = log_dir.join("visp-daemon.log");
         let log_file = std::fs::OpenOptions::new()
@@ -273,7 +317,13 @@ pub fn spawn_daemon(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let creation_flags = if cfg!(debug_assertions) {
+            CREATE_NEW_PROCESS_GROUP
+        } else {
+            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        };
+        cmd.creation_flags(creation_flags);
     }
 
     cmd.spawn()

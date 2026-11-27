@@ -2,7 +2,56 @@ use std::path::{Path, PathBuf};
 
 /// 返回用户的 home 目录路径
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
+    if let Some(home) = non_empty_env_path("HOME") {
+        return Some(home);
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(home) = non_empty_env_path("USERPROFILE") {
+            return Some(home);
+        }
+        if let (Some(drive), Some(path)) = (
+            non_empty_env_path("HOMEDRIVE"),
+            non_empty_env_path("HOMEPATH"),
+        ) {
+            return Some(drive.join(path));
+        }
+    }
+
+    None
+}
+
+fn non_empty_env_path(name: &str) -> Option<PathBuf> {
+    let value = std::env::var_os(name).filter(|value| !value.is_empty())?;
+
+    #[cfg(windows)]
+    {
+        return Some(normalize_windows_env_path(value));
+    }
+
+    #[cfg(not(windows))]
+    Some(PathBuf::from(value))
+}
+
+#[cfg(windows)]
+fn normalize_windows_env_path(value: std::ffi::OsString) -> PathBuf {
+    let text = value.to_string_lossy();
+    let bytes = text.as_bytes();
+
+    // Git Bash/MSYS commonly exports paths such as `/c/Users/name`.
+    // Convert those to native drive paths before passing them to Win32 APIs.
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b'/'
+    {
+        let drive = bytes[1] as char;
+        let rest = text[3..].replace('/', "\\");
+        return PathBuf::from(format!("{drive}:\\{rest}"));
+    }
+
+    PathBuf::from(value)
 }
 
 /// 返回当前工作目录
@@ -24,11 +73,20 @@ pub fn visp_dir(project: &Path) -> PathBuf {
 /// 所有 `*_global()` 路径函数都基于此，因此设置 `VISP_CONFIG_DIR`
 /// 即可重定向 daemon.toml / rules / skills / agents / AGENTS.md 等全部全局配置。
 pub fn global_config_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("VISP_CONFIG_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = non_empty_env_path("VISP_CONFIG_DIR") {
+        return Some(dir);
     }
+
+    // Preserve an explicitly supplied HOME (used by Git Bash and tests).
+    if let Some(home) = non_empty_env_path("HOME") {
+        return Some(home.join(".config").join("visp"));
+    }
+
+    #[cfg(windows)]
+    if let Some(app_data) = non_empty_env_path("APPDATA") {
+        return Some(app_data.join("visp"));
+    }
+
     home_dir().map(|h| h.join(".config").join("visp"))
 }
 
@@ -38,11 +96,20 @@ pub fn global_config_dir() -> Option<PathBuf> {
 /// 1. 环境变量 `VISP_DATA_DIR`
 /// 2. `~/.visp`（默认）
 pub fn global_data_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("VISP_DATA_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = non_empty_env_path("VISP_DATA_DIR") {
+        return Some(dir);
     }
+
+    // Preserve an explicitly supplied HOME (used by Git Bash and tests).
+    if let Some(home) = non_empty_env_path("HOME") {
+        return Some(home.join(".visp"));
+    }
+
+    #[cfg(windows)]
+    if let Some(local_app_data) = non_empty_env_path("LOCALAPPDATA") {
+        return Some(local_app_data.join("visp"));
+    }
+
     home_dir().map(|h| h.join(".visp"))
 }
 
@@ -157,11 +224,20 @@ pub fn expand_home(path: &str) -> PathBuf {
 ///
 /// 该目录下的配置覆盖所有其他配置源（全局 + 项目级）。
 pub fn visp_game_config_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("VISP_GAME_CONFIG_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = non_empty_env_path("VISP_GAME_CONFIG_DIR") {
+        return Some(dir);
     }
+
+    // Preserve an explicitly supplied HOME (used by Git Bash and tests).
+    if let Some(home) = non_empty_env_path("HOME") {
+        return Some(home.join(".config").join("visp-game"));
+    }
+
+    #[cfg(windows)]
+    if let Some(app_data) = non_empty_env_path("APPDATA") {
+        return Some(app_data.join("visp-game"));
+    }
+
     home_dir().map(|h| h.join(".config").join("visp-game"))
 }
 
@@ -259,7 +335,19 @@ mod tests {
     fn set_home(val: Option<&str>) {
         match val {
             Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
+            None => {
+                unsafe { std::env::remove_var("HOME") };
+                #[cfg(windows)]
+                for name in [
+                    "USERPROFILE",
+                    "HOMEDRIVE",
+                    "HOMEPATH",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                ] {
+                    unsafe { std::env::remove_var(name) };
+                }
+            }
         }
     }
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicehash/tauri/dev/crates/tauri-utils/schema.json",
   "productName": "visp",
-  "version": "0.4.5",
+  "version": "0.5.1",
   "identifier": "com.visp.desktop",
   "build": {
     "frontendDist": "../../visp-web/dist",

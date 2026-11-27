@@ -1,5 +1,13 @@
 use std::path::{Path, PathBuf};
 
+fn executable_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        path.with_extension("exe")
+    } else {
+        path
+    }
+}
+
 fn main() {
     // tauri.conf.json declares `binaries/visp-daemon` as a resource, and
     // tauri_build::build() checks at compile time that the file exists.
@@ -98,7 +106,7 @@ fn copy_run_home_dir(src_dir: &Path, dest_dir: &Path) -> std::io::Result<()> {
 /// `crates/visp-desktop/binaries/visp-daemon` if missing or stale.
 fn ensure_daemon_binary() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let dest = manifest_dir.join("binaries").join("visp-daemon");
+    let dest = executable_path(manifest_dir.join("binaries").join("visp-daemon"));
 
     // OUT_DIR = <target>/<profile>/build/<crate-hash>/out
     // We need <target>/<profile>/visp-daemon, which is ancestors().nth(3).
@@ -106,7 +114,7 @@ fn ensure_daemon_binary() {
         .ok()
         .map(PathBuf::from)
         .and_then(|d| d.ancestors().nth(3).map(Path::to_path_buf))
-        .map(|profile_dir| profile_dir.join("visp-daemon"));
+        .map(|profile_dir| executable_path(profile_dir.join("visp-daemon")));
 
     let Some(src) = src else {
         // Can't determine target dir; leave whatever is there.
@@ -140,11 +148,7 @@ fn ensure_daemon_binary() {
 /// binary into binaries/ so it can be bundled as a Tauri resource.
 fn ensure_monty_binary() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let is_windows = std::env::var("TARGET")
-        .map(|t| t.contains("windows"))
-        .unwrap_or(false);
-    let name = if is_windows { "monty.exe" } else { "monty" };
-    let dest = manifest_dir.join("binaries").join(name);
+    let dest = executable_path(manifest_dir.join("binaries").join("monty"));
 
     // Already present and not a placeholder → nothing to do.
     if let Ok(meta) = std::fs::metadata(&dest)
@@ -164,7 +168,7 @@ fn ensure_monty_binary() {
         return;
     };
     let install_root = target_dir.join("monty-install");
-    let installed = install_root.join("bin").join(name);
+    let installed = executable_path(install_root.join("bin").join("monty"));
 
     if !installed.exists() {
         // --target-dir points at a dedicated dir so the install build doesn't

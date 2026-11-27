@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": [
+      "binaries/visp-daemon.exe",
+      "binaries/monty.exe",
+      "run_home"
+    ]
+  }
+}

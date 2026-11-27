@@ -203,10 +203,18 @@ mod tests {
     fn create_mock_session() -> Arc<Mutex<McpSession>> {
         let config = McpServerConfig {
             name: "mock-server".into(),
-            transport: McpTransport::Stdio {
-                command: "echo".into(),
-                args: vec![],
-                env: HashMap::new(),
+            transport: if cfg!(windows) {
+                McpTransport::Stdio {
+                    command: "cmd.exe".into(),
+                    args: vec!["/D".into(), "/C".into(), "echo".into()],
+                    env: HashMap::new(),
+                }
+            } else {
+                McpTransport::Stdio {
+                    command: "echo".into(),
+                    args: vec![],
+                    env: HashMap::new(),
+                }
             },
             enabled: true,
             tool_prefix: None,

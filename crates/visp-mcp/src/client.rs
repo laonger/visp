@@ -302,10 +302,18 @@ mod tests {
     fn test_stdio_config(name: &str) -> McpServerConfig {
         McpServerConfig {
             name: name.to_string(),
-            transport: McpTransport::Stdio {
-                command: "echo".into(),
-                args: vec![],
-                env: std::collections::HashMap::new(),
+            transport: if cfg!(windows) {
+                McpTransport::Stdio {
+                    command: "cmd.exe".into(),
+                    args: vec!["/D".into(), "/C".into(), "echo".into()],
+                    env: std::collections::HashMap::new(),
+                }
+            } else {
+                McpTransport::Stdio {
+                    command: "echo".into(),
+                    args: vec![],
+                    env: std::collections::HashMap::new(),
+                }
             },
             enabled: true,
             tool_prefix: None,

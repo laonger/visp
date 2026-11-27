@@ -139,11 +139,17 @@ fn parse_monty_bin() -> Option<String> {
 /// Search PATH for a `monty` executable (fallback when no explicit path).
 fn find_monty_in_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let name = if cfg!(windows) { "monty.exe" } else { "monty" };
+    let executable_names: &[&str] = if cfg!(windows) {
+        &["monty.exe", "monty"]
+    } else {
+        &["monty"]
+    };
     for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
+        for name in executable_names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -163,6 +169,33 @@ fn parse_esbuild_bin_from(args: &[String]) -> Option<String> {
 /// Read the `--esbuild-bin` override from the real process arguments.
 fn parse_esbuild_bin() -> Option<String> {
     parse_esbuild_bin_from(&std::env::args().collect::<Vec<_>>())
+}
+
+/// Wait for the process-level shutdown signal supported by the host OS.
+///
+/// Unix can receive SIGTERM from the desktop launcher, while Windows only
+/// exposes Ctrl+C through Tokio's portable signal API. The desktop launcher
+/// uses taskkill for the Windows close path.
+#[cfg(unix)]
+async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {
+            tracing::info!("SIGINT received, stopping server");
+        }
+        _ = sigterm.recv() => {
+            tracing::info!("SIGTERM received, stopping server");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
+    tokio::signal::ctrl_c().await?;
+    tracing::info!("Ctrl+C received, stopping server");
+    Ok(())
 }
 
 #[tokio::main]
@@ -864,8 +897,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 orphan_notify.notify_one();
                 return;
             }
-        }
-    });
+        });
+    }
 
     // 11. 等待关停信号：Ctrl+C / Shutdown RPC（shutdown_notify）/ SIGTERM
     //     三者走同一清理路径（设计 D13）。

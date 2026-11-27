@@ -249,9 +249,46 @@ describe('chat store streamingText bucketing (3c)', () => {
     store.handleEvent(makeEvent(SUB_SESSION, MAIN_SESSION, 'coder', { type: 'done' }))
     const sub = store.subagents.get(SUB_SESSION)!
     expect(sub.streamingText).toBe('')
+    expect(sub.status).toBe('done')
+    expect(sub.result).toBe('result text')
     const last = sub.messages[sub.messages.length - 1]
     expect(last).toMatchObject({ type: 'assistant', content: 'result text', agentName: 'coder' })
     expect(store.streamingText).toBe('')
+  })
+
+  it('surfaces sub-agent tool approval queries in the main composer', () => {
+    const store = useChatStore()
+    store.currentSessionId = MAIN_SESSION
+    store.handleEvent(
+      makeEvent(SUB_SESSION, MAIN_SESSION, 'fixer', {
+        type: 'user_query',
+        query_id: 'approval-1',
+        message: 'Allow tool: bash(...) ?',
+        options: [],
+        allow_other: false,
+      }),
+    )
+
+    expect(store.pendingQuery).toEqual({
+      queryId: 'approval-1',
+      message: 'Allow tool: bash(...) ?',
+      options: [],
+      allowOther: false,
+    })
+    expect(store.subagents.get(SUB_SESSION)!.messages.at(-1)).toMatchObject({
+      type: 'user_query',
+      queryId: 'approval-1',
+      answered: false,
+    })
+
+    store.answerQuery('approval-1', 0)
+    expect(store.pendingQuery).toBeNull()
+    expect(store.subagents.get(SUB_SESSION)!.messages.at(-1)).toMatchObject({
+      type: 'user_query',
+      queryId: 'approval-1',
+      answered: true,
+      selectedIndex: 0,
+    })
   })
 })
 

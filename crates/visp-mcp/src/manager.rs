@@ -318,14 +318,26 @@ mod tests {
     use crate::config::McpTransport;
     use std::collections::HashMap;
 
-    fn test_config(name: &str) -> McpServerConfig {
-        McpServerConfig {
-            name: name.to_string(),
-            transport: McpTransport::Stdio {
+    fn test_stdio_transport() -> McpTransport {
+        if cfg!(windows) {
+            McpTransport::Stdio {
+                command: "cmd.exe".into(),
+                args: vec!["/D".into(), "/C".into(), "echo".into()],
+                env: HashMap::new(),
+            }
+        } else {
+            McpTransport::Stdio {
                 command: "echo".into(),
                 args: vec![],
                 env: HashMap::new(),
-            },
+            }
+        }
+    }
+
+    fn test_config(name: &str) -> McpServerConfig {
+        McpServerConfig {
+            name: name.to_string(),
+            transport: test_stdio_transport(),
             enabled: true,
             tool_prefix: None,
             tool_timeout_secs: 60,
@@ -400,11 +412,7 @@ mod tests {
     async fn test_manager_disabled_server() {
         let config = McpServerConfig {
             name: "disabled-server".into(),
-            transport: McpTransport::Stdio {
-                command: "echo".into(),
-                args: vec![],
-                env: HashMap::new(),
-            },
+            transport: test_stdio_transport(),
             enabled: false, // 禁用的服务器不应启动
             tool_prefix: None,
             tool_timeout_secs: 60,
@@ -448,11 +456,7 @@ mod tests {
     async fn test_manager_restart_disabled() {
         let config = McpServerConfig {
             name: "disabled".into(),
-            transport: McpTransport::Stdio {
-                command: "echo".into(),
-                args: vec![],
-                env: HashMap::new(),
-            },
+            transport: test_stdio_transport(),
             enabled: false,
             tool_prefix: None,
             tool_timeout_secs: 60,

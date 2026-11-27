@@ -247,7 +247,10 @@ Sub-Agent 委托时自动创建独立 Tab，实时展示每个 Agent 的运行�
 ### 环境要求
 
 - Rust 稳定版（`rust-toolchain.toml`）
-- macOS / Linux
+- macOS / Linux，或 Windows 10/11（MSVC 工具链）
+- Windows：Visual Studio Build Tools 2022 的“使用 C++ 的桌面开发”和 Windows SDK
+- Protocol Buffers compiler（`protoc`）
+- Desktop 前端：Node.js 22+、npm、Tauri CLI 2、WebView2 Runtime
 - `ANTHROPIC_API_KEY` 环境变量
 
 ### 安装
@@ -281,9 +284,22 @@ curl -fsSL https://github.com/laonger/visp/releases/latest/download/install.sh |
 cargo build --release
 ```
 
+Windows 桌面客户端开发和 NSIS 安装包构建：
+
+```powershell
+# 安装一次 Tauri CLI
+cargo install tauri-cli --version "^2" --locked
+
+# 开发模式：构建 daemon、启动 Vite 和 Tauri
+powershell -ExecutionPolicy Bypass -File crates/visp-desktop/scripts/dev.ps1 dev
+
+# 生产构建：输出 target/release/bundle/nsis/*.exe
+powershell -ExecutionPolicy Bypass -File crates/visp-desktop/scripts/dev.ps1 build
+```
+
 ### 配置（可选）
 
-配置文件位于 `~/.config/visp/daemon.toml`，所有字段均有默认值，只需填写需要覆盖的项：
+配置文件在 macOS/Linux 位于 `~/.config/visp/daemon.toml`，Windows 桌面版位于 `%APPDATA%\visp\daemon.toml`。所有字段均有默认值，只需填写需要覆盖的项：
 
 ```toml
 [llm]

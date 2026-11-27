@@ -1164,7 +1164,11 @@ export const useChatStore = defineStore('chat', {
     /// 标记一条 user_query 消息为已答（selectedIndex=-1 表示自定义文本）。
     /// 找不到对应消息时仅清空 pendingQuery，不抛错。
     answerQuery(queryId: string, selectedIndex: number, customText?: string) {
-      const msg = this.messages.find((m) => m.type === 'user_query' && m.queryId === queryId)
+      const msg =
+        this.messages.find((message) => message.type === 'user_query' && message.queryId === queryId) ??
+        [...this.subagents.values()]
+          .flatMap((subagent) => subagent.messages)
+          .find((message) => message.type === 'user_query' && message.queryId === queryId)
       if (msg) {
         msg.answered = true
         msg.selectedIndex = selectedIndex
