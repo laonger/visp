@@ -10,6 +10,8 @@ log_level = "info"
 # 外部游戏平台上传端点（POST multipart: game_name + zip_file + cover）
 upload_url = "https://oro-test.rongchengshuke.com/ggp/api/game/upload"
 
+[ggp]
+base_url = "https://www.entroways.com/ggp/api"
 
 
 #[llm]

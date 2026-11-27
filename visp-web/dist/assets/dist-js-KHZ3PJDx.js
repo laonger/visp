@@ -1,0 +1,1 @@
+import{a as e}from"./core-BWAb7mY1.js";async function t(t={}){return typeof t==`object`&&Object.freeze(t),await e(`plugin:dialog|open`,{options:t})}export{t as open};
