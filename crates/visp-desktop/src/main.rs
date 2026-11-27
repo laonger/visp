@@ -20,6 +20,7 @@ fn get_server_url(state: tauri::State<AppState>) -> String {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![get_server_url])
         .setup(|app| {
             // 1. Find available port
