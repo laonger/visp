@@ -78,10 +78,10 @@ fn load_skills_inner(
 
     // 3. visp-game skills (highest priority, overrides project and global on name clash)
     //    独占配置模式下跳过 visp-game 层。
-    if !exclusive {
-        if let Some(game_dir) = visp_game_skills_dir {
-            load_skills_from_dir(&game_dir, &mut seen_names, &mut sections, true);
-        }
+    if !exclusive
+        && let Some(game_dir) = visp_game_skills_dir
+    {
+        load_skills_from_dir(&game_dir, &mut seen_names, &mut sections, true);
     }
 
     if sections.is_empty() {

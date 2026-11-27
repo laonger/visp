@@ -1030,8 +1030,8 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
     // 3.5 加载 visp-game 配置 ~/.config/visp-game/daemon.toml，merge 到已有配置（最高优先级，最后覆盖）
     //     合并范围与项目级一致：[llm] 全部字段 + [[agent.builtin]]（按 name 字段级合并）
     //     独占配置模式下跳过 visp-game 层。
-    if !exclusive {
-        if let Some(game_path) = path::daemon_toml_visp_game().filter(|p| p.exists()) {
+    if !exclusive
+        && let Some(game_path) = path::daemon_toml_visp_game().filter(|p| p.exists()) {
             tracing::info!(
                 path = %game_path.display(),
                 "loading visp-game config"
@@ -1046,7 +1046,6 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
                 }
             }
         }
-    }
 
     // 4. 环境变量覆盖（最高优先级，仅在对应的 env var 已设置时生效）
     //    独占配置模式下跳过全部环境变量覆盖。

@@ -13,15 +13,14 @@ pub fn load_system_prompt_template(project_path: &Path) -> String {
     let exclusive = crate::path::is_exclusive_config_mode();
 
     // Priority 0: visp-game ~/.config/visp-game/system-prompt.md (highest)
-    if !exclusive {
-        if let Some(game_prompt) = crate::path::system_prompt_visp_game()
+    if !exclusive
+        && let Some(game_prompt) = crate::path::system_prompt_visp_game()
             && game_prompt.is_file()
             && let Ok(content) = std::fs::read_to_string(&game_prompt)
             && !content.trim().is_empty()
         {
             return content;
         }
-    }
 
     // Priority 1: project .visp/system-prompt.md
     if !exclusive {
