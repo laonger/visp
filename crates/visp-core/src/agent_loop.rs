@@ -137,9 +137,9 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
         AgentEvent::CaptureGamePreview { .. } => None, // oneshot not clonable
         AgentEvent::ImageBlock { .. } | AgentEvent::ImageError { .. } => None,
         AgentEvent::Done => Some(AgentMessage::Done),
-        AgentEvent::OpenGamePreview { path } => Some(AgentMessage::OpenGamePreview {
-            path: path.clone(),
-        }),
+        AgentEvent::OpenGamePreview { path } => {
+            Some(AgentMessage::OpenGamePreview { path: path.clone() })
+        }
     }
 }
 
