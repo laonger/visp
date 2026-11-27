@@ -410,6 +410,9 @@ impl SessionManager {
             agent_kind: crate::agent::AgentKind::Primary,
             depth: 0,
             parent_session_id: session.parent_id.clone().unwrap_or_else(|| id.to_string()),
+            parent_trace_id: None,
+            parent_w3c_span_id: None,
+            parent_langfuse_session_id: None,
         })
     }
 

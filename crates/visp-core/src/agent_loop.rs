@@ -58,7 +58,7 @@ use crate::tool::ToolType;
 use crate::tool_registry::ToolRegistry;
 use crate::trace_context::generate_w3c_span_id;
 
-use visp_observability::{LangfuseSpanConfig, init_span};
+use visp_observability::{LangfuseSpanConfig, init_span, record_langfuse_trace_fields};
 
 use futures::FutureExt;
 use futures::Stream;
@@ -1985,6 +1985,19 @@ pub async fn run_agent_loop(
     // Generate trace_id for W3C TraceContext propagation (Wave 1)
     let visp_trace_id = uuid::Uuid::new_v4().to_string().replace('-', "");
 
+    // ② 主-子 trace 关联：子 agent run span 记录父 trace 关联属性
+    // （父 trace id / 父发起 span id / 父 Langfuse session id）。
+    // 属性关联而非 OTel 真嵌套：主-子跨 mpsc，UI 侧靠 visp.parent.trace_id 检索。
+    if let Some(ref ptid) = ctx.parent_trace_id {
+        __run_span.record("visp.parent.trace_id", ptid.as_str());
+    }
+    if let Some(ref psid) = ctx.parent_w3c_span_id {
+        __run_span.record("visp.parent.span_id", psid.as_str());
+    }
+    if let Some(ref plsid) = ctx.parent_langfuse_session_id {
+        __run_span.record("visp.parent.langfuse_session_id", plsid.as_str());
+    }
+
     // Record optional langfuse fields based on config
     if agent_config.langfuse_enabled && cfg.langfuse_capture_input {
         __run_span.record("langfuse.observation.type", "span");
@@ -2103,52 +2116,86 @@ pub async fn run_agent_loop(
             let messages = ic.messages;
             let tools = ic.tools;
 
-            // d. Call LLM with retry
-            let stream =
-                match call_llm_with_retry(provider.as_ref(), &messages, &tools, &ctx, &cfg, &sid)
-                    .instrument(iteration_span.clone())
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(LlmError::Cancelled) => {
-                        // retry 阶段被 cancel：还没拿到 stream，
-                        // 必须在此显式发 Cancelled 事件 + finish_loop（collect_stream_events 不会被调用）
-                        tracing::info!(
-                            target: "visp.agent.cancelled",
-                            session_id = %sid,
-                            iteration,
-                            "agent loop cancelled during LLM retry"
-                        );
-                        let _ = send_event(
-                            &tx,
-                            &sm,
-                            &sid,
-                            &ctx.global_tx,
-                            &ctx.session_id,
-                            AgentEvent::Error {
-                                code: AgentErrorCode::Cancelled,
-                                message: "agent cancelled".into(),
-                            },
-                        )
-                        .await;
-                        let _ = sm.finish_loop(&sid, SessionStatus::Error);
-                        return;
-                    }
-                    Err(e) => {
-                        let (code, msg) = llm_error_to_code(&e);
-                        let _ = send_event(
-                            &tx,
-                            &sm,
-                            &sid,
-                            &ctx.global_tx,
-                            &ctx.session_id,
-                            AgentEvent::Error { code, message: msg },
-                        )
-                        .await;
-                        let _ = sm.finish_loop(&sid, SessionStatus::Error);
-                        return;
-                    }
-                };
+            // d. Call LLM with retry — wrap in a generation span (③) so every
+            // LLM call is independently observable in Langfuse (duration =
+            // span start/end), even if the run/iteration span is missing.
+            let __llm_span = if cfg.langfuse_enabled {
+                let s = tracing::info_span!(
+                    "visp.llm.call",
+                    session.id = %sid,
+                    iteration.count = iteration,
+                    gen_ai.operation.name = "chat",
+                    gen_ai.request.model = tracing::field::Empty,
+                    gen_ai.usage.input_tokens = tracing::field::Empty,
+                    gen_ai.usage.output_tokens = tracing::field::Empty,
+                    gen_ai.usage.cache_read_input_tokens = tracing::field::Empty,
+                    gen_ai.usage.cache_creation_input_tokens = tracing::field::Empty,
+                    visp.llm.attempts = tracing::field::Empty,
+                    visp.llm.error = tracing::field::Empty,
+                    visp.agent.session_id = %sid,
+                    visp.agent.kind = %ctx.agent_kind,
+                    langfuse.observation.type = "generation",
+                    langfuse.session.id = tracing::field::Empty,
+                );
+                record_langfuse_trace_fields(&s, &LangfuseSpanConfig::from(&cfg), &sid, "visp.llm.call");
+                s
+            } else {
+                tracing::info_span!(
+                    "visp.llm.call",
+                    session.id = %sid,
+                    iteration.count = iteration,
+                    gen_ai.usage.input_tokens = tracing::field::Empty,
+                    gen_ai.usage.output_tokens = tracing::field::Empty,
+                    gen_ai.usage.cache_read_input_tokens = tracing::field::Empty,
+                    gen_ai.usage.cache_creation_input_tokens = tracing::field::Empty,
+                )
+            };
+            let __llm_span_guard = __llm_span.enter();
+
+            let stream = match call_llm_with_retry(provider.as_ref(), &messages, &tools, &ctx, &cfg, &sid)
+                .instrument(iteration_span.clone())
+                .await
+            {
+                Ok(s) => s,
+                Err(LlmError::Cancelled) => {
+                    // retry 阶段被 cancel：还没拿到 stream，
+                    // 必须在此显式发 Cancelled 事件 + finish_loop（collect_stream_events 不会被调用）
+                    tracing::info!(
+                        target: "visp.agent.cancelled",
+                        session_id = %sid,
+                        iteration,
+                        "agent loop cancelled during LLM retry"
+                    );
+                    let _ = send_event(
+                        &tx,
+                        &sm,
+                        &sid,
+                        &ctx.global_tx,
+                        &ctx.session_id,
+                        AgentEvent::Error {
+                            code: AgentErrorCode::Cancelled,
+                            message: "agent cancelled".into(),
+                        },
+                    )
+                    .await;
+                    let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                    return;
+                }
+                Err(e) => {
+                    let (code, msg) = llm_error_to_code(&e);
+                    let _ = send_event(
+                        &tx,
+                        &sm,
+                        &sid,
+                        &ctx.global_tx,
+                        &ctx.session_id,
+                        AgentEvent::Error { code, message: msg },
+                    )
+                    .await;
+                    let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                    return;
+                }
+            };
 
             // e. Collect stream events
             let output = match collect_stream_events(stream, &mut ctx, &sid, &tx, &sm)
@@ -2270,6 +2317,18 @@ pub async fn run_agent_loop(
                 let _ = sm.finish_loop(&sid, SessionStatus::Error);
                 return;
             }
+
+            // ③ usage 回填 generation span（langfuse.observation.usage 元数据）
+            __llm_span.record("gen_ai.usage.input_tokens", output.input_tokens as i64);
+            __llm_span.record("gen_ai.usage.output_tokens", output.output_tokens as i64);
+            __llm_span.record(
+                "gen_ai.usage.cache_read_input_tokens",
+                output.cache_read_input_tokens as i64,
+            );
+            __llm_span.record(
+                "gen_ai.usage.cache_creation_input_tokens",
+                output.cache_creation_input_tokens as i64,
+            );
 
             // f. Handle stream result (check USER_QUERY marker or done)
             match handle_stream_result(&output, total_tool_calls, &mut ctx, &sm, &sid, &tx)

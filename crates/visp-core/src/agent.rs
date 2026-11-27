@@ -450,6 +450,13 @@ pub struct AgentLoopContext {
     pub depth: u32,
     /// 父 agent 的 session_id；主 agent 为自身 session_id（自引用）
     pub parent_session_id: String,
+    /// ② 主-子 trace 关联：父 trace 的 Langfuse trace id（W3C trace id，32 hex）。
+    /// 主 agent 为 None；子 agent 由 orchestrator 从 SpawnRequest TraceContext 提取传入。
+    pub parent_trace_id: Option<String>,
+    /// ② 父侧发起 spawn 的 span 的 W3C span id（父 agent iteration span）。
+    pub parent_w3c_span_id: Option<String>,
+    /// ② 父 agent 的 Langfuse session id（主 agent session_id）。
+    pub parent_langfuse_session_id: Option<String>,
 }
 
 /// Agent 执行配置

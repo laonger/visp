@@ -479,6 +479,9 @@ fn test_agent_loop_context_fields() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "sess-1".into(),
+            parent_trace_id: None,
+            parent_w3c_span_id: None,
+            parent_langfuse_session_id: None,
     };
     assert_eq!(ctx.session_id, "sess-1");
     assert!(ctx.history.is_empty());

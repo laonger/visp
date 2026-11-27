@@ -1020,6 +1020,13 @@ impl Orchestrator {
         // Set agent kind and depth for observability
         ctx.agent_kind = AgentKind::Sub;
         ctx.depth = depth;
+        // ② 主-子 trace 关联：从 SpawnRequest 携带的 TraceContext 提取父关联
+        // 信息，落到子 run span 属性（visp.parent.trace_id 等）。
+        ctx.parent_trace_id = trace_context.as_ref().map(|tc| tc.trace_id.clone());
+        ctx.parent_w3c_span_id = trace_context
+            .as_ref()
+            .and_then(|tc| tc.parent_span_id.clone());
+        ctx.parent_langfuse_session_id = Some(parent_session_id.to_string());
 
         // 9. Resolve provider
         let provider = match self.resolve_provider(Some(&agent_def), &sub_session_id) {
