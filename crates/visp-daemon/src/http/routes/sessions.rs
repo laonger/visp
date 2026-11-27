@@ -355,12 +355,13 @@ mod tests {
         visp_config::LlmModelConfig {
             name: "Test Model".into(),
             protocol: "openai".into(),
+            wire: None,
             provider: Some("TestProvider".into()),
             model: "test-model".into(),
             api_key: Some("sk-test".into()),
             base_url: None,
             temperature: Some(0.3),
-            max_tokens: Some(128_000),
+            max_output_tokens: Some(128_000),
             max_context_tokens: Some(256_000),
             thinking_budget_tokens: Some(12_800),
             use_tool: Some(true),
@@ -374,7 +375,7 @@ mod tests {
         let cfg = build_llm_config_from_model(Some(&model_config()), &Default::default());
         // Regression: max_tokens used to stay at LlmConfig::default() = 4096,
         // truncating thinking models mid-reasoning (finish_reason=length).
-        assert_eq!(cfg.max_tokens, 128_000);
+        assert_eq!(cfg.max_output_tokens, 128_000);
         assert_eq!(cfg.max_context_tokens, 256_000);
         assert_eq!(cfg.temperature, 0.3);
         assert_eq!(cfg.model, "test-model");
@@ -385,8 +386,8 @@ mod tests {
     fn test_build_llm_config_without_model_keeps_defaults() {
         let cfg = build_llm_config_from_model(None, &Default::default());
         assert_eq!(
-            cfg.max_tokens,
-            visp_core::provider::LlmConfig::default().max_tokens
+            cfg.max_output_tokens,
+            visp_core::provider::LlmConfig::default().max_output_tokens
         );
         assert!(cfg.model_key.is_none());
     }

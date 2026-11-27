@@ -427,7 +427,7 @@ mod tests {
 
         let (_conn_id, mut sub_rx) = hub.subscribe().await;
 
-        let (respond_tx, respond_rx) = oneshot::channel::<Result<String, String>>();
+        let (respond_tx, mut respond_rx) = mpsc::channel::<Result<String, String>>(1);
         let frame = AgentEventFrame {
             event: AgentEvent::CaptureGamePreview {
                 request_id: "req-1".into(),
@@ -448,10 +448,10 @@ mod tests {
             _ => panic!("expected CaptureGamePreview"),
         }
 
-        // oneshot should be in pending_captures；回传路径可送达
+        // mpsc sender should be in pending_captures；回传路径可送达
         let respond = captures.lock().unwrap().remove("req-1").expect("pending");
-        respond.send(Ok("/img.png".into())).unwrap();
-        assert_eq!(respond_rx.await.unwrap(), Ok("/img.png".to_string()));
+        respond.send(Ok("/img.png".into())).await.unwrap();
+        assert_eq!(respond_rx.recv().await.unwrap(), Ok("/img.png".to_string()));
     }
 
     #[tokio::test]

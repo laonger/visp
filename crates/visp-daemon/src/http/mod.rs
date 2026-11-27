@@ -58,6 +58,14 @@ pub struct AppState {
     pub mcp_manager: Arc<McpManager>,
     /// [publish] upload_url：平台上传接口地址（None = 未配置发布功能）
     pub publish_upload_url: Option<String>,
+    /// `[ggp] base_url`：ggp 服务端基址（None = 升级检查功能关闭，设计 §3.2）
+    pub ggp_base_url: Option<String>,
+    /// `[ggp] timeout_secs`：请求 ggp 的超时秒数
+    pub ggp_timeout_secs: u64,
+    /// `[ggp] cache_secs`：版本检查进程内缓存时长（秒）
+    pub ggp_cache_secs: u64,
+    /// 版本检查进程内缓存：(写入时间, 上游响应 JSON)；None = 尚未成功获取
+    pub update_cache: Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
     /// 浏览器测试结果存储（按 session_id 索引）
     pub test_results: visp_core::TestResultsStore,
     /// 浏览器 JS 错误存储（按 session_id 索引）

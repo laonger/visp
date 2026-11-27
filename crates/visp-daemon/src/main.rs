@@ -867,6 +867,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         start_time: std::time::Instant::now(),
         mcp_manager: mcp_shutdown.clone(),
         publish_upload_url: config.publish.upload_url.clone(),
+        ggp_base_url: config.ggp.base_url.clone(),
+        ggp_timeout_secs: config.ggp.timeout_secs,
+        ggp_cache_secs: config.ggp.cache_secs,
+        update_cache: Arc::new(Mutex::new(None)),
         test_results: test_results_store,
         js_errors: js_errors_store,
     };
@@ -905,8 +909,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 orphan_notify.notify_one();
                 return;
             }
-        });
-    }
+        }
+    });
 
     // 11. 等待关停信号：Ctrl+C / Shutdown RPC（shutdown_notify）/ SIGTERM
     //     三者走同一清理路径（设计 D13）。

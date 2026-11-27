@@ -461,6 +461,10 @@ mod tests {
             start_time: std::time::Instant::now(),
             mcp_manager: Arc::new(McpManager::new(Vec::new())),
             publish_upload_url: None,
+            ggp_base_url: None,
+            ggp_timeout_secs: 5,
+            ggp_cache_secs: 300,
+            update_cache: Arc::new(Mutex::new(None)),
             test_results: visp_core::new_test_results_store(),
             js_errors: visp_core::new_js_error_store(),
         };

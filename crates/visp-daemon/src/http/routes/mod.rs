@@ -1,4 +1,5 @@
 pub mod browse;
+pub mod client_version;
 pub mod health;
 pub mod js_errors;
 pub mod preview;
@@ -21,6 +22,10 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/api/health", axum::routing::get(health::health))
+        .route(
+            "/api/client-version/latest",
+            axum::routing::get(client_version::latest),
+        )
         .route(
             "/api/sessions",
             axum::routing::get(sessions::list).post(sessions::create),
