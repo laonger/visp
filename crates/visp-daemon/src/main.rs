@@ -702,6 +702,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    // 11.0. ppid 监听（cherry-pick e80b69a2）：作为 desktop 子进程启动时，父进程
+    //       退出后守护进程会被孤儿化，应主动触发统一关停路径，避免后台残留。
+    let ppid = std::os::unix::process::parent_id();
+    let orphan_notify = shutdown_notify.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+            // 父 PID 变化（被 init/launchd 收养）说明原父进程已退出。
+            let current_ppid = std::os::unix::process::parent_id();
+            if current_ppid != ppid {
+                tracing::info!(
+                    old_ppid = ppid,
+                    new_ppid = current_ppid,
+                    "parent process exited, shutting down daemon"
+                );
+                orphan_notify.notify_one();
+                return;
+            }
+        }
+    });
+
     // 11. 等待关停信号：Ctrl+C / Shutdown RPC（shutdown_notify）/ SIGTERM
     //     三者走同一清理路径（设计 D13）。
     let trigger = crate::shutdown::wait_for_shutdown(&shutdown_notify).await?;

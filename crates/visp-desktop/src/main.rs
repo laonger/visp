@@ -59,6 +59,19 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running visp-desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building visp-desktop")
+        .run(|app_handle, event| {
+            // Last-resort cleanup: if the app exits for any reason
+            // (including crash recovery), try to kill the daemon.
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.try_state::<AppState>();
+                if let Some(state) = state {
+                    let mut child_guard = state.child.lock().unwrap();
+                    if let Some(mut child) = child_guard.take() {
+                        daemon::kill_daemon(&mut child);
+                    }
+                }
+            }
+        });
 }
