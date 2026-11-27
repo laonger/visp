@@ -96,25 +96,6 @@ fn parse_http_addr() -> Option<String> {
     parse_http_addr_from(&std::env::args().collect::<Vec<_>>())
 }
 
-/// Scan command-line arguments for `--config-dir <value>`.
-///
-/// Returns the value following `--config-dir`, `None` if the flag is absent or
-/// has no value following it.
-fn parse_config_dir_from(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--config-dir" {
-            return iter.next().cloned();
-        }
-    }
-    None
-}
-
-/// Read the `--config-dir` override from the real process arguments.
-fn parse_config_dir() -> Option<String> {
-    parse_config_dir_from(&std::env::args().collect::<Vec<_>>())
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 0. If --config-dir is given, export it as VISP_CONFIG_DIR so that all

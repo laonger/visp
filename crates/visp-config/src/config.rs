@@ -144,6 +144,8 @@ pub struct DaemonConfig {
         skip_serializing_if = "HooksConfig::is_empty"
     )]
     pub hooks: HooksConfig,
+    #[serde(default)]
+    pub publish: PublishSection,
 }
 
 impl Default for DaemonConfig {
@@ -159,8 +161,16 @@ impl Default for DaemonConfig {
             storage: StorageSection::default(),
             observability: ObservabilityConfig::default(),
             hooks: HooksConfig::default(),
+            publish: PublishSection::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PublishSection {
+    /// 上传接口 URL（如 "https://x/api/game/upload"）
+    #[serde(default)]
+    pub upload_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1238,6 +1248,7 @@ fn default_config() -> DaemonConfig {
         },
         observability: ObservabilityConfig::default(),
         hooks: HooksConfig::default(),
+        publish: PublishSection::default(),
     }
 }
 
@@ -1722,6 +1733,44 @@ http_listen_addr = "0.0.0.0:9000"
 "#;
         let config: DaemonConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.daemon.http_listen_addr, "0.0.0.0:9000");
+    }
+
+    #[test]
+    fn test_publish_section_upload_url_from_toml() {
+        let toml_str = r#"
+[publish]
+upload_url = "https://x/api/game/upload"
+"#;
+        let config: DaemonConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            config.publish.upload_url.as_deref(),
+            Some("https://x/api/game/upload")
+        );
+    }
+
+    #[test]
+    fn test_publish_section_missing_defaults_to_none() {
+        // 空 TOML：存量用户无 [publish] 段，反序列化必须成功
+        let config: DaemonConfig = toml::from_str("").unwrap();
+        assert_eq!(config.publish.upload_url, None);
+
+        // 只有 [daemon] 段
+        let toml_str = r#"
+[daemon]
+listen_addr = "[::1]:50051"
+"#;
+        let config: DaemonConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.publish.upload_url, None);
+    }
+
+    #[test]
+    fn test_publish_section_default() {
+        assert_eq!(DaemonConfig::default().publish.upload_url, None);
+    }
+
+    #[test]
+    fn test_publish_section_default_config_helper() {
+        assert_eq!(default_config().publish.upload_url, None);
     }
 
     #[test]

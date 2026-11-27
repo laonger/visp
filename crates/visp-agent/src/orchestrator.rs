@@ -377,16 +377,14 @@ impl Orchestrator {
                 let parent_session_name = parent_session_id
                     .as_ref()
                     .and_then(|pid| self.active_agents.get(pid).map(|a| a.agent_name.clone()));
-                let _ = self
-                    .grpc_tx
-                    .send(AgentEventFrame {
-                        event: AgentEvent::OpenGamePreview,
-                        session_id: session_id.clone(),
-                        agent_name,
-                        parent_session_id,
-                        parent_session_name,
-                    })
-                    .await;
+                let frame = AgentEventFrame {
+                    event: AgentEvent::OpenGamePreview,
+                    session_id: session_id.clone(),
+                    agent_name,
+                    parent_session_id,
+                    parent_session_name,
+                };
+                self.bus.publish(BusEvent::Frame(frame));
             }
             AgentMessage::UserQuery {
                 query_id,
