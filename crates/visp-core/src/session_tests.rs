@@ -241,8 +241,6 @@ fn test_session_manager_create() {
     assert!(!session.system_prompt_template.contains("Available Skills"));
 }
 
-}
-
 #[test]
 fn test_session_manager_finish_loop() {
     let manager = SessionManager::new(InMemorySessionStore::new());

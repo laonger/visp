@@ -8272,6 +8272,7 @@ dependencies = [
  "libc",
  "monty-pool",
  "monty-types",
+ "regex",
  "reqwest 0.13.4",
  "serde_json",
  "similar",
