@@ -18,10 +18,26 @@ fn get_server_url(state: tauri::State<AppState>) -> String {
     state.server_url.clone()
 }
 
+/// Only http/https URLs may be handed to the system browser.
+fn is_allowed_download_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Open the update download page in the user's default browser.
+#[tauri::command]
+fn open_download_url(url: String) -> Result<(), String> {
+    if !is_allowed_download_url(&url) {
+        return Err("仅支持 http/https 链接".to_string());
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![get_server_url])
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![get_server_url, open_download_url])
         .setup(|app| {
             // 1. Find available ports. The HTTP port starts at 8080; the gRPC
             //    port starts at 50051. Both must be free — leftover daemons
@@ -83,4 +99,23 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_download_url;
+
+    #[test]
+    fn whitelist_allows_http_https() {
+        assert!(is_allowed_download_url("http://example.com/dl"));
+        assert!(is_allowed_download_url("https://example.com/dl"));
+        assert!(is_allowed_download_url("HTTPS://example.com/dl"));
+    }
+
+    #[test]
+    fn whitelist_rejects_other_schemes() {
+        assert!(!is_allowed_download_url("file:///etc/passwd"));
+        assert!(!is_allowed_download_url("javascript:alert(1)"));
+        assert!(!is_allowed_download_url("example.com"));
+    }
 }
