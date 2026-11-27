@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 use crate::http::AppState;
+use visp_config::derive_upload_url;
 use visp_daemon::publish::cover::{MAX_COVER_SIZE, find_cover};
 use visp_daemon::publish::zip::build_game_zip;
 
@@ -24,11 +25,14 @@ pub fn ensure_zip_size_ok(len: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// 从 upload_url 提取 scheme://host，与 relative_url 拼接为绝对 URL。
-pub fn resolve_play_url(upload_url: &str, relative_url: &str) -> String {
-    let (scheme, rest) = match upload_url.split_once("://") {
+/// 从 base_url 提取 scheme://host，与 relative_url 拼接为绝对 URL。
+///
+/// 例：base_url = `https://x.example.com/api` → host 为 `x.example.com`，
+/// 与 `relative_url`（平台返回的相对 play/zip 路径）拼接。
+pub fn resolve_play_url(base_url: &str, relative_url: &str) -> String {
+    let (scheme, rest) = match base_url.split_once("://") {
         Some((s, r)) => (s, r),
-        None => ("", upload_url),
+        None => ("", base_url),
     };
     let host = rest.split('/').next().unwrap_or("");
     format!("{scheme}://{host}{relative_url}")
@@ -113,11 +117,13 @@ pub async fn publish(
         .get(&id)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
 
-    // 2. upload_url 配置检查
-    let upload_url = state.publish_upload_url.as_deref().ok_or((
+    // 2. 配置检查：发布功能依赖 [ggp] base_url，上传地址由 base_url 派生为
+    //    `{base_url}/game/upload`（设计 §3.1）
+    let base_url = state.ggp_base_url.as_deref().ok_or((
         StatusCode::BAD_REQUEST,
-        "未配置 [publish] upload_url".to_string(),
+        "未配置 [ggp] base_url（发布功能未启用）".to_string(),
     ))?;
+    let upload_url = derive_upload_url(base_url);
 
     // 3. 读 multipart 字段
     let mut game_name: Option<String> = None;
@@ -244,7 +250,7 @@ pub async fn publish(
     // 9. multipart 上传 + 错误归一
     let (cover_data, cover_suffix) = cover_bytes;
     let cover_arg = Some((cover_data, cover_suffix.as_str()));
-    let resp = upload_to_platform(&client, upload_url, game_name, zip_bytes, cover_arg)
+    let resp = upload_to_platform(&client, &upload_url, game_name, zip_bytes, cover_arg)
         .await
         .map_err(|(pstatus, pbody)| {
             let msg = if pstatus == 0 {
@@ -259,12 +265,12 @@ pub async fn publish(
     let play_url = resp
         .get("playUrl")
         .and_then(|v| v.as_str())
-        .map(|u| resolve_play_url(upload_url, u))
+        .map(|u| resolve_play_url(base_url, u))
         .unwrap_or_default();
     let zip_url = resp
         .get("zipUrl")
         .and_then(|v| v.as_str())
-        .map(|u| resolve_play_url(upload_url, u))
+        .map(|u| resolve_play_url(base_url, u))
         .unwrap_or_default();
     let out = json!({
         "gameId": resp.get("gameId"),
@@ -321,9 +327,22 @@ mod tests {
     }
 
     #[test]
-    fn resolve_play_url_https() {
+    fn derived_upload_url_appends_game_upload() {
+        assert_eq!(
+            derive_upload_url("https://x.example.com/api"),
+            "https://x.example.com/api/game/upload"
+        );
+        // 尾斜杠归一
+        assert_eq!(
+            derive_upload_url("https://x.example.com/api/"),
+            "https://x.example.com/api/game/upload"
+        );
+    }
+
+    #[test]
+    fn resolve_play_url_from_base_url() {
         let url = resolve_play_url(
-            "https://x.example.com/api/game/upload",
+            "https://x.example.com/api",
             "/api/game/uploads/abc/assets/index.html",
         );
         assert_eq!(
@@ -334,7 +353,7 @@ mod tests {
 
     #[test]
     fn resolve_play_url_localhost_with_port() {
-        let url = resolve_play_url("http://127.0.0.1:8000/api/game/upload", "/api/x");
+        let url = resolve_play_url("http://127.0.0.1:8000/api", "/api/x");
         assert_eq!(url, "http://127.0.0.1:8000/api/x");
     }
 
@@ -429,25 +448,16 @@ mod tests {
         assert_eq!(cover, b"coverdata".to_vec());
     }
 
-    #[tokio::test]
-    async fn publish_without_upload_url_returns_400() {
-        use axum::body::Body;
-        use axum::http::Request;
-        use tower::ServiceExt;
-
+    /// 测试用 AppState（ggp_base_url 可配），同时返回 session_mgr 以便创建 session。
+    fn test_state(ggp_base_url: Option<String>) -> (AppState, Arc<SessionManager>) {
         let (_event_tx, event_rx) =
             tokio::sync::mpsc::channel::<visp_core::agent::AgentEventFrame>(16);
         let pending: PendingQueries = Arc::new(Mutex::new(HashMap::new()));
         let session_mgr = Arc::new(SessionManager::new(InMemorySessionStore::new()));
-        let project = tempfile::tempdir().unwrap();
-        let session = session_mgr
-            .create(project.path(), LlmConfig::default())
-            .unwrap();
-
         let (client_tx, _client_rx) = tokio::sync::mpsc::channel::<ClientMessage>(64);
         let (cancel_tx, _cancel_rx) = tokio::sync::mpsc::channel::<CancelSignal>(64);
         let state = AppState {
-            session_mgr,
+            session_mgr: session_mgr.clone(),
             client_tx,
             cancel_tx,
             event_hub: EventHub::new(event_rx, pending.clone(), PendingCaptures::default()),
@@ -460,26 +470,137 @@ mod tests {
             codegraphs: Arc::new(RwLock::new(HashMap::new())),
             start_time: std::time::Instant::now(),
             mcp_manager: Arc::new(McpManager::new(Vec::new())),
-            publish_upload_url: None,
-            ggp_base_url: None,
+            ggp_base_url,
             ggp_timeout_secs: 5,
             ggp_cache_secs: 300,
             update_cache: Arc::new(Mutex::new(None)),
             test_results: visp_core::new_test_results_store(),
             js_errors: visp_core::new_js_error_store(),
         };
+        (state, session_mgr)
+    }
 
+    /// 手工构造 multipart 请求体（game_name + 一张最小封面）。
+    fn multipart_publish_body() -> (String, Vec<u8>) {
+        const BOUNDARY: &str = "X-TEST-BOUNDARY";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"game_name\"\r\n\r\nMy Game\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"cover.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(b"fake-png-bytes");
+        body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+        (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+    }
+
+    #[tokio::test]
+    async fn publish_disabled_without_base_url() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let (state, session_mgr) = test_state(None);
+        let project = tempfile::tempdir().unwrap();
+        let session = session_mgr
+            .create(project.path(), LlmConfig::default())
+            .unwrap();
+
+        let (content_type, body) = multipart_publish_body();
         let app = crate::http::routes::build_router(state);
         let resp = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri(format!("/api/sessions/{}/publish", session.id))
-                    .body(Body::empty())
+                    .header("content-type", content_type)
+                    .body(Body::from(body))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            text.contains("未配置") && text.contains("base_url"),
+            "unexpected body: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_uses_derived_upload_url() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        // mock 上游：记录收到的请求路径，返回相对 playUrl/zipUrl
+        let hit_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = hit_paths.clone();
+        let router = axum::Router::new().route(
+            "/game/upload",
+            axum::routing::post(
+                move |uri: axum::http::Uri, mut m: axum::extract::Multipart| {
+                    let recorder = recorder.clone();
+                    async move {
+                        while m.next_field().await.unwrap().is_some() {}
+                        recorder.lock().unwrap().push(uri.path().to_string());
+                        axum::Json(json!({
+                            "gameId": "g1",
+                            "name": "My Game",
+                            "playUrl": "/game/uploads/abc/assets/index.html",
+                            "zipUrl": "/game/uploads/abc/game.zip",
+                            "createdAt": "2024-01-01T00:00:00Z",
+                        }))
+                    }
+                },
+            ),
+        );
+        let (base, handle) = start_fake_platform(router).await;
+
+        let (state, session_mgr) = test_state(Some(base.clone()));
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("index.html"), "<html></html>").unwrap();
+        let session = session_mgr
+            .create(project.path(), LlmConfig::default())
+            .unwrap();
+
+        let (content_type, body) = multipart_publish_body();
+        let app = crate::http::routes::build_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/sessions/{}/publish", session.id))
+                    .header("content-type", content_type)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        handle.abort();
+
+        // 上传请求打到 {base_url}/game/upload
+        assert_eq!(*hit_paths.lock().unwrap(), vec!["/game/upload".to_string()]);
+        // play/zip 地址基于 base_url 的 scheme://host 绝对化
+        assert_eq!(
+            out["playUrl"],
+            format!("{base}/game/uploads/abc/assets/index.html")
+        );
+        assert_eq!(out["zipUrl"], format!("{base}/game/uploads/abc/game.zip"));
     }
 }

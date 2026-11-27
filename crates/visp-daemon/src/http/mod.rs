@@ -56,9 +56,8 @@ pub struct AppState {
     pub start_time: Instant,
     #[allow(dead_code)]
     pub mcp_manager: Arc<McpManager>,
-    /// [publish] upload_url：平台上传接口地址（None = 未配置发布功能）
-    pub publish_upload_url: Option<String>,
-    /// `[ggp] base_url`：ggp 服务端基址（None = 升级检查功能关闭，设计 §3.2）
+    /// `[ggp] base_url`：ggp 服务端基址（None = ggp 相关功能整体关闭：
+    /// 发布上传与升级检查均不可用，设计 §3.1/§3.2）
     pub ggp_base_url: Option<String>,
     /// `[ggp] timeout_secs`：请求 ggp 的超时秒数
     pub ggp_timeout_secs: u64,

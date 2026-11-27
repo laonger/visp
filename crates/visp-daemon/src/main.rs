@@ -866,7 +866,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         codegraphs: <_>::default(),
         start_time: std::time::Instant::now(),
         mcp_manager: mcp_shutdown.clone(),
-        publish_upload_url: config.publish.upload_url.clone(),
         ggp_base_url: config.ggp.base_url.clone(),
         ggp_timeout_secs: config.ggp.timeout_secs,
         ggp_cache_secs: config.ggp.cache_secs,

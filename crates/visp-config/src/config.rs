@@ -213,6 +213,15 @@ impl Default for GgpSection {
     }
 }
 
+/// 由 `base_url` 派生发布上传地址的纯函数：`{base_url}/game/upload`（尾斜杠归一）。
+///
+/// 与 `GgpSection::upload_url` 同一规则；daemon 路由在只持有 `base_url`
+/// 字符串时复用它，避免派生规则重复实现。
+pub fn derive_upload_url(base_url: &str) -> String {
+    let base = base_url.strip_suffix('/').unwrap_or(base_url);
+    format!("{base}/game/upload")
+}
+
 impl GgpSection {
     /// 去掉 `base_url` 尾部 `/` 后返回（尾斜杠归一）；`base_url` 为 None 时返回 None。
     fn normalized_base(&self) -> Option<&str> {
@@ -223,8 +232,7 @@ impl GgpSection {
 
     /// 发布上传地址：`{base_url}/game/upload`；`base_url` 未配置时返回 None。
     pub fn upload_url(&self) -> Option<String> {
-        self.normalized_base()
-            .map(|base| format!("{base}/game/upload"))
+        self.base_url.as_deref().map(derive_upload_url)
     }
 
     /// 版本检查地址：`{base_url}/client-version/latest`；`base_url` 未配置时返回 None。

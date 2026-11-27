@@ -444,7 +444,6 @@ mod tests {
             codegraphs: Arc::new(RwLock::new(HashMap::new())),
             start_time: std::time::Instant::now(),
             mcp_manager: Arc::new(McpManager::new(Vec::new())),
-            publish_upload_url: None,
             ggp_base_url: None,
             ggp_timeout_secs: 5,
             ggp_cache_secs: 300,
