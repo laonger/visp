@@ -481,6 +481,38 @@ fn thinking_increment(previous: &str, snapshot: &str) -> String {
     }
 }
 
+/// 在 LLM 流中断/出错/取消时，把已收集的部分输出（text + thinking）保存到
+/// 会话历史，避免 error 会话丢失 assistant 回复（历史恢复时看不到文本）。
+/// 返回是否全部保存成功（best-effort）。
+async fn persist_partial_stream_output(
+    ctx: &mut AgentLoopContext,
+    sm: &SessionManager,
+    sid: &str,
+    text: &str,
+    thinking_blocks: &[serde_json::Value],
+) -> bool {
+    let mut ok = true;
+    if let Some(thinking) = extract_thinking_text(thinking_blocks) {
+        let mut m = Message::thinking(thinking);
+        m.estimated_tokens = estimate_message_tokens(&m);
+        ctx.history.push(m.clone());
+        if let Err(e) = sm.append_message(sid, m) {
+            tracing::warn!(session_id = %sid, error = %e, "failed to persist partial thinking");
+            ok = false;
+        }
+    }
+    if !text.is_empty() {
+        let mut m = Message::assistant(text.to_string());
+        m.estimated_tokens = estimate_message_tokens(&m);
+        ctx.history.push(m.clone());
+        if let Err(e) = sm.append_message(sid, m) {
+            tracing::warn!(session_id = %sid, error = %e, "failed to persist partial text");
+            ok = false;
+        }
+    }
+    ok
+}
+
 /// e. Collect stream events (TextDelta, ThinkingBlock, ToolCall, UsageInfo)
 /// Returns None on error (stream dropped, cancelled, or LLM error).
 async fn collect_stream_events(
@@ -521,6 +553,8 @@ async fn collect_stream_events(
                         message: "agent cancelled".into(),
                     },
                 ).await.ok()?;
+                // 保存已收集的部分输出，取消时也不丢已生成的回复
+                persist_partial_stream_output(ctx, sm, sid, &text_buffer, &thinking_blocks).await;
                 let _ = sm.finish_loop(sid, SessionStatus::Error);
                 return None;
             }
@@ -657,6 +691,8 @@ async fn collect_stream_events(
                             tx, sm, sid, &ctx.global_tx, &ctx.session_id,
                             AgentEvent::Error { code, message: msg },
                         ).await.ok()?;
+                        // LLM 出错：保存已收集的部分输出（部分文本/thinking）
+                        persist_partial_stream_output(ctx, sm, sid, &text_buffer, &thinking_blocks).await;
                         let _ = sm.finish_loop(sid, SessionStatus::Error);
                         return None;
                     }

@@ -302,6 +302,18 @@ export const useChatStore = defineStore('chat', {
             }>
             if (calls.length > 0) {
               const first = calls[0]!
+              // assistant 调用工具前说的话存在 content 里（agent_loop 把
+              // text_buffer 写入 ToolCall 消息的 content）。解析成功后 content
+              // 会被 arguments 覆盖，故先作为独立 assistant 消息保留，否则
+              // 这些文本会随历史恢复而丢失。
+              if (m.content && m.content.trim()) {
+                this.messages.push({
+                  id: nextMessageId++,
+                  type: 'assistant',
+                  content: m.content,
+                  timestamp: Date.now(),
+                })
+              }
               callId = first.id
               toolName = first.name
               content = first.arguments
@@ -483,6 +495,16 @@ export const useChatStore = defineStore('chat', {
               }>
               if (calls.length > 0) {
                 const first = calls[0]!
+                // assistant 调用工具前说的话存在 content 里，解析成功后
+                // content 会被 arguments 覆盖，先作为独立 assistant 消息保留
+                if (m.content && m.content.trim()) {
+                  subMessages.push({
+                    id: nextMessageId++,
+                    type: 'assistant',
+                    content: m.content,
+                    timestamp: Date.now(),
+                  })
+                }
                 callId = first.id
                 toolName = first.name
                 content = first.arguments
