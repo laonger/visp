@@ -169,6 +169,12 @@ pub enum AgentEvent {
     },
     /// LLM 决定打开游戏预览抽屉（通过 open_game_preview 工具触发）
     OpenGamePreview,
+    /// 请求前端截取游戏预览画面（capture_game_preview 工具触发）。
+    /// respond 回传截图文件路径（Ok）或错误信息（Err）。
+    CaptureGamePreview {
+        request_id: String,
+        respond: mpsc::Sender<Result<String, String>>,
+    },
 }
 
 /// Agent 事件帧：AgentEvent 及其来源上下文。
@@ -248,6 +254,12 @@ pub enum AgentMessage {
     Done,
     /// 前端打开游戏预览抽屉（由 open_game_preview 工具触发）
     OpenGamePreview,
+    /// LLM 调用 capture_game_preview 工具：请求前端截图并回传路径。
+    /// respond 回传截图文件路径（Ok）或错误信息（Err）。
+    CaptureGamePreview {
+        request_id: String,
+        respond: mpsc::Sender<Result<String, String>>,
+    },
 }
 
 /// Orchestrator → Agent 消息（通过专属 inbox）

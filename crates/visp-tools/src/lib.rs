@@ -1,4 +1,5 @@
 pub mod bash;
+pub mod capture;
 pub mod codegraph;
 pub mod fetch;
 pub mod file;

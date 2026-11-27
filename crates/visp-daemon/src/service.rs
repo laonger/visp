@@ -1878,6 +1878,9 @@ fn agent_event_to_server_message(
         // game_preview_open is a desktop-only signal (WS); gRPC clients
         // (CLI) have no preview UI, so it maps to an empty payload.
         AgentEvent::OpenGamePreview => Some(proto::ServerMessage { payload: None }),
+        // capture_game_preview is likewise a desktop-only signal (WS); the
+        // screenshot round-trip happens over WS, so gRPC clients get nothing.
+        AgentEvent::CaptureGamePreview { .. } => Some(proto::ServerMessage { payload: None }),
     }
 }
 

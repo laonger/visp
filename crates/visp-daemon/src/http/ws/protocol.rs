@@ -24,6 +24,8 @@ pub enum WsClientMessage {
         selected_index: i32,
         text: Option<String>,
     },
+    #[serde(rename = "capture_response")]
+    CaptureResponse { request_id: String, path: String },
     #[serde(rename = "cancel")]
     Cancel { session_id: String },
     #[serde(rename = "join_session")]
@@ -95,6 +97,19 @@ mod tests {
                 assert!(text.is_none());
             }
             _ => panic!("expected UserResponse"),
+        }
+    }
+
+    #[test]
+    fn test_capture_response_deserialize() {
+        let json = r#"{"type":"capture_response","request_id":"req-1","path":"/sess/.visp/images/shot.png"}"#;
+        let msg: WsClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            WsClientMessage::CaptureResponse { request_id, path } => {
+                assert_eq!(request_id, "req-1");
+                assert_eq!(path, "/sess/.visp/images/shot.png");
+            }
+            _ => panic!("expected CaptureResponse"),
         }
     }
 }

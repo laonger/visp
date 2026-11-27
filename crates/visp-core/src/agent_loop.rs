@@ -134,6 +134,7 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
         }),
         AgentEvent::UserQuery { .. } => None, // 不转发：AgentMessage::UserQuery 生产不可达
         AgentEvent::PreToolUse { .. } => None, // 不产出：仅为 hook 事实，无对应 AgentMessage
+        AgentEvent::CaptureGamePreview { .. } => None, // oneshot not clonable
         AgentEvent::ImageBlock { .. } | AgentEvent::ImageError { .. } => None,
         AgentEvent::Done => Some(AgentMessage::Done),
         AgentEvent::OpenGamePreview => Some(AgentMessage::OpenGamePreview),

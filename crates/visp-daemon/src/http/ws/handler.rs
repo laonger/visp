@@ -117,6 +117,14 @@ async fn handle_client_message(state: &AppState, msg: WsClientMessage) {
             }
         }
 
+        WsClientMessage::CaptureResponse { request_id, path } => {
+            if let Some(respond) = state.pending_captures.lock().unwrap().remove(&request_id) {
+                let _ = respond.send(Ok(path));
+            } else {
+                warn!(%request_id, "capture_response for unknown request_id");
+            }
+        }
+
         WsClientMessage::ConfigUpdate { session_id, config } => {
             if let Ok(session) = state.session_mgr.get(&session_id) {
                 let mut new_config = session.config.clone();

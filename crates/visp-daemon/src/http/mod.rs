@@ -28,6 +28,12 @@ pub type CodeGraphMap = Arc<RwLock<std::collections::HashMap<String, Arc<CodeGra
 pub type PendingQueries =
     Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<UserQueryResult>>>>;
 
+/// 共享 pending_captures：request_id -> mpsc::Sender
+/// EventHub 提取 CaptureGamePreview 的 sender 后存入此表，
+/// WS inbound task 收到 CaptureResponse 时从此表取出 sender 回传截图路径。
+pub type PendingCaptures =
+    Arc<Mutex<std::collections::HashMap<String, mpsc::Sender<Result<String, String>>>>>;
+
 /// HTTP/WS server 共享的应用状态。
 ///
 /// gRPC service 和 axum handler 各自持有 AppState 的 clone，
@@ -40,6 +46,7 @@ pub struct AppState {
     pub cancel_tx: mpsc::Sender<CancelSignal>,
     pub event_hub: Arc<event_hub::EventHub>,
     pub pending_queries: PendingQueries,
+    pub pending_captures: PendingCaptures,
     pub model_configs: Arc<Vec<LlmModelConfig>>,
     pub available_models: Arc<Vec<String>>,
     pub model_config_keys: Arc<Vec<String>>,

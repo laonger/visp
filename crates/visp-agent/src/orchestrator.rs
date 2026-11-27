@@ -386,6 +386,38 @@ impl Orchestrator {
                 };
                 self.bus.publish(BusEvent::Frame(frame));
             }
+            AgentMessage::CaptureGamePreview {
+                request_id,
+                respond,
+            } => {
+                // 由 capture_game_preview 工具触发：转发为 AgentEventFrame，
+                // 携带 oneshot（与 UserQuery 同模式，同进程 mpsc 可传）由 EventHub
+                // 提取存入 daemon pending_captures；前端截图上传后 WS 回传
+                // CaptureResponse 时经 oneshot send 回工具。
+                let agent_name = self
+                    .active_agents
+                    .get(&session_id)
+                    .map(|a| a.agent_name.clone())
+                    .unwrap_or_default();
+                let parent_session_id = self
+                    .active_agents
+                    .get(&session_id)
+                    .and_then(|a| a.parent_session_id.clone());
+                let parent_session_name = parent_session_id
+                    .as_ref()
+                    .and_then(|pid| self.active_agents.get(pid).map(|a| a.agent_name.clone()));
+                let frame = AgentEventFrame {
+                    event: AgentEvent::CaptureGamePreview {
+                        request_id,
+                        respond,
+                    },
+                    session_id: session_id.clone(),
+                    agent_name,
+                    parent_session_id,
+                    parent_session_name,
+                };
+                self.bus.publish(BusEvent::Frame(frame));
+            }
             AgentMessage::UserQuery {
                 query_id,
                 message,

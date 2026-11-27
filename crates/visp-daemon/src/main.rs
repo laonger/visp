@@ -281,6 +281,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .register(Arc::new(visp_tools::preview::OpenGamePreviewTool))
         .map_err(|e| format!("register open_game_preview: {e}"))?;
 
+    // ── 截图工具（LLM 截取预览抽屉中游戏画面）──
+    tool_registry
+        .register(Arc::new(visp_tools::capture::CaptureGamePreviewTool))
+        .map_err(|e| format!("register capture_game_preview: {e}"))?;
+
     let tool_registry = Arc::new(tool_registry);
 
     // ── 锁定核心工具（MCP 工具不能覆盖这些名称）──
@@ -566,6 +571,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pending_queries: http::PendingQueries =
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
 
+    // 9.0. Create shared pending_captures (capture_game_preview 截图回传)
+    let pending_captures: http::PendingCaptures =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
     // 9.1. Create EventHub：总线显示域帧桥接到 HTTP/WS 事件流。
     //      orchestrator/reload/watch 均发布到总线，这里订阅总线并把 Frame 转投
     //      EventHub 的输入通道，供 WS 订阅者消费（gRPC 走各自 bus 订阅）。
@@ -589,7 +598,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    let event_hub = http::event_hub::EventHub::new(hub_rx, pending_queries.clone());
+    let event_hub =
+        http::event_hub::EventHub::new(hub_rx, pending_queries.clone(), pending_captures.clone());
 
     // 9.2. Assemble gRPC service
     let mcp_shutdown = mcp_manager.clone();
@@ -663,6 +673,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cancel_tx,
         event_hub,
         pending_queries,
+        pending_captures,
         model_configs: Arc::new(model_configs),
         available_models: Arc::new(available_models),
         model_config_keys: Arc::new(model_keys),

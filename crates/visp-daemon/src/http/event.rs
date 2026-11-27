@@ -123,6 +123,8 @@ pub enum SerializableEvent {
     Done,
     #[serde(rename = "game_preview_open")]
     GamePreviewOpen,
+    #[serde(rename = "capture_game_preview")]
+    CaptureGamePreview { request_id: String },
 }
 
 #[cfg(test)]
@@ -195,5 +197,28 @@ mod tests {
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"type\":\"done\""));
+    }
+
+    #[test]
+    fn test_capture_game_preview_serde_roundtrip() {
+        let event = SerializableAgentEvent {
+            session_id: "s1".into(),
+            agent_name: "".into(),
+            parent_session_id: None,
+            parent_session_name: None,
+            event: SerializableEvent::CaptureGamePreview {
+                request_id: "req-1".into(),
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"type\":\"capture_game_preview\""));
+        assert!(json.contains("\"request_id\":\"req-1\""));
+        let parsed: SerializableAgentEvent = serde_json::from_str(&json).unwrap();
+        match parsed.event {
+            SerializableEvent::CaptureGamePreview { request_id } => {
+                assert_eq!(request_id, "req-1")
+            }
+            _ => panic!("expected CaptureGamePreview"),
+        }
     }
 }

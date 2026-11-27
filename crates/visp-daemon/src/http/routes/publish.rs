@@ -287,6 +287,7 @@ mod tests {
     use visp_core::session::{InMemorySessionStore, SessionManager};
     use visp_mcp::manager::McpManager;
 
+    use crate::http::PendingCaptures;
     use crate::http::PendingQueries;
     use crate::http::event_hub::EventHub;
 
@@ -442,8 +443,9 @@ mod tests {
             session_mgr,
             client_tx,
             cancel_tx,
-            event_hub: EventHub::new(event_rx, pending.clone()),
+            event_hub: EventHub::new(event_rx, pending.clone(), PendingCaptures::default()),
             pending_queries: pending,
+            pending_captures: PendingCaptures::default(),
             model_configs: Arc::new(Vec::new()),
             available_models: Arc::new(Vec::new()),
             model_config_keys: Arc::new(Vec::new()),

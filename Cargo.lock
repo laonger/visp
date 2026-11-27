@@ -8134,6 +8134,7 @@ dependencies = [
  "tokio-stream",
  "toml 0.8.23",
  "tracing",
+ "uuid",
  "visp-codegraph",
  "visp-config",
  "visp-core",
