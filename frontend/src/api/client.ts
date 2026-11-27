@@ -39,3 +39,22 @@ export async function fetchSession(id: string): Promise<SessionDto> {
 export async function deleteSession(id: string): Promise<void> {
   await request<void>(`/sessions/${id}`, { method: 'DELETE' })
 }
+
+// ── Directory browsing ──
+
+export interface DirEntry {
+  name: string
+  path: string
+  is_dir: boolean
+}
+
+export interface BrowseResult {
+  current: string
+  parent: string | null
+  entries: DirEntry[]
+}
+
+export async function browseDirs(path?: string): Promise<BrowseResult> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : ''
+  return request<BrowseResult>(`/browse${query}`)
+}
