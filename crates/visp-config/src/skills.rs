@@ -1,7 +1,7 @@
 //! 内置技能定义与技能加载
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 单个内置技能的数据结构
 pub struct BuiltinSkill {
