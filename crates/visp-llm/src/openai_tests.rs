@@ -558,6 +558,81 @@ fn test_build_request_tool_choice_auto() {
     assert_eq!(req["tool_choice"], "auto");
 }
 
+// --- cache_control（显式上下文缓存）测试 ---
+
+#[test]
+fn test_cache_control_default_off() {
+    let msgs = vec![
+        Message::system("You are a helpful assistant."),
+        Message::user("Hello!"),
+    ];
+    let config = LlmConfig::default();
+    let req = build_openai_request(&msgs, &[], &config);
+    let msgs_json = req["messages"].as_array().unwrap();
+    // 默认不开启：content 保持字符串，无 cache_control 字段
+    assert_eq!(msgs_json[0]["content"], "You are a helpful assistant.");
+    assert_eq!(msgs_json[1]["content"], "Hello!");
+    assert!(msgs_json[0].get("cache_control").is_none());
+    assert!(msgs_json[0]["content"].get("cache_control").is_none());
+}
+
+#[test]
+fn test_cache_control_enabled() {
+    let msgs = vec![
+        Message::system("You are a helpful assistant."),
+        Message::user("Hello!"),
+    ];
+    let mut config = LlmConfig::default();
+    config.extra.insert("cache_control".into(), "true".into());
+    let req = build_openai_request(&msgs, &[], &config);
+    let msgs_json = req["messages"].as_array().unwrap();
+
+    // system：content 转为文本块数组，带 cache_control 标记
+    let sys = &msgs_json[0];
+    assert_eq!(sys["role"], "system");
+    assert!(sys["content"].is_array());
+    assert_eq!(sys["content"][0]["type"], "text");
+    assert_eq!(sys["content"][0]["text"], "You are a helpful assistant.");
+    assert_eq!(sys["content"][0]["cache_control"]["type"], "ephemeral");
+
+    // user：同样带标记
+    let usr = &msgs_json[1];
+    assert_eq!(usr["role"], "user");
+    assert!(usr["content"].is_array());
+    assert_eq!(usr["content"][0]["text"], "Hello!");
+    assert_eq!(usr["content"][0]["cache_control"]["type"], "ephemeral");
+}
+
+#[test]
+fn test_cache_control_skips_multimodal_user() {
+    use visp_core::message::ImageData;
+    let mut user_msg = Message::user("看图");
+    user_msg.images = vec![ImageData {
+        path: "/tmp/test.png".to_string(),
+        base64: "aGVsbG8=".to_string(),
+        mime_type: "image/png".to_string(),
+    }];
+    let msgs = vec![Message::system("sys"), user_msg];
+    let mut config = LlmConfig::default();
+    config.extra.insert("cache_control".into(), "true".into());
+    let req = build_openai_request(&msgs, &[], &config);
+    let msgs_json = req["messages"].as_array().unwrap();
+
+    // system 打标记
+    assert_eq!(
+        msgs_json[0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    // 多模态 user 保持原有数组结构，不被改写（无 cache_control）
+    let usr = &msgs_json[1];
+    assert!(usr["content"].is_array());
+    assert!(usr["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b.get("cache_control").is_none()));
+}
+
 // --- enable_thinking 透传测试 ---
 
 #[test]

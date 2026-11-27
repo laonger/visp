@@ -125,8 +125,16 @@ pub fn build_openai_request_with_profile(
     config: &LlmConfig,
     profile: &dyn OpenAiCompatProfile,
 ) -> serde_json::Value {
-    let openai_messages =
+    let mut openai_messages =
         build_openai_messages_with_policy(messages, profile.reasoning_echo_policy());
+
+    // 显式上下文缓存（阿里云百炼 Context Cache）：
+    // extra 配置 `cache_control = "true"` 时，为最后一条 system 和最后一条 user
+    // 消息添加 `cache_control: {"type": "ephemeral"}` 标记，缓存公共前缀
+    // （系统提示词 + 对话历史），降低后续请求的输入计费与延迟。
+    if config.extra.get("cache_control").is_some_and(|v| v == "true") {
+        apply_cache_control(&mut openai_messages);
+    }
 
     let mut request = serde_json::json!({
         "model": config.model,
@@ -301,6 +309,51 @@ pub fn build_openai_messages_with_policy(
 }
 
 /// 基础消息构建（不含 reasoning 补齐策略）。
+/// 为 OpenAI messages 添加阿里云百炼显式上下文缓存标记。
+///
+/// 百炼 Context Cache（显式缓存）规则：
+/// - 在消息 content 上添加 `"cache_control": {"type": "ephemeral"}` 标记
+/// - 缓存块 = 从 messages 数组开头到标记处的内容（至少 1024 token）
+/// - 单请求最多 4 个标记；从标记处向前检查最多 20 个 content 块
+/// - 工具定义上的标记会被忽略，只能加在消息 content 上
+///
+/// 这里给最后一条 system（系统提示词）和最后一条 user（对话历史前缀）
+/// 打标记：system 是稳定公共前缀，user 标记覆盖整个历史，命中时大部分
+/// 输入 token 按缓存价格计费（创建 125%、命中 10%，隐式缓存为 20%）。
+///
+/// 注意：显式缓存与隐式缓存互斥 —— 请求携带 cache_control 标记后，
+/// 服务端按显式缓存规则处理该请求。
+fn apply_cache_control(openai_messages: &mut [serde_json::Value]) {
+    // 最后一条 system 消息：content 转为带 cache_control 的文本块数组
+    if let Some(sys) = openai_messages
+        .iter_mut()
+        .rev()
+        .find(|m| m["role"] == "system")
+        && let Some(text) = sys["content"].as_str()
+    {
+        sys["content"] = serde_json::json!([{
+            "type": "text",
+            "text": text,
+            "cache_control": {"type": "ephemeral"},
+        }]);
+    }
+
+    // 最后一条 user 消息：同样打标记。多模态 content 数组（含 image_url）
+    // 保持原样，避免破坏结构。
+    if let Some(usr) = openai_messages
+        .iter_mut()
+        .rev()
+        .find(|m| m["role"] == "user")
+        && let Some(text) = usr["content"].as_str()
+    {
+        usr["content"] = serde_json::json!([{
+            "type": "text",
+            "text": text,
+            "cache_control": {"type": "ephemeral"},
+        }]);
+    }
+}
+
 fn build_openai_messages_raw(messages: &[Message]) -> Vec<serde_json::Value> {
     let mut result: Vec<serde_json::Value> = Vec::new();
     // 是否已出现过非 system 消息。之后再遇到的 system(上下文裁剪的省略提示、
@@ -444,6 +497,7 @@ fn build_openai_messages_raw(messages: &[Message]) -> Vec<serde_json::Value> {
 
     result
 }
+
 
 /// OpenAI SSE 流解析的内部事件
 #[derive(Debug)]

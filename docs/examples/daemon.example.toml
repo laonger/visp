@@ -95,6 +95,25 @@ max_output_tokens = 16384
 # 客户端会话窗口上限（见上）
 max_context_tokens = 128000
 
+# 阿里云百炼（OpenAI 兼容）模型示例：
+# [[llm.models]]
+# name = "Qwen3-Max"
+# provider = "Aliyun"
+# protocol = "aliyun"
+# model = "qwen3-max"
+# base_url = "https://llm-xxx.cn-beijing.maas.aliyuncs.com"  # 不要带 /compatible-mode/v1
+# api_key = "${DASHSCOPE_API_KEY}"
+# temperature = 0.3
+# max_tokens = 8192
+# max_context_tokens = 128000
+#
+# # 显式上下文缓存（百炼 Context Cache，需模型支持）：
+# # 开启后请求会给最后一条 system 和最后一条 user 消息添加 cache_control 标记，
+# # 缓存公共前缀（系统提示词 + 对话历史）。缓存创建按标准输入价 125% 计费，
+# # 命中后仅按约 10% 计费；缓存有效期 5 分钟（命中自动续期），最少 1024 token。
+# # 注意：显式缓存与隐式缓存互斥，开启后该请求不再享受隐式缓存。
+# extra = { cache_control = "true" }
+
 # ---------------------------------------------------------------------------
 # provider / protocol / wire 字段说明
 # ---------------------------------------------------------------------------
