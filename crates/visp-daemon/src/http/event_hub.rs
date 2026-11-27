@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::{mpsc, oneshot, Mutex};
-use visp_core::agent::{AgentEvent, AgentEventFrame, UserQueryResult};
+use visp_core::agent::{AgentEvent, AgentEventFrame};
 
 use super::event::{SerializableAgentEvent, SerializableEvent};
 use super::PendingQueries;
@@ -186,7 +186,6 @@ impl EventHub {
                 code: code.to_string(),
                 message,
             },
-            AgentEvent::Done => SerializableEvent::Done,
             AgentEvent::ImageBlock {
                 path,
                 mime_type,
@@ -197,6 +196,7 @@ impl EventHub {
                 remote_url,
             },
             AgentEvent::ImageError { reason } => SerializableEvent::ImageError { reason },
+            AgentEvent::Done => SerializableEvent::Done,
             AgentEvent::UserQuery {
                 query_id,
                 message,

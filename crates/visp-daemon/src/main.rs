@@ -530,7 +530,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_bus(bus.clone()),
     );
 
-    // 9. Assemble service
+    // 9. Create shared pending_queries (daemon-level, shared between WS connections)
+    let pending_queries: http::PendingQueries =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    // 9.1. Create EventHub：总线显示域帧桥接到 HTTP/WS 事件流。
+    //      orchestrator/reload/watch 均发布到总线，这里订阅总线并把 Frame 转投
+    //      EventHub 的输入通道，供 WS 订阅者消费（gRPC 走各自 bus 订阅）。
+    let (hub_tx, hub_rx) = mpsc::channel::<visp_core::agent::AgentEventFrame>(256);
+    {
+        let bus_bridge = bus.clone();
+        tokio::spawn(async move {
+            let mut rx = bus_bridge.subscribe();
+            loop {
+                match rx.recv().await {
+                    Ok(envelope) => {
+                        if let visp_core::BusEvent::Frame(frame) = envelope.event
+                            && hub_tx.send(frame).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                }
+            }
+        });
+    }
+    let event_hub = http::event_hub::EventHub::new(hub_rx, pending_queries.clone());
+
+    // 9.2. Assemble gRPC service
     let mcp_shutdown = mcp_manager.clone();
     // 优雅关停管道（设计 D13）：Shutdown RPC 经此 Notify 唤醒 main；hook 有界
     // drain 宿主：有 hook 规则时为真实执行器（8.7.2 接线），否则维持空实现。
@@ -545,19 +574,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => Arc::new(visp_daemon::hook_runtime::NoopHookStats),
     };
     let service = CoderDaemonService::new(
-        model_configs,
+        model_configs.clone(),
         tool_registry,
         rule_engine,
         reload_core.clone(),
-        session_mgr,
+        session_mgr.clone(),
         agent_config,
         Arc::new(config.clone()),
         context_trimmer,
         mcp_manager,
-        available_models,
-        cancel_tx,
+        available_models.clone(),
+        cancel_tx.clone(),
         bus.clone(),
-        client_tx,
+        client_tx.clone(),
         shutdown_notify.clone(),
         hook_drain,
         hook_stats,
@@ -587,11 +616,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
 
+    // 9.3. Build AppState for HTTP/WS server
+    let default_llm_config_extra = {
+        let mut extra = std::collections::HashMap::new();
+        if let Some(budget) = config.llm.thinking_budget_tokens {
+            extra.insert("thinking_budget_tokens".to_string(), budget.to_string());
+        }
+        extra
+    };
+
+    let app_state = http::AppState {
+        session_mgr,
+        client_tx,
+        cancel_tx,
+        event_hub,
+        pending_queries,
+        model_configs: Arc::new(model_configs),
+        available_models: Arc::new(available_models),
+        model_config_keys: Arc::new(model_keys),
+        default_llm_config_extra: Arc::new(default_llm_config_extra),
+        codegraphs: <_>::default(),
+        start_time: std::time::Instant::now(),
+        mcp_manager: mcp_shutdown.clone(),
+    };
+
     // 10. Start gRPC server
     let addr = config.daemon.listen_addr.clone();
     let server_handle = tokio::spawn(async move {
         if let Err(e) = server::start_server(&addr, service).await {
             tracing::error!("grpc server error: {e}");
+        }
+    });
+
+    // 10.1. Start HTTP/WS server
+    let http_addr = config.daemon.http_listen_addr.clone();
+    let http_handle = tokio::spawn(async move {
+        if let Err(e) = http::start_http_server(app_state, &http_addr).await {
+            tracing::error!("http server error: {e}");
         }
     });
 
@@ -602,6 +663,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 12. 进程级清理：停 watcher → 关 MCP → abort server（三入口共用）。
     crate::shutdown::run_shutdown_cleanup(file_watcher, mcp_shutdown, &server_handle).await;
+    http_handle.abort();
 
     Ok(())
 }

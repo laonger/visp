@@ -1,0 +1,239 @@
+
+[daemon]
+listen_addr = "[::1]:50051"
+log_level = "info"
+
+# ---------------------------------------------------------------------------
+# [publish] — 游戏发布配置
+# ---------------------------------------------------------------------------
+[publish]
+# 外部游戏平台上传端点（POST multipart: game_name + zip_file + cover）
+upload_url = "https://oro-test.rongchengshuke.com/ggp/api/game/upload"
+
+
+
+#[llm]
+#provider = "anthropic"
+#model = "deepseek-v4-flash"
+##model = "deepseek-v4-pro"
+#thinking_budget_tokens = 2048
+#api_key = "sk-82133e0f35414760b2b6f2907f413f07"
+#base_url = "https://api.deepseek.com/anthropic"
+
+[llm]
+# 预设模型（格式 [provider]/[name]），缺省时使用 models 第一个
+default = "Ali/deepseek-v4-flash-0731"
+image_generation_model = "Aliyun/qwen-image-3.0-pro"
+vision_model = "Ali/qwen3.7-flash"
+
+
+[[llm.models]]
+name = "DeepSeek v4 Flash"
+provider = "Ali"
+protocol = "openai"
+model = "deepseek-v4-flash-0731"
+api_key = "sk-ws-H.EELEPLH.B8He.MEUCIFswqSSEPs8C-C6YjX5KyowPKd8Y66PwdszxSyH9qB4WAiEAz20krGzps0C3thRij-Wt0Augrz-Cq1fKxbvkK4MpRGs"
+base_url = "https://llm-ji63pi09aiovbq89.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+temperature = 0.7
+max_tokens = 128000
+thinking_budget_tokens = 12800
+max_context_tokens = 128000
+
+[[llm.models]]
+name = "qwen-image-3.0-pro生图"
+provider = "Aliyun"
+protocol = "aliyun"
+model = "qwen-image-3.0-pro"
+api_key = "sk-ws-H.EELEPLH.B8He.MEUCIFswqSSEPs8C-C6YjX5KyowPKd8Y66PwdszxSyH9qB4WAiEAz20krGzps0C3thRij-Wt0Augrz-Cq1fKxbvkK4MpRGs"
+base_url = "https://llm-ji63pi09aiovbq89.cn-beijing.maas.aliyuncs.com"
+temperature = 0.7
+max_tokens = 4096
+thinking_budget_tokens = 12800
+max_context_tokens = 128000
+use_tool = false
+image_generation = true
+
+[[llm.models]]
+name = "qwen3.7-flash识图"
+provider = "Ali"
+protocol = "openai"
+model = "qwen3.7-flash"
+api_key = "sk-ws-H.EELEPLH.B8He.MEUCIFswqSSEPs8C-C6YjX5KyowPKd8Y66PwdszxSyH9qB4WAiEAz20krGzps0C3thRij-Wt0Augrz-Cq1fKxbvkK4MpRGs"
+base_url = "https://llm-ji63pi09aiovbq89.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+temperature = 0.7
+max_tokens = 131072
+thinking_budget_tokens = 12800
+max_context_tokens = 128000
+use_tool = false
+image_generation = false
+
+# ---------------------------------------------------------------------------
+# [observability] — 日志、Trace、Metrics 观测配置
+# ---------------------------------------------------------------------------
+[observability]
+# 是否启用 observability 初始化。关闭后不会安装 tracing subscriber，也不会导出 OTLP。
+enabled = true
+
+# tracing 过滤级别；也可用 RUST_LOG 环境变量覆盖。
+level = "debug"
+
+# 控制台/文件日志格式：json 或 pretty。
+format = "json"
+
+# 是否启用跨异步任务的父子 span 关联。
+parent_link = true
+
+# 是否保留内部 metrics summary 句柄。
+metrics_summary = true
+
+# 可选：日志目录。设置后按天滚动写入 visp-daemon.log；不设置则输出到 stdout。
+log_file = "~/.visp/logs/"
+
+# ----- OpenTelemetry / OTLP -----
+[observability.otlp]
+# 是否通过 OTLP 导出 trace。
+enabled = true
+
+# OTLP Collector/后端地址。protocol=http 时使用 OTLP/HTTP（端口 4318，
+# 路径需写完整 /v1/traces，因为 HTTP exporter 不会自动追加该路径）；protocol=grpc 时通常为 4317。
+endpoint = "http://120.53.118.30:4318/v1/traces"
+
+# 协议字段：grpc 或 http（大小写不敏感）。Collector 仅开放 4318 HTTP 端口，故此处用 http。
+protocol = "http"
+
+# OTLP 导出超时时间（秒）。
+# timeout_secs = 10
+
+# Trace 采样率，范围 0.0 ~ 1.0；超出范围会被夹到有效区间。
+# sample_rate = 1.0
+
+# 可选：OTLP headers，常用于鉴权。
+[observability.otlp.headers]
+Authorization = "Bearer gafbyb-hehbU5-mazrym"
+
+# ----- Langfuse -----
+# 在 span 上设置 Langfuse 语义字段，用于 Langfuse 关联 trace/session/用户/tag。
+# 这些字段是 Langfuse 标准属性，非 OTel 原生属性，由 tracing 字段注入。
+# langfuse.session.id 由 daemon 根据当前 session 自动填充。
+#
+# 此配置仅控制 visp 写入的 Langfuse 语义字段，不包含 Langfuse 连接配置。
+# Langfuse 连接（endpoint/public key/secret key）属于 OpenTelemetry Collector
+# 配置，而非 visp 配置。参考 Collector 配置见 docs/otel-collector-langfuse.example.yaml。
+# visp 不管理 Collector 进程；Collector 示例仅为参考，不代表 visp 管理 Collector。
+#
+[observability.langfuse]
+enabled = true
+user_id = "user_456"
+tags = ["vibe", "visp-game"]
+# environment = "production"
+# release = "1.0.0"
+# version = "abc123"
+# public = true
+#
+# [observability.langfuse.metadata]
+# env = "prod"
+# count = 42
+#
+[observability.langfuse.capture]
+input = true
+output = true
+
+
+
+# ---------------------------------------------------------------------------
+# [agent] — Agent 循环配置
+# ---------------------------------------------------------------------------
+[agent]
+# 单次任务最大迭代次数（防止无限循环）
+soft_limit = 50
+max_concurrent_subagents = 0
+
+[[agent.builtin]]
+name = "default"
+model = "Ali/deepseek-v4-flash-0731"
+temperature = 0.7
+
+[[agent.builtin]]
+name = "explorer"
+model = "Ali/deepseek-v4-flash-0731"
+temperature = 0.1
+
+[[agent.builtin]]
+name = "fixer"
+model = "Ali/deepseek-v4-flash-0731"
+temperature = 0.2
+#steps = 30
+
+# ------------------------------------------
+[tools]
+
+[tool.webfetch]
+allow_domains = []
+
+# ----- read_file -----
+# 文件读取工具
+[tool.read_file]
+# 文件大小限制（字节）
+max_file_size = 1048576
+
+[tool.write_file]
+# 文件大小限制（字节，仅兼容，当前不使用）
+max_file_size = 1048576
+
+# 是否要求用户审批（默认 false，项目目录内写文件无需确认）
+require_approval = false
+
+[tool.edit_file]
+max_file_size = 1048576
+require_approval = false
+
+# ----- bash -----
+# 命令黑名单（子串匹配）：禁止执行 node/npm/pnpm（游戏测试必须用浏览器测试页，
+# 不允许 node 运行时）。带尾空格避免误伤 node_modules 等文件名。
+# default_timeout_secs：命令超时（默认 60s，超时后自动 kill 并返回错误，防止卡住）。
+[tool.bash]
+blocked_commands = ["node ", "npm ", "pnpm "]
+default_timeout_secs = 60
+
+# =============================================================================
+# [mcp] — MCP 服务器配置
+# =============================================================================
+# MCP（Model Context Protocol）服务器配置项。
+# Daemon 启动时会自动连接列出的服务器，将提供的工具集成到 Tool Registry 中，
+# Agent 循环即可一视同仁调用。
+#
+# 支持两种传输方式：
+#   stdio — 以子进程方式启动 MCP 服务器（如 npx、uvx 命令）
+#   sse   — HTTP SSE 方式连接已运行的 MCP 服务器
+#
+# 每项可选字段：
+#   enabled             — 是否自动连接（默认 true）
+#   tool_prefix         — 工具名前缀，防止不同服务器工具名冲突（默认无前缀）
+#   tool_timeout_secs   — 工具调用超时（秒，默认 60）
+# =============================================================================
+
+# ----- stdio 示例（npx 启动 Playwright MCP 服务器） -----
+# [[mcp.servers]]
+# name = "playwright"
+# transport = { type = "stdio", command = "npx", args = ["@anthropic-ai/mcp-playwright"] }
+# tool_timeout_secs = 120
+
+# ----- stdio 示例（uvx 启动 fetch MCP 服务器） -----
+# [[mcp.servers]]
+# name = "fetch"
+# transport = { type = "stdio", command = "uvx", args = ["mcp-server-fetch"] }
+
+# ----- stdio 示例（自定义脚本 + API Key） -----
+# API Key 通过 env 传入环境变量，子进程继承 daemon 环境 + 此处叠加/覆盖
+# [[mcp.servers]]
+# name = "custom-script"
+# transport = { type = "stdio", command = "python", args = ["server.py"], env = { API_KEY = "sk-xxx" } }
+
+# ----- SSE 示例（连接已运行的 MCP HTTP 服务器） -----
+# API Key 通过 headers 传入 HTTP 请求头
+# [[mcp.servers]]
+# name = "custom-api"
+# transport = { type = "sse", url = "http://localhost:8080/mcp", headers = { Authorization = "Bearer sk-xxx" } }
+# tool_prefix = "custom_"
+
+# tool_prefix = "custom_"

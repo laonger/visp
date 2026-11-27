@@ -173,6 +173,9 @@ pub struct DaemonSection {
     /// `/reload` 形态。daemon.toml 不热重载，故该开关重启生效。
     #[serde(default = "default_filewatcher")]
     pub filewatcher: bool,
+    /// HTTP/WS 服务器监听地址（HTTP 模块）。
+    #[serde(default = "default_http_listen_addr")]
+    pub http_listen_addr: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -882,6 +885,9 @@ fn default_log_level() -> String {
 fn default_filewatcher() -> bool {
     true
 }
+fn default_http_listen_addr() -> String {
+    "[::1]:8080".into()
+}
 fn default_bash_timeout() -> u64 {
     120
 }
@@ -1159,6 +1165,7 @@ fn default_daemon_section() -> DaemonSection {
         listen_addr: default_listen_addr(),
         log_level: default_log_level(),
         filewatcher: default_filewatcher(),
+        http_listen_addr: default_http_listen_addr(),
     }
 }
 
