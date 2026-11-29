@@ -1191,6 +1191,20 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                     return false;
                 }
 
+                // 检查是否点击了 assistant 消息右下角的渲染模式切换按钮
+                // （[code mode] ↔ [rendered mode]）
+                if let Some(msg_id) = crate::tool_ui::assistant_mode_button_hit_test(
+                    app.messages(),
+                    &app.message_caches,
+                    virtual_row,
+                    rel_col,
+                    content_w,
+                ) {
+                    app.toggle_raw_mode(msg_id);
+                    app.needs_render = true;
+                    return false;
+                }
+
                 // 检查是否点击在工具调用块 header（tool_name/args、agent_name/prompt 第一行，
                 // 切换展开/折叠）
                 if let Some(call_id) = crate::tool_ui::tool_block_hit_test(

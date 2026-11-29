@@ -304,13 +304,13 @@ fn test_message_cache_matches() {
         sub_session_id: None,
     };
     let cache = MessageCache::from_message(&msg, 80, false, None);
-    assert!(cache.matches(&msg, 80, false));
+    assert!(cache.matches(&msg, 80, false, false));
     // 不同 version 不匹配
     let mut msg2 = msg.clone();
     msg2.version = 1;
-    assert!(!cache.matches(&msg2, 80, false));
+    assert!(!cache.matches(&msg2, 80, false, false));
     // 不同 width 不匹配
-    assert!(!cache.matches(&msg, 40, false));
+    assert!(!cache.matches(&msg, 40, false, false));
     // 不同 id 不匹配
     let msg3 = ChatLine {
         id: 1,
@@ -322,7 +322,7 @@ fn test_message_cache_matches() {
         tool_error: false,
         sub_session_id: None,
     };
-    assert!(!cache.matches(&msg3, 80, false));
+    assert!(!cache.matches(&msg3, 80, false, false));
 }
 
 #[test]

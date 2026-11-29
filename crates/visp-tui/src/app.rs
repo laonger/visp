@@ -1148,6 +1148,8 @@ pub struct MessageCache {
     pub msg_version: u64,
     pub width: u16,
     pub expanded: bool,
+    /// assistant 消息是否进入 code mode（显示原始文本，不渲染 markdown）
+    pub raw_mode: bool,
     pub lines: Vec<Line<'static>>,
     pub line_count: u16,
     pub image_state: Option<ImageState>, // None for non-image messages
@@ -1160,6 +1162,17 @@ impl MessageCache {
         expanded: bool,
         image_metrics: Option<&ImageMetrics>,
     ) -> Self {
+        Self::from_message_with_mode(msg, width, expanded, false, image_metrics)
+    }
+
+    /// 与 `from_message` 相同，但可指定 assistant 的 raw_mode（code mode）。
+    pub fn from_message_with_mode(
+        msg: &ChatLine,
+        width: u16,
+        expanded: bool,
+        raw_mode: bool,
+        image_metrics: Option<&ImageMetrics>,
+    ) -> Self {
         // 背景色由 ui.rs 的 BlockStyle::bg_fill 统一处理
         let base_style = Style::default().fg(theme::fg_for(msg.line_type.clone()));
         let lines: Vec<Line<'static>> = match msg.line_type {
@@ -1169,36 +1182,44 @@ impl MessageCache {
                 // `[time | Tokens ... | Tools: n]`）则作为页脚显示（与正文空一行）。
                 let inner_w = (width as usize).max(1);
                 let (body, footer) = split_assistant_footer(&msg.content);
-                // 第一步：用 syntect 高亮代码块，替换为标记
-                let (processed, highlighted_blocks) = process_code_blocks(body);
-                // 第二步：ratatui-markdown 渲染（代码块位置是标记）
-                use ratatui_markdown::markdown::MarkdownRenderer;
-                let renderer = MarkdownRenderer::new(inner_w);
-                let blocks = renderer.parse(&processed);
-                let md_lines =
-                    renderer.render(&blocks, &ratatui_markdown::theme::ThemeConfig::default());
-                // 第三步：将标记替换为 syntect 高亮行
-                let body_lines: Vec<Line<'static>> = md_lines
-                    .into_iter()
-                    .flat_map(|l| {
-                        let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
-                        if let Some(rest) = text.strip_prefix('\x00')
-                            && let Some(id_tag) = rest.strip_prefix("CODEBLOCK_")
-                            && let Some(end) = id_tag.find('\x00')
-                            && let Ok(idx) = id_tag[..end].parse::<usize>()
-                            && idx < highlighted_blocks.len()
-                        {
-                            // 代码行按内宽折行（保留语法高亮样式）。超宽的代码行
-                            // 会被 render_block 的 Paragraph（无 Wrap）直接裁掉。
-                            return highlighted_blocks[idx]
-                                .iter()
-                                .flat_map(|cl| wrap_styled_line(cl, inner_w))
-                                .collect();
-                        }
-                        // 非代码行：白色
-                        vec![Line::styled(text, Style::default().fg(theme::ASSISTANT_FG))]
-                    })
-                    .collect();
+                // code mode：跳过 markdown 与 syntect，直接输出原始文本行。
+                let body_lines: Vec<Line<'static>> = if raw_mode {
+                    wrap_text(body, inner_w as u16)
+                        .into_iter()
+                        .map(|l| Line::styled(l, Style::default().fg(theme::ASSISTANT_FG)))
+                        .collect()
+                } else {
+                    // 第一步：用 syntect 高亮代码块，替换为标记
+                    let (processed, highlighted_blocks) = process_code_blocks(body);
+                    // 第二步：ratatui-markdown 渲染（代码块位置是标记）
+                    use ratatui_markdown::markdown::MarkdownRenderer;
+                    let renderer = MarkdownRenderer::new(inner_w);
+                    let blocks = renderer.parse(&processed);
+                    let md_lines =
+                        renderer.render(&blocks, &ratatui_markdown::theme::ThemeConfig::default());
+                    // 第三步：将标记替换为 syntect 高亮行
+                    md_lines
+                        .into_iter()
+                        .flat_map(|l| {
+                            let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                            if let Some(rest) = text.strip_prefix('\x00')
+                                && let Some(id_tag) = rest.strip_prefix("CODEBLOCK_")
+                                && let Some(end) = id_tag.find('\x00')
+                                && let Ok(idx) = id_tag[..end].parse::<usize>()
+                                && idx < highlighted_blocks.len()
+                            {
+                                // 代码行按内宽折行（保留语法高亮样式）。超宽的代码行
+                                // 会被 render_block 的 Paragraph（无 Wrap）直接裁掉。
+                                return highlighted_blocks[idx]
+                                    .iter()
+                                    .flat_map(|cl| wrap_styled_line(cl, inner_w))
+                                    .collect();
+                            }
+                            // 非代码行：白色
+                            vec![Line::styled(text, Style::default().fg(theme::ASSISTANT_FG))]
+                        })
+                        .collect()
+                };
                 // 第四步：页脚（正文与页脚之间空一行）
                 let footer_fg = Style::default().fg(theme::TOOL_RESULT_FG);
                 let mut out = body_lines;
@@ -1253,6 +1274,7 @@ impl MessageCache {
                     msg_version: msg.version,
                     width,
                     expanded,
+                    raw_mode,
                     lines: Vec::new(),
                     line_count,
                     image_state,
@@ -1266,6 +1288,7 @@ impl MessageCache {
                     msg_version: msg.version,
                     width,
                     expanded,
+                    raw_mode,
                     lines,
                     line_count,
                     image_state: None,
@@ -1279,6 +1302,7 @@ impl MessageCache {
                     msg_version: msg.version,
                     width,
                     expanded,
+                    raw_mode,
                     lines,
                     line_count,
                     image_state: None,
@@ -1292,6 +1316,7 @@ impl MessageCache {
                     msg_version: msg.version,
                     width,
                     expanded,
+                    raw_mode,
                     lines,
                     line_count,
                     image_state: None,
@@ -1305,6 +1330,7 @@ impl MessageCache {
                     msg_version: msg.version,
                     width,
                     expanded,
+                    raw_mode,
                     lines,
                     line_count,
                     image_state: None,
@@ -1327,6 +1353,7 @@ impl MessageCache {
                     msg_version: msg.version,
                     width,
                     expanded,
+                    raw_mode,
                     lines,
                     line_count,
                     image_state: None,
@@ -1340,17 +1367,19 @@ impl MessageCache {
             msg_version: msg.version,
             width,
             expanded,
+            raw_mode,
             lines,
             line_count,
             image_state: None,
         }
     }
 
-    pub fn matches(&self, msg: &ChatLine, width: u16, expanded: bool) -> bool {
+    pub fn matches(&self, msg: &ChatLine, width: u16, expanded: bool, raw_mode: bool) -> bool {
         self.msg_id == msg.id
             && self.msg_version == msg.version
             && self.width == width
             && self.expanded == expanded
+            && self.raw_mode == raw_mode
     }
 }
 
@@ -1559,6 +1588,8 @@ pub struct AppState {
     pub tab_completion: Option<TabCompletionState>,
     /// 已展开的工具调用 call_id 集合（点击切换）
     pub expanded_tool_calls: std::collections::HashSet<String>,
+    /// 处于 code mode（原始文本）的 assistant 消息 id 集合（点击切换）
+    pub raw_mode_messages: std::collections::HashSet<String>,
     /// 图片缓存（终端图片渲染）
     pub image_cache: crate::image::ImageCache,
     /// 网络图片下载完成通知 channel（主循环监听）
@@ -1635,6 +1666,7 @@ impl AppState {
             project_path,
             tab_completion: None,
             expanded_tool_calls: std::collections::HashSet::new(),
+            raw_mode_messages: std::collections::HashSet::new(),
             image_cache: {
                 let mut cache = crate::image::ImageCache::new();
                 cache.set_ready_tx(image_ready_tx);
@@ -1658,6 +1690,16 @@ impl AppState {
             self.expanded_tool_calls.remove(call_id);
         } else {
             self.expanded_tool_calls.insert(call_id.to_string());
+        }
+    }
+
+    /// 切换 assistant 消息的渲染模式（markdown ↔ 原始文本）
+    pub fn toggle_raw_mode(&mut self, msg_id: u64) {
+        let key = msg_id.to_string();
+        if self.raw_mode_messages.contains(&key) {
+            self.raw_mode_messages.remove(&key);
+        } else {
+            self.raw_mode_messages.insert(key);
         }
     }
 

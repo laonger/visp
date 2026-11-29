@@ -647,6 +647,63 @@ const OPEN_TAB_BUTTON_LEN: usize = 18; // "[show in new tab]"
 /// 按钮右侧间距（与 build_header_with_button 的 right_gap 一致）
 const OPEN_TAB_RIGHT_GAP: usize = 2;
 
+/// assistant 渲染模式按钮文字：raw 模式显示"[rendered mode]"，否则"[code mode]"。
+pub(crate) fn assistant_mode_button_text(raw_mode: bool) -> &'static str {
+    if raw_mode {
+        "[rendered mode]"
+    } else {
+        "[code mode]"
+    }
+}
+
+/// assistant 模式按钮的列区间（相对 chat area 左边界的 `[start, end)`）。
+///
+/// 与 `[show in new tab]` 一致：margin_horizontal(1) 起算，距内容右边界
+/// 留 2 格间距。`content_width` 为渲染宽度（`cache_width`）。
+pub(crate) fn assistant_mode_button_span(content_width: u16, raw_mode: bool) -> (u16, u16) {
+    let len = assistant_mode_button_text(raw_mode).len() as u16;
+    let start = 1u16 + content_width.saturating_sub(OPEN_TAB_RIGHT_GAP as u16 + len);
+    let end = 1u16 + content_width.saturating_sub(OPEN_TAB_RIGHT_GAP as u16);
+    (start, end)
+}
+
+/// Check if a mouse click hits the assistant message's mode toggle button
+/// (bottom padding row, right-aligned). Returns the message id if hit.
+///
+/// 仅对已 flush 的 `LineType::Assistant` 消息生效（流式文本不在 `messages`
+/// 中，天然排除）。
+pub(crate) fn assistant_mode_button_hit_test(
+    messages: &[ChatLine],
+    caches: &[crate::app::MessageCache],
+    virtual_row: u16,
+    column: u16,
+    content_width: u16,
+) -> Option<u64> {
+    let mut y: u16 = 0;
+    for msg in messages {
+        let style = theme::style_for(msg.line_type.clone());
+        if let Some(cache) = caches.iter().find(|c| c.msg_id == msg.id) {
+            let h = style.total_height(cache.line_count);
+            if virtual_row >= y && virtual_row < y + h {
+                // 按钮行 = block 起点 + top_margin + margin_vertical + line_count
+                // （即内容下方第一行 padding）
+                if matches!(msg.line_type, LineType::Assistant)
+                    && virtual_row
+                        == y + style.top_margin + style.margin_vertical + cache.line_count
+                {
+                    let (start, end) = assistant_mode_button_span(content_width, cache.raw_mode);
+                    if column >= start && column < end {
+                        return Some(msg.id);
+                    }
+                }
+                break;
+            }
+            y += h;
+        }
+    }
+    None
+}
+
 /// Check if a mouse click hits the "[show in new tab]" button on an AgentCall block's header line.
 /// Returns the sub_session_id if the button was hit.
 ///

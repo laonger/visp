@@ -726,6 +726,91 @@ fn test_render_assistant_block_without_footer_plain() {
     );
 }
 
+// ── assistant 渲染模式切换按钮（code mode / rendered mode）────
+
+#[test]
+fn test_assistant_mode_button_hit_test_and_toggle() {
+    // 回归：assistant block 底部 padding 行右对齐的 [code mode] 按钮，
+    // 命中区间应随 raw_mode 切换后的按钮文本变化。
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.add_message(LineType::Assistant, "**bold**".into());
+    let _ = render_lines(&mut app, 80, 24);
+
+    let msg_id = app.messages()[0].id;
+    let content_w = app.cache_width;
+    let style = crate::theme::ASSISTANT_STYLE;
+    let cache = &app.message_caches[0];
+    assert!(!cache.raw_mode);
+    let button_row = style.top_margin + style.margin_vertical + cache.line_count;
+    let (start, end) = crate::tool_ui::assistant_mode_button_span(content_w, false);
+
+    let hit = |row: u16, col: u16| {
+        crate::tool_ui::assistant_mode_button_hit_test(
+            app.messages(),
+            &app.message_caches,
+            row,
+            col,
+            content_w,
+        )
+    };
+    assert_eq!(hit(button_row, start + 2), Some(msg_id), "按钮区间内应命中");
+    assert_eq!(hit(button_row, start - 1), None, "按钮左侧不应命中");
+    assert_eq!(hit(button_row, end), None, "区间右端开区间不应命中");
+    assert_eq!(hit(button_row - 1, start + 2), None, "内容行不应命中");
+    assert_eq!(hit(button_row + 1, start + 2), None, "按钮下一行不应命中");
+
+    // 切到 raw 模式：按钮文本变长，命中区间随 cache.raw_mode 更新
+    app.toggle_raw_mode(msg_id);
+    let _ = render_lines(&mut app, 80, 24);
+    let cache = &app.message_caches[0];
+    assert!(cache.raw_mode);
+    let button_row = style.top_margin + style.margin_vertical + cache.line_count;
+    let (start_raw, _) = crate::tool_ui::assistant_mode_button_span(content_w, true);
+    assert_eq!(
+        crate::tool_ui::assistant_mode_button_hit_test(
+            app.messages(),
+            &app.message_caches,
+            button_row,
+            start_raw + 2,
+            content_w,
+        ),
+        Some(msg_id),
+        "raw 模式下 [rendered mode] 按钮应可命中"
+    );
+}
+
+#[test]
+fn test_assistant_raw_mode_renders_plain_text() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.add_message(LineType::Assistant, "**bold** and `code`".into());
+
+    let normal = render_lines(&mut app, 80, 24);
+    assert!(
+        normal.iter().any(|l| l.contains("[code mode]")),
+        "正常模式应显示 [code mode] 按钮"
+    );
+    assert!(
+        !normal.iter().any(|l| l.contains("**bold**")),
+        "正常模式应将 markdown 渲染为文本"
+    );
+
+    let msg_id = app.messages()[0].id;
+    app.toggle_raw_mode(msg_id);
+    let raw = render_lines(&mut app, 80, 24);
+    assert!(
+        raw.iter().any(|l| l.contains("[rendered mode]")),
+        "raw 模式应显示 [rendered mode] 按钮"
+    );
+    assert!(
+        raw.iter().any(|l| l.contains("**bold** and `code`")),
+        "raw 模式应显示原始 markdown 文本"
+    );
+    assert!(
+        !raw.iter().any(|l| l.contains("[code mode]")),
+        "raw 模式不应再显示 [code mode]"
+    );
+}
+
 // ── 命令清单硬编码同步（计划 5a）────────────────────────────
 
 fn render_lines(app: &mut AppState, width: u16, height: u16) -> Vec<String> {
