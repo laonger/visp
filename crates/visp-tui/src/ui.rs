@@ -702,43 +702,6 @@ pub(crate) fn ensure_all_caches(app: &mut AppState, width: u16) -> bool {
 // 对话区渲染
 // ════════════════════════════════════════════════════════════════
 
-/// 在 assistant block 底部 padding 行右对齐绘制渲染模式切换按钮。
-///
-/// `block_virtual_y` 为该 block 的虚拟起始行（未减滚动），按钮所在虚拟行
-/// = 起始 + top_margin + margin_vertical + line_count。仅当该行落在视窗内
-/// 时绘制。`content_width` 与 hit-test 使用的 `cache_width` 一致。
-fn draw_assistant_mode_button(
-    f: &mut Frame,
-    area: Rect,
-    block_virtual_y: u16,
-    scroll_y: u16,
-    content_width: u16,
-    cache: &MessageCache,
-) {
-    let style = theme::ASSISTANT_STYLE;
-    let button_virtual_y =
-        block_virtual_y + style.top_margin + style.margin_vertical + cache.line_count;
-    if button_virtual_y < scroll_y {
-        return;
-    }
-    let screen_y = area.y + (button_virtual_y - scroll_y);
-    if screen_y >= area.bottom() {
-        return;
-    }
-    let (start, _end) = crate::tool_ui::assistant_mode_button_span(content_width, cache.raw_mode);
-    let text = crate::tool_ui::assistant_mode_button_text(cache.raw_mode);
-    let x = area.x + start;
-    if x + text.len() as u16 > area.right() {
-        return;
-    }
-    f.buffer_mut().set_string(
-        x,
-        screen_y,
-        text,
-        Style::default().fg(theme::TOOL_RESULT_FG),
-    );
-}
-
 /// 渲染对话消息列表 + 流式文本。使用统一的 BlockStyle 驱动。
 fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
     // 保存 chat area 矩形供鼠标命中测试使用
@@ -938,10 +901,6 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                             &mut app.block_rows,
                         );
                     }
-                }
-                // assistant 消息：在底部 padding 行绘制渲染模式切换按钮
-                if matches!(&msg.line_type, LineType::Assistant) {
-                    draw_assistant_mode_button(f, area, y, scroll_y, render_w, cache);
                 }
             }
             y += h;

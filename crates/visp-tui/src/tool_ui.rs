@@ -481,7 +481,7 @@ pub(crate) fn render_agent_call(msg: &ChatLine, width: u16, expanded: bool) -> V
 /// Build a header line with left text and a right-aligned button.
 /// The button is placed near the right edge with a small gap.
 /// Uses display width (not char count) for correct alignment with CJK/emoji.
-fn build_header_with_button(left: &str, button: &str, width: usize) -> String {
+pub(crate) fn build_header_with_button(left: &str, button: &str, width: usize) -> String {
     use unicode_width::UnicodeWidthStr;
     let left_len = left.width();
     let button_len = button.width();
@@ -668,7 +668,10 @@ pub(crate) fn assistant_mode_button_span(content_width: u16, raw_mode: bool) -> 
 }
 
 /// Check if a mouse click hits the assistant message's mode toggle button
-/// (bottom padding row, right-aligned). Returns the message id if hit.
+/// (footer line, right-aligned). Returns the message id if hit.
+///
+/// 按钮与页脚时间戳行同排：命中行 = block 最后一条内容行。无页脚
+/// （`split_assistant_footer` 返回 None）的消息不显示按钮，也不命中。
 ///
 /// 仅对已 flush 的 `LineType::Assistant` 消息生效（流式文本不在 `messages`
 /// 中，天然排除）。
@@ -685,11 +688,14 @@ pub(crate) fn assistant_mode_button_hit_test(
         if let Some(cache) = caches.iter().find(|c| c.msg_id == msg.id) {
             let h = style.total_height(cache.line_count);
             if virtual_row >= y && virtual_row < y + h {
-                // 按钮行 = block 起点 + top_margin + margin_vertical + line_count
-                // （即内容下方第一行 padding）
+                // 按钮行 = block 起点 + top_margin + margin_vertical + 最后一条内容行
+                let button_row = y
+                    + style.top_margin
+                    + style.margin_vertical
+                    + cache.line_count.saturating_sub(1);
                 if matches!(msg.line_type, LineType::Assistant)
-                    && virtual_row
-                        == y + style.top_margin + style.margin_vertical + cache.line_count
+                    && crate::app::split_assistant_footer(&msg.content).1.is_some()
+                    && virtual_row == button_row
                 {
                     let (start, end) = assistant_mode_button_span(content_width, cache.raw_mode);
                     if column >= start && column < end {

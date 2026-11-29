@@ -730,10 +730,13 @@ fn test_render_assistant_block_without_footer_plain() {
 
 #[test]
 fn test_assistant_mode_button_hit_test_and_toggle() {
-    // 回归：assistant block 底部 padding 行右对齐的 [code mode] 按钮，
-    // 命中区间应随 raw_mode 切换后的按钮文本变化。
+    // 回归：按钮与页脚时间戳行同排、右对齐，命中区间应随 raw_mode
+    // 切换后的按钮文本变化。
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
-    app.add_message(LineType::Assistant, "**bold**".into());
+    app.add_message(
+        LineType::Assistant,
+        "**bold**\n\n[1:00 | Tokens: 10 | Tools: 0]".into(),
+    );
     let _ = render_lines(&mut app, 80, 24);
 
     let msg_id = app.messages()[0].id;
@@ -741,7 +744,8 @@ fn test_assistant_mode_button_hit_test_and_toggle() {
     let style = crate::theme::ASSISTANT_STYLE;
     let cache = &app.message_caches[0];
     assert!(!cache.raw_mode);
-    let button_row = style.top_margin + style.margin_vertical + cache.line_count;
+    // 命中行为 block 最后一条内容行（页脚行）
+    let button_row = style.top_margin + style.margin_vertical + cache.line_count - 1;
     let (start, end) = crate::tool_ui::assistant_mode_button_span(content_w, false);
 
     let hit = |row: u16, col: u16| {
@@ -756,15 +760,15 @@ fn test_assistant_mode_button_hit_test_and_toggle() {
     assert_eq!(hit(button_row, start + 2), Some(msg_id), "按钮区间内应命中");
     assert_eq!(hit(button_row, start - 1), None, "按钮左侧不应命中");
     assert_eq!(hit(button_row, end), None, "区间右端开区间不应命中");
-    assert_eq!(hit(button_row - 1, start + 2), None, "内容行不应命中");
-    assert_eq!(hit(button_row + 1, start + 2), None, "按钮下一行不应命中");
+    assert_eq!(hit(button_row - 1, start + 2), None, "正文行不应命中");
+    assert_eq!(hit(button_row + 1, start + 2), None, "页脚行下一行不应命中");
 
     // 切到 raw 模式：按钮文本变长，命中区间随 cache.raw_mode 更新
     app.toggle_raw_mode(msg_id);
     let _ = render_lines(&mut app, 80, 24);
     let cache = &app.message_caches[0];
     assert!(cache.raw_mode);
-    let button_row = style.top_margin + style.margin_vertical + cache.line_count;
+    let button_row = style.top_margin + style.margin_vertical + cache.line_count - 1;
     let (start_raw, _) = crate::tool_ui::assistant_mode_button_span(content_w, true);
     assert_eq!(
         crate::tool_ui::assistant_mode_button_hit_test(
@@ -780,15 +784,60 @@ fn test_assistant_mode_button_hit_test_and_toggle() {
 }
 
 #[test]
+fn test_assistant_mode_button_absent_without_footer() {
+    // 无页脚时间戳行的 assistant 消息不显示按钮，也不应命中
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.add_message(LineType::Assistant, "**bold**".into());
+    let lines = render_lines(&mut app, 80, 24);
+    assert!(
+        !lines.iter().any(|l| l.contains("[code mode]")),
+        "无页脚时不应显示 [code mode]"
+    );
+
+    let content_w = app.cache_width;
+    let style = crate::theme::ASSISTANT_STYLE;
+    let cache = &app.message_caches[0];
+    let last_row = style.top_margin + style.margin_vertical + cache.line_count.saturating_sub(1);
+    let (start, _) = crate::tool_ui::assistant_mode_button_span(content_w, false);
+    assert_eq!(
+        crate::tool_ui::assistant_mode_button_hit_test(
+            app.messages(),
+            &app.message_caches,
+            last_row,
+            start + 2,
+            content_w,
+        ),
+        None,
+        "无页脚时点击最后内容行不应命中按钮"
+    );
+}
+
+#[test]
 fn test_assistant_raw_mode_renders_plain_text() {
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
-    app.add_message(LineType::Assistant, "**bold** and `code`".into());
+    app.add_message(
+        LineType::Assistant,
+        "**bold** and `code`\n\n[1:00 | Tokens: 10 | Tools: 0]".into(),
+    );
 
     let normal = render_lines(&mut app, 80, 24);
+    let content_w = app.cache_width;
+    let (start, _) = crate::tool_ui::assistant_mode_button_span(content_w, false);
+    let footer_line = normal
+        .iter()
+        .find(|l| l.contains("| Tokens"))
+        .expect("正常模式应有页脚行");
     assert!(
-        normal.iter().any(|l| l.contains("[code mode]")),
-        "正常模式应显示 [code mode] 按钮"
+        footer_line.contains("[code mode]"),
+        "正常模式页脚行应含 [code mode] 按钮：{footer_line:?}"
     );
+    // 右对齐：按钮起点与 hit-test span 一致（行被 pad 到 cache width）
+    let x_off = app.chat_area_rect.0 as usize;
+    let chars: Vec<char> = footer_line.chars().collect();
+    let btn: String = chars[x_off + start as usize..x_off + start as usize + "[code mode]".len()]
+        .iter()
+        .collect();
+    assert_eq!(btn, "[code mode]", "按钮应右对齐在 span 起点");
     assert!(
         !normal.iter().any(|l| l.contains("**bold**")),
         "正常模式应将 markdown 渲染为文本"
@@ -797,10 +846,21 @@ fn test_assistant_raw_mode_renders_plain_text() {
     let msg_id = app.messages()[0].id;
     app.toggle_raw_mode(msg_id);
     let raw = render_lines(&mut app, 80, 24);
+    let (start_raw, _) = crate::tool_ui::assistant_mode_button_span(content_w, true);
+    let footer_line = raw
+        .iter()
+        .find(|l| l.contains("| Tokens"))
+        .expect("raw 模式应有页脚行");
     assert!(
-        raw.iter().any(|l| l.contains("[rendered mode]")),
-        "raw 模式应显示 [rendered mode] 按钮"
+        footer_line.contains("[rendered mode]"),
+        "raw 模式页脚行应含 [rendered mode] 按钮：{footer_line:?}"
     );
+    let chars: Vec<char> = footer_line.chars().collect();
+    let btn: String = chars
+        [x_off + start_raw as usize..x_off + start_raw as usize + "[rendered mode]".len()]
+        .iter()
+        .collect();
+    assert_eq!(btn, "[rendered mode]", "raw 模式按钮应右对齐在 span 起点");
     assert!(
         raw.iter().any(|l| l.contains("**bold** and `code`")),
         "raw 模式应显示原始 markdown 文本"

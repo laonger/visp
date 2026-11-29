@@ -1133,7 +1133,7 @@ pub struct ConfirmState {
 /// 统计行由 `consume_pending_usage` 以 `\n\n[...]` 追加到内容末尾（含
 /// "| Tokens"），返回 `(正文, Some(统计行含方括号))`；无统计行时返回
 /// 原内容与 None。
-fn split_assistant_footer(content: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_assistant_footer(content: &str) -> (&str, Option<&str>) {
     if let Some(idx) = content.rfind("\n\n[") {
         let footer = &content[idx + 2..];
         if footer.ends_with(']') && footer.contains("| Tokens") {
@@ -1225,8 +1225,20 @@ impl MessageCache {
                 let mut out = body_lines;
                 if let Some(footer) = footer {
                     out.push(Line::from(String::new()));
-                    for fl in wrap_text(footer, inner_w as u16) {
+                    // 页脚最后一行与模式切换按钮同排，按钮右对齐（与
+                    // AgentCall 的 [show in new tab] 同机制：作为 cache 行的一部分）。
+                    let mut footer_lines = wrap_text(footer, inner_w as u16);
+                    let last = footer_lines.pop();
+                    for fl in footer_lines {
                         out.push(Line::styled(fl, footer_fg));
+                    }
+                    if let Some(last) = last {
+                        let line = crate::tool_ui::build_header_with_button(
+                            &last,
+                            crate::tool_ui::assistant_mode_button_text(raw_mode),
+                            inner_w,
+                        );
+                        out.push(Line::styled(line, footer_fg));
                     }
                 }
                 out
