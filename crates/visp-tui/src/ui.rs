@@ -662,10 +662,21 @@ pub(crate) fn ensure_all_caches(app: &mut AppState, width: u16) -> bool {
             .unwrap_or(false);
         let raw_mode = app.raw_mode_messages.contains(&msg.id.to_string());
         if let Some(&idx) = cache_map.get(&msg.id) {
-            // 图片状态变化（如网络图片下载完成）时也需要重建缓存
+            // 图片状态变化（如网络图片下载完成）时也需要重建缓存。
+            // cache key 必须与渲染/构建缓存时一致：path 为空时用 remote_url，
+            // 否则纯远程图片（path=""）在这里查到 None，而缓存里是
+            // Some(...)，导致每帧都判定"状态变化"→ 缓存永远重建 →
+            // 点击处理的新鲜度保护吞掉所有鼠标点击。
             let image_state_changed = match &msg.line_type {
-                LineType::Image { path, .. } => {
-                    app.message_caches[idx].image_state != app.image_cache.image_state(path)
+                LineType::Image {
+                    path, remote_url, ..
+                } => {
+                    let key = if path.is_empty() {
+                        remote_url.as_deref().unwrap_or("")
+                    } else {
+                        path.as_str()
+                    };
+                    app.message_caches[idx].image_state != app.image_cache.image_state(key)
                 }
                 _ => false,
             };

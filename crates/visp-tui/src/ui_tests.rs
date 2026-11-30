@@ -1097,3 +1097,33 @@ fn test_extract_selected_text_skips_scrollbar_and_blank_rows() {
         assert_eq!(line.trim_end(), line, "第 {i} 行不应有行尾空白: {line:?}");
     }
 }
+
+// ── 远程图片缓存 key 一致性（鼠标点击全部失效回归） ─────────────
+
+#[test]
+fn test_ensure_all_caches_remote_only_image_stable() {
+    // 回归：纯远程图片（path 为空、只有 remote_url）曾导致缓存每帧重建，
+    // 使点击处理入口的新鲜度保护吞掉所有鼠标点击（tool block 折叠、
+    // code mode 按钮、复制全部失效）。两个叠加根因：
+    // 1) 未加载（None）被误标为 Some(Error)；
+    // 2) 状态比较用 path="" 查询（得 None），而缓存构建用 remote_url 作 key。
+    let mut app = AppState::new("sid".into(), "m".into(), "".into(), String::new());
+    app.tab_bar.tabs[0].push_chat_line(
+        LineType::Image {
+            path: String::new(),
+            alt_text: String::new(),
+            remote_url: Some("https://example.com/a.png".into()),
+        },
+        String::new(),
+        None,
+    );
+    app.chat_area_rect = (0, 0, 80, 24);
+
+    // 首次调用构建缓存
+    assert!(crate::ui::ensure_all_caches(&mut app, 78));
+    // 未加载的图片不得被标记为 Error（Bug 1）
+    assert_eq!(app.message_caches[0].image_state, None);
+    // 后续调用必须稳定：不再重建（修复前恒为 true）
+    assert!(!crate::ui::ensure_all_caches(&mut app, 78));
+    assert!(!crate::ui::ensure_all_caches(&mut app, 78));
+}

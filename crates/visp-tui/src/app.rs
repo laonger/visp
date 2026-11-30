@@ -1266,7 +1266,9 @@ impl MessageCache {
                                 let state = metrics.image_cache.image_state(cache_key);
                                 match state {
                                     Some(ImageState::Loading) => (1, Some(ImageState::Loading)),
-                                    _ => (1, Some(ImageState::Error)),
+                                    Some(ImageState::Error) => (1, Some(ImageState::Error)),
+                                    // Ready 不应出现在 Placeholder 分支，按未加载处理
+                                    Some(ImageState::Ready) | None => (1, None),
                                 }
                             }
                         }
