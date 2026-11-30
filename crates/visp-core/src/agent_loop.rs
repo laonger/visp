@@ -1794,43 +1794,63 @@ async fn execute_tool_calls(
             return true; // fatal
         }
 
-        // Sub-agents (e.g. painter) may embed image references in their tool results
-        // as `<image: | {url}>` (remote URL) or `<image: {path}>` (local file) markers.
-        // Extract them and emit ImageBlock events so the main agent's CLI can display
-        // the produced images. The markers are kept in the tool message content so the
-        // LLM still sees them in its context.
+        // Sub-agents (e.g. painter) return results wrapped by the orchestrator
+        // in a `<subagent-result>` XML envelope. Parse that first and emit an
+        // ImageBlock per `<image src origin/>`. If the content is not an
+        // envelope, fall back to scanning the legacy `<image: | {url}>` /
+        // `<image: {path}>` markers. The content itself is kept intact in the
+        // tool message so the LLM still sees the full envelope.
         if !tr.result.is_error {
             let content = &tr.result.content;
-            let mut search_from = 0;
-            while let Some(rel_start) = content[search_from..].find("<image: ") {
-                let marker_start = search_from + rel_start;
-                let value_start = marker_start + "<image: ".len();
-                if let Some(rel_end) = content[value_start..].find('>') {
-                    let marker_end = value_start + rel_end;
-                    let raw = content[value_start..marker_end].trim();
-
-                    // Remote URL marker: `<image: | https://...>`
-                    let event = if let Some(rest) = raw.strip_prefix('|') {
+            if let Some(parsed) = crate::subagent_result::parse(content) {
+                for img in parsed.images {
+                    let event = if img.origin == "remote" {
                         AgentEvent::ImageBlock {
                             path: String::new(),
                             mime_type: String::new(),
-                            remote_url: Some(rest.trim().to_string()),
+                            remote_url: Some(img.src),
                         }
-                    } else if !raw.is_empty() {
-                        // Local file marker: `<image: /path/to/file.png>`
+                    } else {
                         AgentEvent::ImageBlock {
-                            path: raw.to_string(),
+                            path: img.src,
                             mime_type: String::new(),
                             remote_url: None,
                         }
-                    } else {
-                        search_from = marker_end + 1;
-                        continue;
                     };
                     let _ = send_event(tx, sm, sid, &ctx.global_tx, &ctx.session_id, event).await;
-                    search_from = marker_end + 1;
-                } else {
-                    break;
+                }
+            } else {
+                let mut search_from = 0;
+                while let Some(rel_start) = content[search_from..].find("<image: ") {
+                    let marker_start = search_from + rel_start;
+                    let value_start = marker_start + "<image: ".len();
+                    if let Some(rel_end) = content[value_start..].find('>') {
+                        let marker_end = value_start + rel_end;
+                        let raw = content[value_start..marker_end].trim();
+
+                        // Remote URL marker: `<image: | https://...>`
+                        let event = if let Some(rest) = raw.strip_prefix('|') {
+                            AgentEvent::ImageBlock {
+                                path: String::new(),
+                                mime_type: String::new(),
+                                remote_url: Some(rest.trim().to_string()),
+                            }
+                        } else if !raw.is_empty() {
+                            // Local file marker: `<image: /path/to/file.png>`
+                            AgentEvent::ImageBlock {
+                                path: raw.to_string(),
+                                mime_type: String::new(),
+                                remote_url: None,
+                            }
+                        } else {
+                            search_from = marker_end + 1;
+                            continue;
+                        };
+                        let _ = send_event(tx, sm, sid, &ctx.global_tx, &ctx.session_id, event).await;
+                        search_from = marker_end + 1;
+                    } else {
+                        break;
+                    }
                 }
             }
         }

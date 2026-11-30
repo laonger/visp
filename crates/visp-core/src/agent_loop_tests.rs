@@ -3407,6 +3407,97 @@ async fn test_tool_result_image_markers_skipped_on_error() {
     );
 }
 
+/// A tool that returns a `<subagent-result>` XML envelope (system-assembled
+/// sub-agent result), simulating a painter sub-agent's result passed through
+/// the orchestrator.
+struct EnvelopeImageTool;
+#[async_trait::async_trait]
+impl crate::tool::Tool for EnvelopeImageTool {
+    fn name(&self) -> &str {
+        "image_tool"
+    }
+    fn description(&self) -> &str {
+        "returns a subagent-result envelope"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({})
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &crate::tool::ToolContext,
+    ) -> crate::tool::ToolResult {
+        crate::tool::ToolResult::success(
+            r#"<subagent-result agent="painter" status="ok">
+<image src="https://example.com/env.png" origin="remote"/>
+<image src="/tmp/env.png" origin="local"/>
+<summary>painted a cat</summary>
+</subagent-result>"#,
+        )
+    }
+}
+
+/// 工具结果为 `<subagent-result>` 信封时，应优先解析信封并为每张图片
+/// 发出 ImageBlock 事件；工具消息内容保持完整信封文本（回传给 LLM）。
+#[serial]
+#[tokio::test]
+async fn test_tool_result_envelope_emits_image_block_events() {
+    let provider: StdArc<dyn LlmProvider> = StdArc::new(OneImageToolCallProvider {
+        call_count: AtomicUsize::new(0),
+    });
+    let (session_mgr, sid, mut rx) =
+        run_image_marker_agent(provider, StdArc::new(EnvelopeImageTool), "image_tool").await;
+
+    let mut events = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        events.push(e);
+    }
+
+    // Remote image in envelope → ImageBlock with remote_url
+    let url_block = events.iter().find_map(|e| match e {
+        AgentEvent::ImageBlock { remote_url, .. } => remote_url.clone(),
+        _ => None,
+    });
+    assert_eq!(
+        url_block.as_deref(),
+        Some("https://example.com/env.png"),
+        "expected ImageBlock for remote envelope image"
+    );
+
+    // Local image in envelope → ImageBlock with path
+    let path_block = events.iter().find_map(|e| match e {
+        AgentEvent::ImageBlock {
+            path, remote_url, ..
+        } if remote_url.is_none() => Some(path.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        path_block.as_deref(),
+        Some("/tmp/env.png"),
+        "expected ImageBlock for local envelope image"
+    );
+
+    // Full envelope must be preserved in the tool message (LLM context)
+    let final_session = session_mgr.get(&sid).unwrap();
+    let tool_msg = final_session
+        .history
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .expect("expected a tool message in history");
+    assert!(
+        tool_msg.content.contains("<subagent-result"),
+        "expected envelope preserved in tool message, got: {}",
+        tool_msg.content
+    );
+    assert!(
+        tool_msg
+            .content
+            .contains("<image src=\"https://example.com/env.png\" origin=\"remote\"/>"),
+        "expected envelope image preserved in tool message, got: {}",
+        tool_msg.content
+    );
+}
+
 /// Provider that always returns a thinking-only response (no text, no
 /// tool calls) with metadata — mirrors the Ali/DeepSeek thinking loop.
 struct ThinkingOnlyProvider;

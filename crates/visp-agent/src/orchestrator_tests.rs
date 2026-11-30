@@ -876,9 +876,81 @@ async fn test_normal_sub_result_unchanged() {
         .expect("parent inbox should contain SubAgentComplete");
     match msg {
         OrchestratorMessage::SubAgentComplete { content, .. } => {
-            assert_eq!(
-                content, normal,
-                "non-blocked result should pass through unchanged"
+            assert!(
+                content.contains("<subagent-result agent=\"sub-agent\" status=\"ok\">"),
+                "non-blocked result should be wrapped in envelope, got: {content}"
+            );
+            assert!(
+                content.contains("<summary>Auth module found at src/auth.rs</summary>"),
+                "summary should retain the original text, got: {content}"
+            );
+        }
+        _ => panic!("expected SubAgentComplete, got a different variant"),
+    }
+}
+
+/// 子 agent 最终消息含 `<image: | url>` 标记时，父 agent 收到系统侧组装的
+/// XML 信封：图片转为 `<image src origin/>`，文字说明进入 `<summary>`。
+#[tokio::test]
+async fn test_sub_result_with_image_marker_wrapped_in_envelope() {
+    let (mut orch, _global_tx, _client_tx) = make_orchestrator();
+    let cancel = CancellationToken::new();
+
+    let child_session = orch
+        .session_mgr
+        .create(&PathBuf::from("/tmp"), LlmConfig::default())
+        .unwrap();
+    let child_id = child_session.id.clone();
+
+    let (parent_inbox_tx, mut parent_inbox_rx) = mpsc::channel(16);
+    orch.active_agents.register(ActiveAgent {
+        session_id: "parent-1".to_string(),
+        parent_session_id: None,
+        agent_name: "root".to_string(),
+        cancel_token: cancel.clone(),
+        inbox: parent_inbox_tx,
+        pending_call_id: None,
+        delegated_prompt: None,
+        started_at: Instant::now(),
+    });
+    orch.active_agents.register(ActiveAgent {
+        session_id: child_id.clone(),
+        parent_session_id: Some("parent-1".to_string()),
+        agent_name: "painter".to_string(),
+        cancel_token: cancel.clone(),
+        inbox: mpsc::channel(16).0,
+        pending_call_id: Some("call-1".to_string()),
+        delegated_prompt: None,
+        started_at: Instant::now(),
+    });
+
+    let raw = "画好了\n<image: | https://example.com/a.png>";
+    orch.session_mgr
+        .append_message(&child_id, Message::assistant(raw))
+        .unwrap();
+
+    orch.handle_done(&child_id).await;
+
+    let msg = parent_inbox_rx
+        .try_recv()
+        .expect("parent inbox should contain SubAgentComplete");
+    match msg {
+        OrchestratorMessage::SubAgentComplete { content, .. } => {
+            assert!(
+                content.contains("<subagent-result agent=\"painter\" status=\"ok\">"),
+                "result should be wrapped in envelope, got: {content}"
+            );
+            assert!(
+                content.contains("<image src=\"https://example.com/a.png\" origin=\"remote\"/>"),
+                "image marker should be converted into envelope image, got: {content}"
+            );
+            assert!(
+                content.contains("<summary>画好了</summary>"),
+                "image marker should be removed from summary, got: {content}"
+            );
+            assert!(
+                !content.contains("<image: "),
+                "raw marker must not leak into envelope, got: {content}"
             );
         }
         _ => panic!("expected SubAgentComplete, got a different variant"),
@@ -2243,10 +2315,14 @@ async fn test_handle_done_response_tx_some() {
         !orch.pending_responses.contains_key(&child_id),
         "pending_responses should be cleaned up after handle_done"
     );
-    // result may be empty string (no assistant messages in session), which is fine
-    assert_eq!(
-        result, "",
-        "result content from empty session should be empty"
+    // Empty session content is still wrapped in a subagent-result envelope.
+    assert!(
+        result.contains("<subagent-result agent=\"default\" status=\"ok\">"),
+        "empty result should be wrapped in envelope, got: {result}"
+    );
+    assert!(
+        result.contains("<summary></summary>"),
+        "empty result should have empty summary, got: {result}"
     );
 }
 
@@ -2937,10 +3013,15 @@ async fn test_end_to_end_agent_tool_spawn() {
         orch.active_agents.get(&child_id).is_none(),
         "sub-agent should be removed from active_agents after done"
     );
-    // With MockProvider (empty vec), no assistant messages → empty result
-    assert_eq!(
-        result, "",
-        "result from empty MockProvider session should be empty"
+    // With MockProvider (empty vec), no assistant messages → empty summary,
+    // but the result is still wrapped in a subagent-result envelope.
+    assert!(
+        result.contains("<subagent-result agent=\"default\" status=\"ok\">"),
+        "result should be wrapped in envelope, got: {result}"
+    );
+    assert!(
+        result.contains("<summary></summary>"),
+        "result from empty MockProvider session should have empty summary, got: {result}"
     );
 }
 

@@ -13,6 +13,7 @@ pub mod rules;
 pub mod sanitize;
 pub mod session;
 pub mod skill;
+pub mod subagent_result;
 pub mod tool;
 pub mod tool_registry;
 pub mod trace_context;

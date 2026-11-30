@@ -1178,6 +1178,12 @@ impl Orchestrator {
                 parent_id.as_deref(),
                 &agent_name,
             );
+            // 非 BLOCKED 结果由系统侧组装为 XML 信封；BLOCKED 是控制流信号，保持原样。
+            let content = if content.starts_with("[BLOCKED]") {
+                content
+            } else {
+                visp_core::subagent_result::assemble(&agent_name, &content)
+            };
             let _ = tx.send(content);
             return;
         }
@@ -1192,6 +1198,12 @@ impl Orchestrator {
                 Some(parent_id.as_str()),
                 &agent_name,
             );
+            // 非 BLOCKED 结果由系统侧组装为 XML 信封；BLOCKED 是控制流信号，保持原样。
+            let content = if content.starts_with("[BLOCKED]") {
+                content
+            } else {
+                visp_core::subagent_result::assemble(&agent_name, &content)
+            };
             let call_id = pending_call_id.unwrap_or_default();
 
             if let Some(parent) = self.active_agents.get(parent_id) {
