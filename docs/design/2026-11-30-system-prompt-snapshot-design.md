@@ -97,7 +97,7 @@
 - **base 模板来源**：与 `SessionManager::create` 同源（`load_system_prompt_template(working_dir)`），appendix 经 `build_agent_prompt_appendix` 取 `default` agent 生成
 - **prompt_text 组成**：`system_content + tools_json` 直接串联（tools_json 为空时仅 system_content）；哈希为 SHA-256 hex
 - **sub-agent spawn 路径**：不注入委派指南（子 agent 可见工具受 `allowed_sub_agents` 过滤，全量指南有误导性），保持原行为
-- **tokens**：始终 NULL，二期回填
+- **tokens**：捕获写入 DB（Inserted/Updated）时向该 key 的 LLM 发探测请求 `[system(prompt_text), user("1+1=?")]`，取 `usage.input_tokens` 写入 tokens 列（含问题本身约几个 token 开销）；LLM 失败/超时 30s → tokens 保持 NULL，快照照常写入；Unchanged 不发请求
 
 ## 6. 不做什么
 
