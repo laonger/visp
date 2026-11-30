@@ -155,6 +155,27 @@ fn build_subagent_prompt(registry: &AgentRegistry) -> String {
     prompt
 }
 
+/// 构建 agent prompt 追加段：agent 自身 system prompt + 动态 sub-agent 委派指南。
+///
+/// 返回值为「无图片变体」：总是拼接委派指南。含图片（视觉）路径是否注入
+/// 委派指南由调用方决定（视觉路径不使用本函数拼接的结果）。
+///
+/// 拼接语义与早先两次独立 `append_system_prompt_template` 等价（段间空行），
+/// 保证会话 system prompt 模板字节不变。
+pub fn build_agent_prompt_appendix(
+    registry: &AgentRegistry,
+    agent_def: &AgentDefinition,
+) -> String {
+    let subagent_prompt = build_subagent_prompt(registry);
+    if agent_def.system_prompt.is_empty() {
+        return subagent_prompt;
+    }
+    if subagent_prompt.is_empty() {
+        return agent_def.system_prompt.clone();
+    }
+    format!("{}\n\n{}", agent_def.system_prompt, subagent_prompt)
+}
+
 /// 取消信号
 pub struct CancelSignal;
 
@@ -570,33 +591,23 @@ impl Orchestrator {
         };
 
         // ── start_loop 成功后的准备工作（失败路径不再残留 / 累积）──────────────
-        // Append agent-specific system prompt (from .visp/agents/*.md)
-        if !agent_def.system_prompt.is_empty()
+        // Append agent prompt appendix: agent-specific system prompt（+ 动态 sub-agent
+        // 委派指南；视觉路径不注入委派指南）。单次追加，段落语义与早先两次独立追加一致。
+        let prompt_appendix = if has_images {
+            agent_def.system_prompt.clone()
+        } else {
+            build_agent_prompt_appendix(&registry, &agent_def)
+        };
+        if !prompt_appendix.is_empty()
             && let Err(e) = self
                 .session_mgr
-                .append_system_prompt_template(session_id, &agent_def.system_prompt)
+                .append_system_prompt_template(session_id, &prompt_appendix)
         {
             tracing::warn!(
                 session_id,
                 error = %e,
-                "failed to append agent system prompt"
+                "failed to append agent prompt appendix"
             );
-        }
-
-        // Append dynamic sub-agent delegation guidelines (skip for vision agent)
-        if !has_images {
-            let subagent_prompt = build_subagent_prompt(&registry);
-            if !subagent_prompt.is_empty()
-                && let Err(e) = self
-                    .session_mgr
-                    .append_system_prompt_template(session_id, &subagent_prompt)
-            {
-                tracing::warn!(
-                    session_id,
-                    error = %e,
-                    "failed to append subagent list to system prompt"
-                );
-            }
         }
 
         // Register active agent（start_loop 成功后才注册，避免忙失败残留 registration）

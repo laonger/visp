@@ -2921,6 +2921,112 @@ fn test_build_subagent_prompt_agent_tools_guidance() {
     );
 }
 
+// ── 步骤 1b：agent prompt 追加段公共方法 ─────────────────────────────
+
+/// 构造测试用 agent 定义（仅关心 system_prompt）。
+fn agent_def_with_prompt(name: &str, mode: AgentMode, system_prompt: &str) -> AgentDefinition {
+    AgentDefinition {
+        name: name.to_string(),
+        description: format!("{name} desc"),
+        mode,
+        model: None,
+        temperature: None,
+        steps: None,
+        permission: vec![],
+        allowed_sub_agents: Vec::new(),
+        system_prompt: system_prompt.to_string(),
+    }
+}
+
+/// 1b-1：agent_def.system_prompt 非空时附录包含该 prompt。
+#[test]
+fn appendix_agent_prompt() {
+    let registry = AgentRegistry::new();
+    let def = agent_def_with_prompt("default", AgentMode::All, "AGENT-SYS-PROMPT");
+
+    let appendix = build_agent_prompt_appendix(&registry, &def);
+
+    assert_eq!(
+        appendix, "AGENT-SYS-PROMPT",
+        "无 sub-agent 时应仅含 agent 自身 prompt"
+    );
+}
+
+/// 1b-2：registry 有 sub-agents 时附录含委派指南与各 agent 名。
+#[test]
+fn appendix_subagent_guide() {
+    let mut registry = AgentRegistry::new();
+    registry
+        .register(agent_def_with_prompt(
+            "explorer",
+            AgentMode::Subagent,
+            "EXPLORER-SYS",
+        ))
+        .unwrap();
+    registry
+        .register(agent_def_with_prompt(
+            "fixer",
+            AgentMode::Subagent,
+            "FIXER-SYS",
+        ))
+        .unwrap();
+    let def = agent_def_with_prompt("default", AgentMode::All, "AGENT-SYS-PROMPT");
+
+    let appendix = build_agent_prompt_appendix(&registry, &def);
+
+    assert!(
+        appendix.starts_with("AGENT-SYS-PROMPT"),
+        "agent prompt 应在前"
+    );
+    assert!(appendix.contains("## Delegation Guidelines"));
+    assert!(appendix.contains("`explorer`"));
+    assert!(appendix.contains("`fixer`"));
+    // 等价于两次独立追加的拼接（保留段落间空行）
+    let expected = format!("AGENT-SYS-PROMPT\n\n{}", build_subagent_prompt(&registry));
+    assert_eq!(appendix, expected);
+}
+
+/// 1b-3：agent prompt 为空且无 sub-agents → 空串。
+#[test]
+fn appendix_empty() {
+    let registry = AgentRegistry::new();
+    let def = agent_def_with_prompt("default", AgentMode::All, "");
+
+    assert_eq!(build_agent_prompt_appendix(&registry, &def), "");
+}
+
+/// 1b-4：回归——start_main_agent 追加内容与提取前两次独立追加的拼接一致。
+#[tokio::test]
+async fn orchestrator_append_regression() {
+    let recorder = recording_publisher();
+    let (mut orch, sid) = make_orchestrator_for_main_agent(recorder);
+
+    let mut registry = AgentRegistry::new();
+    registry
+        .register(agent_def_with_prompt(
+            "default",
+            AgentMode::All,
+            "SYS-PROMPT",
+        ))
+        .unwrap();
+    registry
+        .register(agent_def_with_prompt("explorer", AgentMode::Subagent, ""))
+        .unwrap();
+    orch.agent_registry.store(Arc::new(registry));
+
+    let before = orch.session_mgr.get(&sid).unwrap().system_prompt_template;
+    orch.start_main_agent(&sid, "hello").await;
+
+    let main_def = agent_def_with_prompt("default", AgentMode::All, "SYS-PROMPT");
+    let appendix = build_agent_prompt_appendix(&orch.agent_registry.load(), &main_def);
+    let after = orch.session_mgr.get(&sid).unwrap().system_prompt_template;
+    assert_eq!(
+        after,
+        format!("{before}\n\n{appendix}"),
+        "追加行为应与提取前一致"
+    );
+}
+
 // ── Wave 4b: 全量回归 + 端到端集成测试 ─────────────────────────────
 
 #[tokio::test]
