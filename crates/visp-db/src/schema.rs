@@ -5,7 +5,7 @@ pub struct Migrator;
 
 impl Migrator {
     /// Current schema version (incremented on each migration).
-    pub const VERSION: i64 = 6;
+    pub const VERSION: i64 = 7;
 
     /// SQL to create the session table.
     const CREATE_SESSION: &'static str = r#"
@@ -55,6 +55,22 @@ impl Migrator {
         );
     "#;
 
+    /// SQL to create the prompt_snapshot table (v7).
+    const CREATE_PROMPT_SNAPSHOT: &'static str = r#"
+        CREATE TABLE IF NOT EXISTS prompt_snapshot (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider    TEXT NOT NULL,
+            model       TEXT NOT NULL,
+            cwd         TEXT NOT NULL,
+            prompt_text TEXT NOT NULL,
+            hash        TEXT NOT NULL,
+            tokens      INTEGER,
+            created_at  INTEGER NOT NULL,
+            updated_at  INTEGER NOT NULL,
+            UNIQUE(provider, model, cwd)
+        );
+    "#;
+
     /// Indexes for performance.
     const INDEXES: &'static [&'static str] = &[
         "CREATE INDEX IF NOT EXISTS idx_message_session ON message(session_id, id);",
@@ -83,6 +99,9 @@ impl Migrator {
         // Create tables
         conn.execute_batch(Self::CREATE_SESSION)?;
         conn.execute_batch(Self::CREATE_MESSAGE)?;
+
+        // v6->v7: prompt snapshot cache table
+        conn.execute_batch(Self::CREATE_PROMPT_SNAPSHOT)?;
 
         // Ensure all columns exist (idempotent via pragma_table_info checks).
         // Runs unconditionally — not gated on current_version — to self-heal

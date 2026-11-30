@@ -12,13 +12,13 @@ fn test_migrate_creates_tables() {
 
     // Verify session table exists
     let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session', 'message') ORDER BY name")
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session', 'message', 'prompt_snapshot') ORDER BY name")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(tables, vec!["message", "session"]);
+    assert_eq!(tables, vec!["message", "prompt_snapshot", "session"]);
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn test_migrate_idempotent() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn test_migrate_version() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn test_migrate_v1_to_v2() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 
     // Verify tool_calls_json column exists
     let has_column: bool = conn
@@ -256,7 +256,7 @@ fn test_migrate_v2_to_v3() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 
     // Verify skip_context column exists
     let has_column: bool = conn
@@ -302,7 +302,7 @@ fn test_migrate_v3_to_v4() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 
     // Verify new columns exist
     for col in &["agent_name", "parent_id", "permission_json"] {
@@ -451,4 +451,155 @@ fn test_migrate_self_heals_when_version_exceeds_schema() {
         .map(|c| c > 0)
         .unwrap_or(false);
     assert!(has_after, "tool_call_count should be added by self-heal");
+}
+
+fn create_v6_db() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA user_version = 6;
+         CREATE TABLE IF NOT EXISTS session (
+            id TEXT PRIMARY KEY,
+            project_path TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'idle',
+            model TEXT NOT NULL DEFAULT '',
+            system_prompt_template TEXT NOT NULL DEFAULT '',
+            config_json TEXT NOT NULL DEFAULT '{}',
+            approved_tools TEXT NOT NULL DEFAULT '[]',
+            agent_name TEXT NOT NULL DEFAULT 'default',
+            parent_id TEXT,
+            permission_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS message (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            type TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            tool_call_id TEXT,
+            tool_name TEXT,
+            tool_arguments TEXT,
+            tool_calls_json TEXT,
+            tool_result_is_error INTEGER,
+            tool_result_duration_ms INTEGER,
+            tool_call_count INTEGER NOT NULL DEFAULT 0,
+            estimated_tokens INTEGER NOT NULL DEFAULT 0,
+            extra_blocks TEXT,
+            provider_metadata TEXT,
+            actual_tokens_input INTEGER,
+            actual_tokens_output INTEGER,
+            actual_cache_read INTEGER,
+            actual_cache_write INTEGER,
+            actual_cost REAL,
+            skip_context INTEGER NOT NULL DEFAULT 0,
+            images_json TEXT,
+            created_at INTEGER NOT NULL
+         );
+         INSERT INTO session (id, project_path, created_at, updated_at)
+         VALUES ('v6-session', '/proj/v6', 1700000000000, 1700000000000);
+         INSERT INTO message (session_id, role, type, content, created_at)
+         VALUES ('v6-session', 'user', 'text', 'hello v6', 1700000000001);
+         INSERT INTO message (session_id, role, type, content, created_at)
+         VALUES ('v6-session', 'assistant', 'text', 'hi from v6', 1700000000002);",
+    )
+    .unwrap();
+    conn
+}
+
+#[test]
+fn migration_creates_prompt_snapshot() {
+    let conn = setup_db();
+
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('prompt_snapshot') ORDER BY cid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        columns,
+        vec![
+            "id",
+            "provider",
+            "model",
+            "cwd",
+            "prompt_text",
+            "hash",
+            "tokens",
+            "created_at",
+            "updated_at",
+        ]
+    );
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 7);
+}
+
+#[test]
+fn migration_preserves_v6_data() {
+    let conn = create_v6_db();
+    Migrator::run(&conn).unwrap();
+
+    let session_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(session_count, 1);
+
+    let messages: Vec<String> = conn
+        .prepare("SELECT content FROM message WHERE session_id = 'v6-session' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(messages, vec!["hello v6", "hi from v6"]);
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 7);
+}
+
+#[test]
+fn migration_idempotent() {
+    let conn = setup_db();
+    Migrator::run(&conn).unwrap();
+    Migrator::run(&conn).unwrap();
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='prompt_snapshot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn unique_key_constraint() {
+    let conn = setup_db();
+    let insert = |text: &str| {
+        conn.execute(
+            "INSERT INTO prompt_snapshot (provider, model, cwd, prompt_text, hash, tokens, created_at, updated_at)
+             VALUES ('anthropic', 'claude', '/proj', ?1, 'hash', 10, 1, 1)",
+            rusqlite::params![text],
+        )
+    };
+
+    insert("first").unwrap();
+    let err = insert("second").unwrap_err();
+    match err {
+        rusqlite::Error::SqliteFailure(e, _) => {
+            assert_eq!(e.code, rusqlite::ErrorCode::ConstraintViolation);
+        }
+        other => panic!("expected constraint violation, got {other:?}"),
+    }
 }
