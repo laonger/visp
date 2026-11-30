@@ -509,11 +509,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 8.7.6. 启动时捕获一次 prompt 快照（旁路观测；失败仅告警，不影响启动）。
     //        SessionManager 独占主连接，这里为一次性旁路写入另开独立连接。
     //        memory 驱动无持久化目标，跳过。
+    //        tracker 记录所有已捕获 (cwd, LlmConfig)，reload 后据此重捕。
+    let snapshot_tracker = Arc::new(visp_daemon::prompt_snapshot::SnapshotTracker::new());
     if config.storage.driver == "sqlite" {
         match visp_db::SqliteSessionStore::open(&config.storage.path) {
             Ok(store) => {
                 let llm = default_llm_config(&config, &model_configs);
-                if let Err(error) = visp_daemon::prompt_snapshot::capture_for_config(
+                match visp_daemon::prompt_snapshot::capture_for_config(
                     Arc::new(store),
                     tool_registry.clone(),
                     rule_engine.clone(),
@@ -521,7 +523,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &cwd,
                     &llm,
                 ) {
-                    tracing::warn!(%error, "failed to capture prompt snapshot on startup");
+                    Ok(_) => snapshot_tracker.register(&cwd, &llm),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to capture prompt snapshot on startup")
+                    }
                 }
             }
             Err(error) => {
@@ -552,18 +557,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 8.9. 共享 reload 核心：显式 `/reload` 与后续自动文件监听复用同一实例
     //      （设计 §5.5；project root 固定为启动时 cwd，agent 目录每次重载重算）。
-    let reload_core = Arc::new(
-        visp_daemon::reload::ReloadCore::new(
-            rule_engine.clone(),
-            tool_registry.clone(),
-            agent_registry.clone(),
-            builtin_overrides.clone(),
-            Some(global_tx.clone()),
-            cwd.clone(),
-        )
-        // 通知发布到事件总线（设计 §5 D3）。
-        .with_bus(bus.clone()),
-    );
+    //      reload 真正产生变更后，钩子重捕所有已跟踪配置的 prompt 快照。
+    let reload_core = visp_daemon::reload::ReloadCore::new(
+        rule_engine.clone(),
+        tool_registry.clone(),
+        agent_registry.clone(),
+        builtin_overrides.clone(),
+        Some(global_tx.clone()),
+        cwd.clone(),
+    )
+    // 通知发布到事件总线（设计 §5 D3）。
+    .with_bus(bus.clone());
+    let reload_core = Arc::new(visp_daemon::prompt_snapshot::install_snapshot_hook(
+        reload_core,
+        snapshot_tracker.clone(),
+        Arc::new(config.clone()),
+    ));
 
     // 9. Assemble service
     let mcp_shutdown = mcp_manager.clone();

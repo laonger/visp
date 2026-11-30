@@ -384,3 +384,200 @@ fn capture_for_config_writes_key_and_appendix() {
     assert!(got.prompt_text.contains("You are a test agent."));
     assert!(got.prompt_text.contains("DEFAULT-MAIN-PROMPT"));
 }
+
+// ── 步骤 5a：SnapshotTracker + reload 钩子 ──────────────────────────────────
+
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use arc_swap::ArcSwap;
+use visp_config::DaemonConfig;
+
+use crate::reload::{ReloadCore, ReloadDomain};
+
+fn test_llm_with(provider: &str, model: &str) -> LlmConfig {
+    LlmConfig {
+        provider: Some(provider.into()),
+        model: model.into(),
+        ..Default::default()
+    }
+}
+
+/// 测试用 reload 核心（project 为临时目录，单 agent 模式）。
+fn make_reload_core(env: &TestEnv) -> ReloadCore {
+    ReloadCore::new(
+        Arc::new(RuleEngine::new(env.project()).unwrap()),
+        registry_with_tools(),
+        Arc::new(ArcSwap::from_pointee(
+            visp_agent::agent_loader::load_agents(&[], &[]),
+        )),
+        Vec::new(),
+        None,
+        env.project().to_path_buf(),
+    )
+}
+
+fn sqlite_config(path: &Path) -> Arc<DaemonConfig> {
+    let mut config = DaemonConfig::default();
+    config.storage.driver = "sqlite".into();
+    config.storage.path = path.to_string_lossy().into_owned();
+    Arc::new(config)
+}
+
+#[test]
+fn tracker_register_and_iterate() {
+    let tracker = SnapshotTracker::new();
+    let project_a = Path::new("/tmp/project-a");
+    let project_b = Path::new("/tmp/project-b");
+
+    tracker.register(project_a, &test_llm_with("anthropic", "claude-sonnet"));
+    tracker.register(project_b, &test_llm_with("openai", "gpt-snapshot"));
+    // 同 key（provider/model/cwd 相同）再次注册 → 覆盖为最新配置。
+    tracker.register(
+        project_a,
+        &LlmConfig {
+            max_output_tokens: 4096,
+            ..test_llm_with("anthropic", "claude-sonnet")
+        },
+    );
+
+    let entries = tracker.iter();
+    assert_eq!(entries.len(), 2, "同 key 应覆盖而非追加");
+
+    let a = entries
+        .iter()
+        .find(|(cwd, _)| cwd.as_path() == project_a)
+        .expect("project-a 条目");
+    assert_eq!(a.1.max_output_tokens, 4096, "应保留最新注册值");
+
+    let b = entries
+        .iter()
+        .find(|(cwd, _)| cwd.as_path() == project_b)
+        .expect("project-b 条目");
+    assert_eq!(b.1.model, "gpt-snapshot");
+}
+
+#[tokio::test]
+#[serial]
+async fn reload_hook_fires_on_success() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    env.write_rule("one.md", "# Rule one");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_rules = Arc::new(StdMutex::new(String::new()));
+    let calls_hook = calls.clone();
+    let seen_hook = seen_rules.clone();
+
+    let core = make_reload_core(&env).with_snapshot_hook(Arc::new(
+        move |rules: &Arc<RuleEngine>, _tools: &Arc<ToolRegistry>, _agents: &AgentRegistry| {
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+            *seen_hook.lock().unwrap() = rules.get_active_rules();
+        },
+    ));
+
+    // 触发真实变更后重载。
+    env.write_rule("two.md", "# Rule two\n- new rule");
+    let items = core.reload_domains(&[ReloadDomain::Rules]).await;
+
+    assert!(
+        items[0].success && items[0].changes > 0,
+        "本次重载应有变更：{:?}",
+        items[0]
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "钩子应被调用一次");
+    assert!(
+        seen_rules.lock().unwrap().contains("Rule two"),
+        "钩子应看到重载后的最新规则"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn reload_hook_skipped_on_no_change() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    env.write_rule("one.md", "# Rule one");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_hook = calls.clone();
+    let core = make_reload_core(&env).with_snapshot_hook(Arc::new(
+        move |_rules: &Arc<RuleEngine>, _tools: &Arc<ToolRegistry>, _agents: &AgentRegistry| {
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+
+    // 不修改文件直接重载：领域成功但无变更，钩子不应触发。
+    let items = core.reload_domains(&[ReloadDomain::Rules]).await;
+    assert!(items[0].success);
+    assert_eq!(items[0].changes, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "无变更时不触发钩子");
+
+    // 显式路径（reload_all）同样遵守该守卫。
+    let items = core.reload_all().await;
+    assert!(items.iter().all(|item| item.changes == 0));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "reload_all 无变更时也不触发钩子"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn reload_updates_snapshot() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    env.write_rule("one.md", "# Rule one");
+    let db_dir = TempDir::new().unwrap();
+    let daemon_config = sqlite_config(&db_dir.path().join("daemon.sqlite"));
+    let llm = test_llm();
+
+    let rule_engine = Arc::new(RuleEngine::new(env.project()).unwrap());
+    let tools = registry_with_tools();
+    let core = ReloadCore::new(
+        rule_engine.clone(),
+        tools.clone(),
+        Arc::new(ArcSwap::from_pointee(
+            visp_agent::agent_loader::load_agents(&[], &[]),
+        )),
+        Vec::new(),
+        None,
+        env.project().to_path_buf(),
+    );
+    let tracker = Arc::new(SnapshotTracker::new());
+    tracker.register(env.project(), &llm);
+    let core = install_snapshot_hook(core, tracker, daemon_config.clone());
+
+    // 首次捕获（模拟启动期）。
+    let agents = core.agent_registry_snapshot();
+    let store = Arc::new(SqliteSessionStore::open(&daemon_config.storage.path).unwrap());
+    capture_for_config(store, tools, rule_engine, &agents, env.project(), &llm).unwrap();
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let read = SqliteSessionStore::open(&daemon_config.storage.path).unwrap();
+    let before = read
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("初始快照");
+
+    // 触发 reload（钩子应重捕快照）。
+    env.write_rule("two.md", "# Rule two\n- new rule");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let items = core.reload_domains(&[ReloadDomain::Rules]).await;
+    assert!(items[0].success && items[0].changes > 0);
+
+    let after = read
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("reload 后快照仍在");
+    assert_ne!(after.hash, before.hash, "hash 应随规则变化");
+    assert_eq!(after.created_at, before.created_at, "created_at 不应变化");
+    assert!(
+        after.updated_at > before.updated_at,
+        "updated_at 应刷新：before={} after={}",
+        before.updated_at,
+        after.updated_at
+    );
+    assert!(after.prompt_text.contains("Rule two"));
+}

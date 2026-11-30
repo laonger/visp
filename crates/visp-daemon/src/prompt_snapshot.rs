@@ -5,14 +5,15 @@
 //! 一致性校验与调试使用。纯旁路：本模块只做组装与一次 upsert，错误通过
 //! `anyhow::Result` 上抛，由调用方决定是否 `warn`，绝不影响主流程。
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 use visp_agent::orchestrator::build_agent_prompt_appendix;
-use visp_config::LlmConfig;
+use visp_config::{DaemonConfig, LlmConfig};
 use visp_core::agent::AgentKind;
 use visp_core::agent_registry::AgentRegistry;
 use visp_core::context::ContextTrimmer;
@@ -20,6 +21,8 @@ use visp_core::prompt_snapshot::build_system_snapshot;
 use visp_core::rules::RuleEngine;
 use visp_core::tool_registry::ToolRegistry;
 use visp_db::{PromptSnapshotRecord, SqliteSessionStore, UpsertOutcome};
+
+use crate::reload::ReloadCore;
 
 /// 捕获一份 prompt 快照所需的 daemon 侧依赖。
 ///
@@ -86,17 +89,26 @@ fn build_record(deps: &SnapshotDeps, llm: &LlmConfig) -> PromptSnapshotRecord {
 
     let hash = sha256_hex(&prompt_text);
 
-    // LlmConfig.provider 是 Option；未配置时落为 "default"（与本仓库
-    // 展示/日志层的缺省口径一致），避免空字符串作为 key。
-    let provider = llm
-        .provider
-        .clone()
-        .unwrap_or_else(|| "default".to_string());
     // cwd 使用与真实请求一致的项目目录字符串表示。
     let cwd = deps.working_dir.to_string_lossy().into_owned();
 
     // tokens 暂不估算：记录中该列可空，后续如有 tokenizer 再补齐。
-    PromptSnapshotRecord::new(provider, llm.model.clone(), cwd, prompt_text, hash, None)
+    PromptSnapshotRecord::new(
+        provider_key(llm),
+        llm.model.clone(),
+        cwd,
+        prompt_text,
+        hash,
+        None,
+    )
+}
+
+/// 快照 key 的 provider 口径：`LlmConfig.provider` 未配置时落为 `"default"`
+/// （与本仓库展示/日志层的缺省口径一致），避免空字符串作为 key。
+fn provider_key(llm: &LlmConfig) -> String {
+    llm.provider
+        .clone()
+        .unwrap_or_else(|| "default".to_string())
 }
 
 /// 捕获当前 system prompt 快照并按 `(provider, model, cwd)` upsert。
@@ -146,6 +158,132 @@ pub fn capture_for_config(
         trimmer: None,
     };
     capture_and_upsert(&deps, llm)
+}
+
+/// 需要持续跟踪的 `(cwd, LlmConfig)` 集合。
+///
+/// reload 后重捕快照时无法从 session 反推所有「已捕获过的配置」，
+/// 故由启动捕获与 `ConfigUpdate` 捕获在成功时登记，reload 钩子遍历重捕。
+/// key 与快照表一致：`(provider, model, cwd)`，同 key 以最新配置覆盖。
+pub struct SnapshotTracker {
+    entries: Mutex<HashMap<(String, String, String), LlmConfig>>,
+}
+
+impl Default for SnapshotTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SnapshotTracker {
+    pub fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 登记一份配置；同 `(provider, model, cwd)` 覆盖旧值。
+    pub fn register(&self, working_dir: &Path, llm: &LlmConfig) {
+        let key = (
+            provider_key(llm),
+            llm.model.clone(),
+            working_dir.to_string_lossy().into_owned(),
+        );
+        // 锁中毒也继续使用内部数据（钩子 panic 不应让 tracker 失效）。
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        entries.insert(key, llm.clone());
+    }
+
+    /// 去重后的 `(cwd, LlmConfig)` 快照，按 key 排序保证确定性。
+    pub fn iter(&self) -> Vec<(PathBuf, LlmConfig)> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut items: Vec<((String, String, String), LlmConfig)> = entries
+            .iter()
+            .map(|(key, llm)| (key.clone(), llm.clone()))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items
+            .into_iter()
+            .map(|(key, llm)| (PathBuf::from(key.2), llm))
+            .collect()
+    }
+}
+
+/// 给 reload 核心装配「重捕所有已跟踪配置」的旁路钩子。
+///
+/// 与 `main.rs` 的装配完全一致；抽成函数以便测试复用。钩子只在 reload
+/// 真正产生变更时被调用（见 `ReloadCore::execute_domains`），且
+/// memory 驱动无持久化目标时跳过；任何失败只 `warn`。
+pub fn install_snapshot_hook(
+    core: ReloadCore,
+    tracker: Arc<SnapshotTracker>,
+    daemon_config: Arc<DaemonConfig>,
+) -> ReloadCore {
+    core.with_snapshot_hook(Arc::new(
+        move |rule_engine: &Arc<RuleEngine>,
+              tool_registry: &Arc<ToolRegistry>,
+              agent_registry: &AgentRegistry| {
+            recapture_tracked(
+                &tracker,
+                &daemon_config,
+                rule_engine,
+                tool_registry,
+                agent_registry,
+            );
+        },
+    ))
+}
+
+/// reload 后重捕所有已跟踪配置的快照（旁路；失败仅 `warn`）。
+fn recapture_tracked(
+    tracker: &SnapshotTracker,
+    daemon_config: &DaemonConfig,
+    rule_engine: &Arc<RuleEngine>,
+    tool_registry: &Arc<ToolRegistry>,
+    agent_registry: &AgentRegistry,
+) {
+    if daemon_config.storage.driver != "sqlite" {
+        return;
+    }
+    for (cwd, llm) in tracker.iter() {
+        let store = match SqliteSessionStore::open(&daemon_config.storage.path) {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    cwd = %cwd.display(),
+                    "skip prompt snapshot after reload: open store failed"
+                );
+                continue;
+            }
+        };
+        match capture_for_config(
+            Arc::new(store),
+            tool_registry.clone(),
+            rule_engine.clone(),
+            agent_registry,
+            &cwd,
+            &llm,
+        ) {
+            Ok(outcome) => tracing::debug!(
+                ?outcome,
+                cwd = %cwd.display(),
+                model = %llm.model,
+                "prompt snapshot recaptured after reload"
+            ),
+            Err(error) => tracing::warn!(
+                %error,
+                cwd = %cwd.display(),
+                "failed to capture prompt snapshot after reload"
+            ),
+        }
+    }
 }
 
 /// SHA-256 小写十六进制串。

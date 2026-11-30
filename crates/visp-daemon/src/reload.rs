@@ -49,6 +49,13 @@ pub struct ReloadItem {
     pub changes: usize,
 }
 
+/// reload 完成后的旁路钩子签名。
+///
+/// 参数依次为本次重载后**最新生效**的 rule engine / tool registry /
+/// agent registry 快照，供 prompt 快照重捕等纯旁路观测复用。
+pub type ReloadHook =
+    Arc<dyn Fn(&Arc<RuleEngine>, &Arc<ToolRegistry>, &AgentRegistry) + Send + Sync>;
+
 /// 显式与自动路径共享的 reload 核心。
 pub struct ReloadCore {
     rule_engine: Arc<RuleEngine>,
@@ -69,6 +76,10 @@ pub struct ReloadCore {
     bus: Option<Arc<EventBus>>,
     /// 显式与自动路径共用的异步互斥量（设计 §7 决策 9）。
     lock: tokio::sync::Mutex<()>,
+    /// 重载成功且有变更后的旁路钩子（prompt 快照重捕等）。
+    ///
+    /// 在 [`ReloadCore::lock`] **之外**调用，避免钩子内的阻塞 IO 持锁。
+    snapshot_hook: Option<ReloadHook>,
 }
 
 impl ReloadCore {
@@ -91,6 +102,27 @@ impl ReloadCore {
             skills_listing: std::sync::Mutex::new(skills_listing),
             bus: None,
             lock: tokio::sync::Mutex::new(()),
+            snapshot_hook: None,
+        }
+    }
+
+    /// 注入 reload 完成后的旁路钩子（有变更才触发，见 `execute_domains`）。
+    pub fn with_snapshot_hook(mut self, hook: ReloadHook) -> Self {
+        self.snapshot_hook = Some(hook);
+        self
+    }
+
+    /// 在 reload 锁外触发旁路钩子；钩子 panic 不影响 reload 结果。
+    fn fire_snapshot_hook(&self) {
+        let Some(hook) = &self.snapshot_hook else {
+            return;
+        };
+        let agent_registry = self.agent_registry.load_full();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hook(&self.rule_engine, &self.tool_registry, &agent_registry);
+        }));
+        if result.is_err() {
+            tracing::warn!("reload snapshot hook panicked; reload result unaffected");
         }
     }
 
@@ -133,21 +165,33 @@ impl ReloadCore {
     /// 每个领域产出结果后打一条带变更统计的 tracing 日志（设计 §5.5），
     /// 便于 `RUST_LOG` 排障与观测。
     async fn execute_domains(&self, domains: &[ReloadDomain]) -> Vec<ReloadItem> {
-        let _guard = self.lock.lock().await;
-        let ordered = canonical_order(domains);
-        tracing::debug!(requested = ?ordered, "开始热重载");
-        let items: Vec<ReloadItem> = ordered
-            .into_iter()
-            .map(|domain| self.reload_one(domain))
-            .collect();
-        for item in &items {
-            tracing::info!(
-                domain = ?item.domain,
-                success = item.success,
-                changes = item.changes,
-                message = %item.message,
-                "热重载结果"
-            );
+        let items = {
+            let _guard = self.lock.lock().await;
+            let ordered = canonical_order(domains);
+            tracing::debug!(requested = ?ordered, "开始热重载");
+            let items: Vec<ReloadItem> = ordered
+                .into_iter()
+                .map(|domain| self.reload_one(domain))
+                .collect();
+            for item in &items {
+                tracing::info!(
+                    domain = ?item.domain,
+                    success = item.success,
+                    changes = item.changes,
+                    message = %item.message,
+                    "热重载结果"
+                );
+            }
+            items
+        };
+        // 锁已释放后再触发旁路钩子：钩子内有阻塞 IO（快照落库），
+        // 持锁调用会阻塞另一条 reload 路径。
+        //
+        // 触发条件：任一领域成功**且有变更**。无变更领域虽然 `success = true`
+        //（如 `no_change_item` / system-prompt 回执），但重捕快照没有意义，
+        // 故额外要求 `changes > 0`。
+        if items.iter().any(|item| item.success && item.changes > 0) {
+            self.fire_snapshot_hook();
         }
         items
     }
