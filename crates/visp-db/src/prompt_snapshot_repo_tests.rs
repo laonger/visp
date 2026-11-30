@@ -76,6 +76,30 @@ fn upsert_updates_on_hash_change() {
 }
 
 #[test]
+fn upsert_refreshes_tokens_on_hash_change() {
+    let conn = setup();
+    PromptSnapshotRepo::upsert(&conn, &record("h1", "prompt one")).unwrap();
+
+    // Probe failed previously (tokens = NULL), now succeeds.
+    let mut updated = record("h2", "prompt two");
+    updated.tokens = None;
+    PromptSnapshotRepo::upsert(&conn, &updated).unwrap();
+    let after = PromptSnapshotRepo::get_by_key(&conn, "anthropic", "claude-sonnet", "/proj/a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.tokens, None);
+
+    let mut backfilled = record("h3", "prompt three");
+    backfilled.tokens = Some(5678);
+    PromptSnapshotRepo::upsert(&conn, &backfilled).unwrap();
+    let after = PromptSnapshotRepo::get_by_key(&conn, "anthropic", "claude-sonnet", "/proj/a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.tokens, Some(5678));
+    assert_eq!(after.hash, "h3");
+}
+
+#[test]
 fn get_by_key_hit_and_miss() {
     let conn = setup();
     PromptSnapshotRepo::upsert(&conn, &record("h1", "prompt one")).unwrap();

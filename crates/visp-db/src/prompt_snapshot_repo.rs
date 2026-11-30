@@ -85,8 +85,8 @@ impl PromptSnapshotRepo {
     /// the stored hash already matches.
     ///
     /// On insert `created_at` and `updated_at` are set to the current time.
-    /// On update `prompt_text` / `hash` / `updated_at` are refreshed while
-    /// `created_at` (and `tokens`) are preserved.
+    /// On update `prompt_text` / `hash` / `tokens` / `updated_at` are refreshed
+    /// while `created_at` is preserved.
     pub fn upsert(conn: &Connection, record: &PromptSnapshotRecord) -> Result<UpsertOutcome> {
         if let Some(existing) =
             Self::get_by_key(conn, &record.provider, &record.model, &record.cwd)?
@@ -96,8 +96,8 @@ impl PromptSnapshotRepo {
             }
             let now = chrono::Utc::now().timestamp_millis();
             conn.execute(
-                "UPDATE prompt_snapshot SET prompt_text = ?1, hash = ?2, updated_at = ?3 WHERE id = ?4",
-                params![record.prompt_text, record.hash, now, existing.id],
+                "UPDATE prompt_snapshot SET prompt_text = ?1, hash = ?2, tokens = ?3, updated_at = ?4 WHERE id = ?5",
+                params![record.prompt_text, record.hash, record.tokens, now, existing.id],
             )?;
             return Ok(UpsertOutcome::Updated);
         }
