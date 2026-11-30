@@ -276,11 +276,38 @@ pub fn build_agent_appendix(registry: &AgentRegistry) -> String {
     }
 }
 
-/// 从 daemon 组件直接组装依赖并捕获快照（main.rs / service.rs / reload 共用）。
-///
-/// `max_context_tokens` / `output_tokens` 取自 `llm`，与真实请求一致；
-/// 快照 history 为空，trimmer 不参与裁剪，故不记录 daemon 的 trimmer。
-/// `provider` 为探测 token 数所用（测试可注入 mock；`None` 时 `tokens` 为 NULL）。
+impl SnapshotDeps {
+    /// 从 daemon 组件直接组装依赖（main.rs / service.rs / reload 共用）。
+    ///
+    /// `max_context_tokens` / `output_tokens` 取自 `llm`，与真实请求一致；
+    /// 快照 history 为空，trimmer 不参与裁剪，故不记录 daemon 的 trimmer。
+    /// `provider` 为探测 token 数所用（测试可注入 mock；`None` 时 `tokens` 为 NULL）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_config(
+        store: Arc<SqliteSessionStore>,
+        tool_registry: Arc<ToolRegistry>,
+        rule_engine: Arc<RuleEngine>,
+        agent_registry: &AgentRegistry,
+        working_dir: &Path,
+        llm: &LlmConfig,
+        provider: Option<Arc<dyn LlmProvider>>,
+    ) -> Self {
+        Self {
+            tool_registry,
+            rule_engine,
+            agent_appendix: build_agent_appendix(agent_registry),
+            store,
+            working_dir: working_dir.to_path_buf(),
+            agent_kind: AgentKind::Primary,
+            max_context_tokens: llm.max_context_tokens,
+            output_tokens: llm.max_output_tokens,
+            trimmer: None,
+            provider,
+        }
+    }
+}
+
+/// 从 daemon 组件直接组装依赖并捕获快照（测试与 reload 重捕共用的 await 版本）。
 #[allow(clippy::too_many_arguments)]
 pub async fn capture_for_config(
     store: Arc<SqliteSessionStore>,
@@ -291,19 +318,63 @@ pub async fn capture_for_config(
     llm: &LlmConfig,
     provider: Option<Arc<dyn LlmProvider>>,
 ) -> anyhow::Result<UpsertOutcome> {
-    let deps = SnapshotDeps {
+    let deps = SnapshotDeps::from_config(
+        store,
         tool_registry,
         rule_engine,
-        agent_appendix: build_agent_appendix(agent_registry),
-        store,
-        working_dir: working_dir.to_path_buf(),
-        agent_kind: AgentKind::Primary,
-        max_context_tokens: llm.max_context_tokens,
-        output_tokens: llm.max_output_tokens,
-        trimmer: None,
+        agent_registry,
+        working_dir,
+        llm,
         provider,
-    };
+    );
     capture_and_upsert(&deps, llm).await
+}
+
+/// 在后台任务中捕获一份快照（fire-and-forget），返回可等待的句柄。
+///
+/// daemon 路径（启动 / `ConfigUpdate` / reload 钩子）drop 返回的句柄即可 detach，
+/// 不再阻塞主流程；测试可 `.await` 句柄等待捕获完成，保持确定性。
+///
+/// 捕获受 `tracker` 的共享捕获锁串行化（见 [`CaptureLock`]）。成功时把
+/// `(working_dir, llm)` 登记进 tracker 供 reload 后重捕；失败仅 `warn`。
+/// 任务 panic 只会以 `JoinError` 形式暴露给等待方，daemon 路径丢弃句柄即天然隔离。
+pub fn spawn_snapshot_capture(
+    deps: SnapshotDeps,
+    llm: LlmConfig,
+    tracker: Arc<SnapshotTracker>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let lock = tracker.capture_lock();
+        let _guard = lock.lock().await;
+        match capture_and_upsert(&deps, &llm).await {
+            Ok(outcome) => {
+                tracing::debug!(
+                    ?outcome,
+                    cwd = %deps.working_dir.display(),
+                    model = %llm.model,
+                    "prompt snapshot captured in background"
+                );
+                tracker.register(&deps.working_dir, &llm);
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                cwd = %deps.working_dir.display(),
+                model = %llm.model,
+                "failed to capture prompt snapshot in background"
+            ),
+        }
+    })
+}
+
+/// 共享捕获锁：序列化并发快照捕获（快速连续 reload / ConfigUpdate / 启动）。
+///
+/// 一次捕获包含一次探测 LLM 调用（最长 30s），并发捕获互相叠加只会放大延迟；
+/// 锁保证同一时刻只有一份捕获在跑。
+pub type CaptureLock = Arc<tokio::sync::Mutex<()>>;
+
+/// 新建一把捕获锁。
+pub fn new_capture_lock() -> CaptureLock {
+    Arc::new(tokio::sync::Mutex::new(()))
 }
 
 /// 需要持续跟踪的 `(cwd, LlmConfig)` 集合。
@@ -313,6 +384,8 @@ pub async fn capture_for_config(
 /// key 与快照表一致：`(provider, model, cwd)`，同 key 以最新配置覆盖。
 pub struct SnapshotTracker {
     entries: Mutex<HashMap<(String, String, String), LlmConfig>>,
+    /// 跨所有捕获路径共享的串行化锁（见 [`CaptureLock`]）。
+    capture_lock: CaptureLock,
 }
 
 impl Default for SnapshotTracker {
@@ -325,7 +398,13 @@ impl SnapshotTracker {
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            capture_lock: new_capture_lock(),
         }
+    }
+
+    /// 共享捕获锁（`spawn_snapshot_capture` / reload 重捕据此串行化）。
+    pub fn capture_lock(&self) -> CaptureLock {
+        self.capture_lock.clone()
     }
 
     /// 登记一份配置；同 `(provider, model, cwd)` 覆盖旧值。
@@ -407,6 +486,8 @@ async fn recapture_tracked(
     if daemon_config.storage.driver != "sqlite" {
         return;
     }
+    // 与启动 / ConfigUpdate 捕获共用同一把锁：快速连续 reload 时不会叠加探测调用。
+    let lock = tracker.capture_lock();
     for (cwd, llm) in tracker.iter() {
         let store = match SqliteSessionStore::open(&daemon_config.storage.path) {
             Ok(store) => store,
@@ -427,17 +508,20 @@ async fn recapture_tracked(
                 "no provider resolved for prompt snapshot; tokens will be NULL"
             );
         }
-        match capture_for_config(
-            Arc::new(store),
-            tool_registry.clone(),
-            rule_engine.clone(),
-            agent_registry,
-            &cwd,
-            &llm,
-            provider,
-        )
-        .await
-        {
+        let outcome = {
+            let _guard = lock.lock().await;
+            capture_for_config(
+                Arc::new(store),
+                tool_registry.clone(),
+                rule_engine.clone(),
+                agent_registry,
+                &cwd,
+                &llm,
+                provider,
+            )
+            .await
+        };
+        match outcome {
             Ok(outcome) => tracing::debug!(
                 ?outcome,
                 cwd = %cwd.display(),

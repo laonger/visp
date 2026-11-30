@@ -1190,11 +1190,12 @@ struct SnapshotCapture {
 }
 
 impl SnapshotCapture {
-    /// 按 `(provider, model, cwd)` upsert 一份快照。
+    /// 按 `(provider, model, cwd)` 在后台 capture 一份快照（fire-and-forget）。
     ///
-    /// 纯旁路观测：memory 驱动无持久化目标直接跳过；任何失败只 `warn`，
-    /// 绝不影响 `ConfigUpdate` 的 gRPC 响应。
-    async fn capture(&self, working_dir: &Path, llm: &LlmConfig) {
+    /// 纯旁路观测：memory 驱动无持久化目标直接跳过；捕获（含最长 30s 的探测
+    /// LLM 调用）在独立 task 中进行，`ConfigUpdate` 的 gRPC 响应不再等待它。
+    /// 任何失败只 `warn`。
+    fn capture(&self, working_dir: &Path, llm: &LlmConfig) {
         if self.daemon_config.storage.driver != "sqlite" {
             return;
         }
@@ -1217,7 +1218,7 @@ impl SnapshotCapture {
                 "no provider resolved for prompt snapshot; tokens will be NULL"
             );
         }
-        match visp_daemon::prompt_snapshot::capture_for_config(
+        let deps = visp_daemon::prompt_snapshot::SnapshotDeps::from_config(
             Arc::new(store),
             self.tool_registry.clone(),
             self.rule_engine.clone(),
@@ -1225,14 +1226,13 @@ impl SnapshotCapture {
             working_dir,
             llm,
             provider,
-        )
-        .await
-        {
-            Ok(_) => self.tracker.register(working_dir, llm),
-            Err(error) => {
-                tracing::warn!(%error, "failed to capture prompt snapshot on model switch")
-            }
-        }
+        );
+        // detach：drop JoinHandle，ConfigUpdate 响应不等待捕获完成。
+        drop(visp_daemon::prompt_snapshot::spawn_snapshot_capture(
+            deps,
+            llm.clone(),
+            self.tracker.clone(),
+        ));
     }
 }
 
@@ -1287,14 +1287,12 @@ async fn apply_config_update(
         .update_config(session_id, final_config)
         .map_err(|e| format!("Failed to update config: {e}"))?;
 
-    // 更新成功后按「回读的会话配置」捕获快照（快照 key 的 cwd 取会话项目目录，
-    // 与 base 模板加载路径同源）。
+    // 更新成功后按「回读的会话配置」在后台捕获快照（快照 key 的 cwd 取会话项目
+    // 目录，与 base 模板加载路径同源）。fire-and-forget：不阻塞本次响应。
     if let Some(capture) = capture
         && let Ok(updated) = session_mgr.get(session_id)
     {
-        capture
-            .capture(&updated.project_path, &updated.config)
-            .await;
+        capture.capture(&updated.project_path, &updated.config);
     }
 
     Ok(())
@@ -6376,6 +6374,20 @@ mod tests {
         }
     }
 
+    /// 轮询等待条件成立（最多 2s，每 10ms 一次）。
+    ///
+    /// 快照捕获在后台 task 中执行（fire-and-forget），ConfigUpdate 返回时
+    /// 未必已落库，测试统一用它等待可观测结果。
+    async fn wait_until(mut cond: impl FnMut() -> bool, what: &str) {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("等待超时（2s）：{what}");
+    }
+
     /// 1. ConfigUpdate 成功后 DB 中存在对应 `(provider, model, cwd)` 快照记录。
     #[tokio::test]
     #[serial]
@@ -6397,6 +6409,19 @@ mod tests {
 
         let cwd = project.to_string_lossy().into_owned();
         let store = SqliteSessionStore::open(&daemon_config.storage.path).unwrap();
+        // 捕获已 detach 到后台 task，轮询等待落库。
+        wait_until(
+            || {
+                store
+                    .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            },
+            "ConfigUpdate 后快照落库（后台捕获）",
+        )
+        .await;
+
         let record = store
             .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
             .unwrap()
@@ -6433,6 +6458,13 @@ mod tests {
         )
         .await
         .expect("ConfigUpdate 应成功");
+
+        // 登记发生在后台捕获任务的成功分支，轮询等待。
+        wait_until(
+            || !tracker.iter().is_empty(),
+            "ConfigUpdate 后 tracker 登记（后台捕获）",
+        )
+        .await;
 
         let entries = tracker.iter();
         assert_eq!(entries.len(), 1, "捕获成功后应登记一条配置");

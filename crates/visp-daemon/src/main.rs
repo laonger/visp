@@ -506,10 +506,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     register_agent_tools(&tool_registry, &agent_registry_snapshot, Some(&global_tx))
         .map_err(|e| format!("register agent tools: {e}"))?;
 
-    // 8.7.6. 启动时捕获一次 prompt 快照（旁路观测；失败仅告警，不影响启动）。
+    // 8.7.6. 启动时后台捕获一次 prompt 快照（旁路观测；失败仅告警，不影响启动）。
     //        SessionManager 独占主连接，这里为一次性旁路写入另开独立连接。
     //        memory 驱动无持久化目标，跳过。
     //        tracker 记录所有已捕获 (cwd, LlmConfig)，reload 后据此重捕。
+    //        捕获（含 30s 探测 LLM 调用）在独立 task 中 fire-and-forget，不阻塞启动。
     let snapshot_tracker = Arc::new(visp_daemon::prompt_snapshot::SnapshotTracker::new());
     if config.storage.driver == "sqlite" {
         match visp_db::SqliteSessionStore::open(&config.storage.path) {
@@ -523,7 +524,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "no provider resolved for startup prompt snapshot; tokens will be NULL"
                     );
                 }
-                match visp_daemon::prompt_snapshot::capture_for_config(
+                let deps = visp_daemon::prompt_snapshot::SnapshotDeps::from_config(
                     Arc::new(store),
                     tool_registry.clone(),
                     rule_engine.clone(),
@@ -531,14 +532,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &cwd,
                     &llm,
                     provider,
-                )
-                .await
-                {
-                    Ok(_) => snapshot_tracker.register(&cwd, &llm),
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to capture prompt snapshot on startup")
-                    }
-                }
+                );
+                // detach：drop JoinHandle，启动流程不等待捕获完成。
+                drop(visp_daemon::prompt_snapshot::spawn_snapshot_capture(
+                    deps,
+                    llm,
+                    snapshot_tracker.clone(),
+                ));
             }
             Err(error) => {
                 tracing::warn!(%error, "skip prompt snapshot on startup: open store failed");

@@ -121,11 +121,12 @@ impl ReloadCore {
         self
     }
 
-    /// 在 reload 锁外触发旁路钩子；钩子 panic 不影响 reload 结果。
+    /// 在 reload 锁外触发旁路钩子；钩子 panic / 慢 IO 都不影响 reload 结果。
     ///
-    /// 钩子 future 放进独立 task 执行并 await：panic 只会以 `JoinError`
-    /// 形式返回，仅记 `warn`，不会中断 reload。
-    async fn fire_snapshot_hook(&self) {
+    /// 钩子 future 放进独立 task 执行并**立即 detach**：钩子内的探测 LLM 调用
+    /// （最长 30s）不再拖住 reload。task panic 天然隔离（无等待方），仅由
+    /// 捕获路径自身记录 `warn`。
+    fn fire_snapshot_hook(&self) {
         let Some(hook) = &self.snapshot_hook else {
             return;
         };
@@ -133,12 +134,9 @@ impl ReloadCore {
         let rule_engine = self.rule_engine.clone();
         let tool_registry = self.tool_registry.clone();
         let agent_registry = self.agent_registry.load_full();
-        let handle = tokio::spawn(async move {
+        tokio::spawn(async move {
             hook(&rule_engine, &tool_registry, &agent_registry).await;
         });
-        if let Err(error) = handle.await {
-            tracing::warn!(%error, "reload snapshot hook panicked; reload result unaffected");
-        }
     }
 
     /// 注入事件总线：自动入口的通知发布到此（设计 §5 D3）。
@@ -206,7 +204,7 @@ impl ReloadCore {
         //（如 `no_change_item` / system-prompt 回执），但重捕快照没有意义，
         // 故额外要求 `changes > 0`。
         if items.iter().any(|item| item.success && item.changes > 0) {
-            self.fire_snapshot_hook().await;
+            self.fire_snapshot_hook();
         }
         items
     }

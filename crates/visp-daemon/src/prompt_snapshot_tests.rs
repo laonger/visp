@@ -427,6 +427,20 @@ fn sqlite_config(path: &Path) -> Arc<DaemonConfig> {
     Arc::new(config)
 }
 
+/// 轮询等待条件成立（最多 2s，每 10ms 一次）。
+///
+/// 捕获已改为后台 task（fire-and-forget），钩子/服务路径不再同步完成；
+/// 测试统一用此 helper 等待可观测结果，避免短暂 sleep 造成的 flaky。
+async fn wait_until(mut cond: impl FnMut() -> bool, what: &str) {
+    for _ in 0..200 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("等待超时（2s）：{what}");
+}
+
 #[test]
 fn tracker_register_and_iterate() {
     let tracker = SnapshotTracker::new();
@@ -493,6 +507,12 @@ async fn reload_hook_fires_on_success() {
         "本次重载应有变更：{:?}",
         items[0]
     );
+    // 钩子在后台 task 中运行，轮询等待其完成。
+    wait_until(
+        || calls.load(Ordering::SeqCst) == 1,
+        "钩子被调用一次（后台 task）",
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1, "钩子应被调用一次");
     assert!(
         seen_rules.lock().unwrap().contains("Rule two"),
@@ -524,11 +544,14 @@ async fn reload_hook_skipped_on_no_change() {
     let items = core.reload_domains(&[ReloadDomain::Rules]).await;
     assert!(items[0].success);
     assert_eq!(items[0].changes, 0);
+    // 钩子即便被触发也是后台 task；给一小段窗口确认它确实没有被调用。
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0, "无变更时不触发钩子");
 
     // 显式路径（reload_all）同样遵守该守卫。
     let items = core.reload_all().await;
     assert!(items.iter().all(|item| item.changes == 0));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
@@ -589,6 +612,18 @@ async fn reload_updates_snapshot() {
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let items = core.reload_domains(&[ReloadDomain::Rules]).await;
     assert!(items[0].success && items[0].changes > 0);
+
+    // 钩子在后台 task 中重捕，轮询等待 hash 更新。
+    wait_until(
+        || {
+            read.get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+                .ok()
+                .flatten()
+                .is_some_and(|snapshot| snapshot.hash != before.hash)
+        },
+        "reload 后快照 hash 更新（后台重捕）",
+    )
+    .await;
 
     let after = read
         .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
@@ -667,6 +702,25 @@ async fn reload_after_model_switch() {
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let items = core.reload_domains(&[ReloadDomain::Rules]).await;
     assert!(items[0].success && items[0].changes > 0);
+
+    // 钩子在后台 task 中重捕两个 key，轮询等待两者都更新。
+    wait_until(
+        || {
+            let default_updated = read
+                .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+                .ok()
+                .flatten()
+                .is_some_and(|snapshot| snapshot.hash != before_default.hash);
+            let switched_updated = read
+                .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
+                .ok()
+                .flatten()
+                .is_some_and(|snapshot| snapshot.hash != before_switched.hash);
+            default_updated && switched_updated
+        },
+        "reload 后两个模型的快照都更新（后台重捕）",
+    )
+    .await;
 
     let after_default = read
         .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
@@ -908,4 +962,117 @@ fn resolve_snapshot_provider_none_when_unmatched() {
         resolve_snapshot_provider(&config, &llm).is_none(),
         "无匹配模型配置时应返回 None"
     );
+}
+
+// ── 步骤 7：后台捕获（fire-and-forget）+ 捕获锁 ────────────────────────────
+
+/// 记录并发探针数量的 provider（委托 MockProvider 产流）。
+struct ConcurrencyProvider {
+    active: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for ConcurrencyProvider {
+    async fn chat_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        config: &LlmConfig,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(current, Ordering::SeqCst);
+        // 拉长探针窗口，未串行化时两次捕获必然重叠。
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        MockProvider::new(vec![usage_event(42), ChatEvent::Done])
+            .chat_stream(messages, tools, config, cancel)
+            .await
+    }
+}
+
+/// `spawn_snapshot_capture` 返回可等待句柄：await 后 DB 已写入、tracker 已登记。
+#[tokio::test]
+#[serial]
+async fn spawn_capture_awaitable() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let deps = make_deps(&env, registry_with_tools(), store.clone());
+    let llm = test_llm();
+    let tracker = Arc::new(SnapshotTracker::new());
+    assert!(tracker.iter().is_empty(), "捕获前 tracker 为空");
+
+    let handle = spawn_snapshot_capture(deps, llm.clone(), tracker.clone());
+    handle.await.expect("后台捕获任务不应 panic");
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let got = store
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("await 句柄后应已写入快照");
+    assert_eq!(got.hash, expected_hash(&got.prompt_text));
+    assert!(got.prompt_text.contains("You are a test agent."));
+
+    let entries = tracker.iter();
+    assert_eq!(entries.len(), 1, "捕获成功后应登记一条配置");
+    assert_eq!(entries[0].0.as_path(), env.project());
+    assert_eq!(entries[0].1.model, "claude-sonnet");
+}
+
+/// 并发 spawn 两次不同内容的捕获：捕获锁串行化探测，最终状态一致。
+#[tokio::test]
+#[serial]
+async fn concurrent_captures_serialized() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let llm = test_llm();
+    let tracker = Arc::new(SnapshotTracker::new());
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider: Arc<dyn LlmProvider> = Arc::new(ConcurrencyProvider {
+        active: active.clone(),
+        peak: peak.clone(),
+        calls: calls.clone(),
+    });
+
+    // 不同 appendix → hash 不同 → 两次捕获都必须真实探测（不会走 Unchanged 短路）。
+    let mut deps_a = make_deps(&env, registry_with_tools(), store.clone());
+    deps_a.agent_appendix = "## Agent appendix A".into();
+    deps_a.provider = Some(provider.clone());
+    let mut deps_b = make_deps(&env, registry_with_tools(), store.clone());
+    deps_b.agent_appendix = "## Agent appendix B".into();
+    deps_b.provider = Some(provider.clone());
+
+    let handle_a = spawn_snapshot_capture(deps_a, llm.clone(), tracker.clone());
+    let handle_b = spawn_snapshot_capture(deps_b, llm.clone(), tracker.clone());
+    handle_a.await.expect("捕获任务 A 不应 panic");
+    handle_b.await.expect("捕获任务 B 不应 panic");
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "两份不同内容各应探测一次");
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        1,
+        "捕获锁应串行化探测调用，峰值并发为 1"
+    );
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let got = store
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("同 key 最终应有一条快照");
+    assert!(
+        got.prompt_text.contains("## Agent appendix A")
+            || got.prompt_text.contains("## Agent appendix B"),
+        "最终快照应来自其中一次捕获"
+    );
+    assert_eq!(got.hash, expected_hash(&got.prompt_text));
+    assert_eq!(got.tokens, Some(42));
+    assert_eq!(tracker.iter().len(), 1, "同 key 只登记一条配置");
 }
