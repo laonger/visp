@@ -6,6 +6,7 @@ use visp_core::message::Message;
 use visp_core::session::{Session, SessionStore};
 
 use crate::message_repo::MessageRepo;
+use crate::prompt_snapshot_repo::{PromptSnapshotRecord, PromptSnapshotRepo, UpsertOutcome};
 use crate::schema::Migrator;
 use crate::session_repo::SessionRepo;
 
@@ -54,6 +55,34 @@ impl SqliteSessionStore {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Insert or update the cached prompt snapshot for `(provider, model, cwd)`.
+    pub fn upsert_prompt_snapshot(
+        &self,
+        record: &PromptSnapshotRecord,
+    ) -> Result<UpsertOutcome, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        PromptSnapshotRepo::upsert(&conn, record)
+            .map_err(|e| SessionError::Other(format!("Upsert prompt snapshot failed: {e}")))
+    }
+
+    /// Look up the cached prompt snapshot for `(provider, model, cwd)`.
+    pub fn get_prompt_snapshot(
+        &self,
+        provider: &str,
+        model: &str,
+        cwd: &str,
+    ) -> Result<Option<PromptSnapshotRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        PromptSnapshotRepo::get_by_key(&conn, provider, model, cwd)
+            .map_err(|e| SessionError::Other(format!("Get prompt snapshot failed: {e}")))
     }
 }
 
