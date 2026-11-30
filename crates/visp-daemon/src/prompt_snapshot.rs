@@ -6,13 +6,15 @@
 //! `anyhow::Result` 上抛，由调用方决定是否 `warn`，绝不影响主流程。
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
 use sha2::{Digest, Sha256};
+use visp_agent::orchestrator::build_agent_prompt_appendix;
 use visp_config::LlmConfig;
 use visp_core::agent::AgentKind;
+use visp_core::agent_registry::AgentRegistry;
 use visp_core::context::ContextTrimmer;
 use visp_core::prompt_snapshot::build_system_snapshot;
 use visp_core::rules::RuleEngine;
@@ -105,6 +107,45 @@ pub fn capture_and_upsert(deps: &SnapshotDeps, llm: &LlmConfig) -> anyhow::Resul
     deps.store
         .upsert_prompt_snapshot(&record)
         .context("upsert prompt snapshot")
+}
+
+/// 取主 agent 的 prompt 追加段（agent 自身 system_prompt + 委派指南）。
+///
+/// 主 agent 的选取口径与 `SessionManager::create` / orchestrator 一致：
+/// 主会话的 `agent_name` 固定为 `"default"`；缺失时退回
+/// [`AgentRegistry::default`]（首个非 Subagent）。registry 为空返回空串。
+pub fn build_agent_appendix(registry: &AgentRegistry) -> String {
+    match registry.get("default").or_else(|| registry.default()) {
+        Some(agent_def) => build_agent_prompt_appendix(registry, agent_def),
+        None => String::new(),
+    }
+}
+
+/// 从 daemon 组件直接组装依赖并捕获快照（main.rs 与后续 service.rs 共用）。
+///
+/// `max_context_tokens` / `output_tokens` 取自 `llm`，与真实请求一致；
+/// 快照 history 为空，trimmer 不参与裁剪，故不记录 daemon 的 trimmer。
+#[allow(clippy::too_many_arguments)]
+pub fn capture_for_config(
+    store: Arc<SqliteSessionStore>,
+    tool_registry: Arc<ToolRegistry>,
+    rule_engine: Arc<RuleEngine>,
+    agent_registry: &AgentRegistry,
+    working_dir: &Path,
+    llm: &LlmConfig,
+) -> anyhow::Result<UpsertOutcome> {
+    let deps = SnapshotDeps {
+        tool_registry,
+        rule_engine,
+        agent_appendix: build_agent_appendix(agent_registry),
+        store,
+        working_dir: working_dir.to_path_buf(),
+        agent_kind: AgentKind::Primary,
+        max_context_tokens: llm.max_context_tokens,
+        output_tokens: llm.max_output_tokens,
+        trimmer: None,
+    };
+    capture_and_upsert(&deps, llm)
 }
 
 /// SHA-256 小写十六进制串。

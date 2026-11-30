@@ -13,7 +13,7 @@ use visp_core::{
     agent::{AgentConfig, AgentTool, Envelope},
     agent_registry::AgentRegistry,
     context::ContextTrimmer,
-    provider::LlmProvider,
+    provider::{LlmConfig, LlmProvider},
     rules::RuleEngine,
     session::{InMemorySessionStore, SessionManager, SessionStatus, SessionStore},
     tool_registry::ToolRegistry,
@@ -74,6 +74,18 @@ fn parse_config_dir_from(args: &[String]) -> Option<String> {
 /// Read the `--config-dir` override from the real process arguments.
 fn parse_config_dir() -> Option<String> {
     parse_config_dir_from(&std::env::args().collect::<Vec<_>>())
+}
+
+/// 启动期默认 LLM 配置：模型选择口径与 `CoderDaemonService::new` 一致
+/// （`llm.default` 命中则用之，否则回退第一个模型）。
+fn default_llm_config(config: &DaemonConfig, model_configs: &[LlmModelConfig]) -> LlmConfig {
+    let idx = config
+        .llm
+        .default
+        .as_ref()
+        .and_then(|key| model_configs.iter().position(|mc| mc.matches_key(key)))
+        .unwrap_or(0);
+    visp_config::build_llm_config_from_model(&model_configs[idx], Some(&config.observability))
 }
 
 #[tokio::main]
@@ -493,6 +505,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent_registry_snapshot = agent_registry.load_full();
     register_agent_tools(&tool_registry, &agent_registry_snapshot, Some(&global_tx))
         .map_err(|e| format!("register agent tools: {e}"))?;
+
+    // 8.7.6. 启动时捕获一次 prompt 快照（旁路观测；失败仅告警，不影响启动）。
+    //        SessionManager 独占主连接，这里为一次性旁路写入另开独立连接。
+    //        memory 驱动无持久化目标，跳过。
+    if config.storage.driver == "sqlite" {
+        match visp_db::SqliteSessionStore::open(&config.storage.path) {
+            Ok(store) => {
+                let llm = default_llm_config(&config, &model_configs);
+                if let Err(error) = visp_daemon::prompt_snapshot::capture_for_config(
+                    Arc::new(store),
+                    tool_registry.clone(),
+                    rule_engine.clone(),
+                    &agent_registry_snapshot,
+                    &cwd,
+                    &llm,
+                ) {
+                    tracing::warn!(%error, "failed to capture prompt snapshot on startup");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "skip prompt snapshot on startup: open store failed");
+            }
+        }
+    }
 
     // 8.8. Create and start Orchestrator
     let mut orchestrator = Orchestrator::new(

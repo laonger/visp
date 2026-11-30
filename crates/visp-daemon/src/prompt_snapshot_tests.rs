@@ -11,6 +11,8 @@ use std::path::Path;
 use serial_test::serial;
 use tempfile::TempDir;
 use visp_config::LlmConfig;
+use visp_core::agent_definition::{AgentDefinition, AgentMode};
+use visp_core::agent_registry::AgentRegistry;
 use visp_core::tool::{Tool, ToolContext, ToolResult};
 
 struct MockTool {
@@ -291,4 +293,94 @@ fn tools_json_participates_in_hash() {
     assert_ne!(a.hash, b.hash);
     assert!(a.prompt_text.contains("read_file"));
     assert!(!b.prompt_text.contains("read_file"));
+}
+
+fn agent_def(name: &str, mode: AgentMode, system_prompt: &str) -> AgentDefinition {
+    AgentDefinition {
+        name: name.to_string(),
+        description: format!("{name} agent"),
+        mode,
+        model: None,
+        temperature: None,
+        steps: None,
+        permission: vec![],
+        allowed_sub_agents: Vec::new(),
+        system_prompt: system_prompt.to_string(),
+    }
+}
+
+/// 主 agent `default` + 两个 sub-agent 的测试 registry。
+fn registry_with_agents() -> AgentRegistry {
+    let mut registry = AgentRegistry::new();
+    registry
+        .register(agent_def(
+            "default",
+            AgentMode::Primary,
+            "DEFAULT-MAIN-PROMPT",
+        ))
+        .unwrap();
+    registry
+        .register(agent_def("explorer", AgentMode::Subagent, "EXPLORER-SYS"))
+        .unwrap();
+    registry
+        .register(agent_def("fixer", AgentMode::Subagent, "FIXER-SYS"))
+        .unwrap();
+    registry
+}
+
+#[test]
+fn build_agent_appendix_uses_default_agent_and_subagents() {
+    let registry = registry_with_agents();
+
+    let appendix = build_agent_appendix(&registry);
+
+    // 主 agent 的 system prompt 在前。
+    assert!(
+        appendix.starts_with("DEFAULT-MAIN-PROMPT"),
+        "appendix: {appendix}"
+    );
+    // sub-agent 委派指南包含各自名称。
+    assert!(appendix.contains("## Delegation Guidelines"));
+    assert!(appendix.contains("`explorer`"));
+    assert!(appendix.contains("`fixer`"));
+}
+
+#[test]
+fn build_agent_appendix_empty_registry() {
+    assert_eq!(build_agent_appendix(&AgentRegistry::new()), "");
+}
+
+#[test]
+#[serial]
+fn capture_for_config_writes_key_and_appendix() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let llm = test_llm();
+    let registry = registry_with_agents();
+
+    let outcome = capture_for_config(
+        store.clone(),
+        registry_with_tools(),
+        Arc::new(RuleEngine::new(env.project()).unwrap()),
+        &registry,
+        env.project(),
+        &llm,
+    )
+    .unwrap();
+    assert_eq!(outcome, UpsertOutcome::Inserted);
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let got = store
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("snapshot keyed by provider/model/cwd should exist");
+
+    assert_eq!(got.provider, "anthropic");
+    assert_eq!(got.model, "claude-sonnet");
+    assert_eq!(got.cwd, cwd);
+    assert_eq!(got.hash, expected_hash(&got.prompt_text));
+    // base 模板与主 agent appendix 都进入了快照文本。
+    assert!(got.prompt_text.contains("You are a test agent."));
+    assert!(got.prompt_text.contains("DEFAULT-MAIN-PROMPT"));
 }
