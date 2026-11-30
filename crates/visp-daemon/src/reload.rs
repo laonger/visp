@@ -100,6 +100,14 @@ impl ReloadCore {
         self
     }
 
+    /// 当前生效的 agent registry 快照（旁路只读；不参与重载串行化）。
+    ///
+    /// 模型切换等旁路观测（prompt 快照捕获）需要读取 agent appendix，
+    /// 又不能持有重载锁，故取一次性不可变快照。
+    pub fn agent_registry_snapshot(&self) -> Arc<AgentRegistry> {
+        self.agent_registry.load_full()
+    }
+
     /// 显式入口：四类全跑（system_prompt 仅确认回执）。
     ///
     /// 显式路径把逐项结果直接返回给 gRPC handler 渲染，**不**推送自动通知。

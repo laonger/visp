@@ -35,6 +35,7 @@ use crate::config::DaemonConfig;
 use crate::config::LlmModelConfig;
 use crate::shutdown::{HOOK_DRAIN_BUDGET, HookDrainHost};
 use visp_daemon::hook_runtime::HookStatsSource;
+use visp_db::SqliteSessionStore;
 
 type ResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<proto::ServerMessage, tonic::Status>> + Send>>;
@@ -510,6 +511,13 @@ impl CoderDaemon for CoderDaemonService {
         let response_tx = tx.clone();
         let session_mgr = self.session_mgr.clone();
         let daemon_config = self.daemon_config.clone();
+        // ConfigUpdate 成功后的旁路快照捕获（见 `SnapshotCapture`）。
+        let snapshot_capture = Arc::new(SnapshotCapture {
+            daemon_config: daemon_config.clone(),
+            tool_registry: self.tool_registry.clone(),
+            rule_engine: self.rule_engine.clone(),
+            reload_core: self.reload_core.clone(),
+        });
 
         // 连接级回放状态：inbound 登记目标 session，outbound 在 Lagged 时增量回放。
         let replay_state = Arc::new(Mutex::new(ReplayState::new(LAGGED_REPLAY_THROTTLE)));
@@ -690,53 +698,17 @@ impl CoderDaemon for CoderDaemonService {
                         }
                     }
                     Some(proto::client_message::Payload::ConfigUpdate(update)) => {
-                        let session_id = &update.session_id;
-
-                        // 获取当前 session 配置，在其基础上应用更新（保留 langfuse/use_tool 等字段）
-                        let current_config = session_mgr
-                            .get(session_id)
-                            .map(|s| s.config)
-                            .unwrap_or_default();
-
-                        // 用 visp_config 应用更新
-                        let mut final_config = if let Some(ref update_config) = update.config {
-                            visp_config::apply_config_update(
-                                &current_config,
-                                update_config,
-                                &daemon_config,
-                            )
-                        } else {
-                            current_config
-                        };
-
-                        // apply_config_update 不处理 per-model use_tool/image_generation 覆盖
-                        if let Some(ref update_config) = update.config
-                            && let Some(ref model_key) = update_config.model_key
-                            && let Some(mc) = daemon_config
-                                .llm
-                                .models
-                                .iter()
-                                .find(|mc| mc.matches_key(model_key))
-                        {
-                            final_config.use_tool = mc.use_tool.unwrap_or(true);
-                            final_config.image_generation = mc.image_generation.unwrap_or(false);
-                        }
-
-                        // Inject project_path from the existing session so providers
-                        // can continue to save base64 images after a config update.
-                        if let Ok(existing) = session_mgr.get(session_id) {
-                            final_config.extra.insert(
-                                "project_path".into(),
-                                existing.project_path.to_string_lossy().into_owned(),
-                            );
-                        }
-
-                        match session_mgr.update_config(session_id, final_config) {
+                        match apply_config_update(
+                            &session_mgr,
+                            &daemon_config,
+                            &update,
+                            Some(&snapshot_capture),
+                        ) {
                             Ok(()) => {
                                 let msg = proto::ServerMessage {
                                     payload: Some(proto::server_message::Payload::StatusUpdate(
                                         proto::StatusUpdate {
-                                            session_id: session_id.clone(),
+                                            session_id: update.session_id,
                                             message: "Configuration updated".into(),
                                             user_inputs: vec![],
                                             agent_name: String::new(),
@@ -746,11 +718,11 @@ impl CoderDaemon for CoderDaemonService {
                                 };
                                 let _ = response_tx_inbound.send(Ok(msg)).await;
                             }
-                            Err(e) => {
+                            Err(message) => {
                                 let err_msg = session_error_msg(
                                     "ConfigUpdateFailed",
-                                    &format!("Failed to update config: {e}"),
-                                    session_id,
+                                    &message,
+                                    &update.session_id,
                                 );
                                 let _ = response_tx_inbound.send(Ok(err_msg)).await;
                             }
@@ -1194,6 +1166,112 @@ impl CoderDaemon for CoderDaemonService {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// 模型切换成功后的旁路快照捕获依赖（`ConfigUpdate` 用）。
+///
+/// 与启动期捕获（`main.rs` 8.7.6）同构：`SessionManager` 独占主连接，
+/// 这里为一次性旁路写入另开短生命周期 `SqliteSessionStore` 连接。
+struct SnapshotCapture {
+    daemon_config: Arc<DaemonConfig>,
+    tool_registry: Arc<ToolRegistry>,
+    rule_engine: Arc<RuleEngine>,
+    reload_core: Arc<ReloadCore>,
+}
+
+impl SnapshotCapture {
+    /// 按 `(provider, model, cwd)` upsert 一份快照。
+    ///
+    /// 纯旁路观测：memory 驱动无持久化目标直接跳过；任何失败只 `warn`，
+    /// 绝不影响 `ConfigUpdate` 的 gRPC 响应。
+    fn capture(&self, working_dir: &Path, llm: &LlmConfig) {
+        if self.daemon_config.storage.driver != "sqlite" {
+            return;
+        }
+        let store = match SqliteSessionStore::open(&self.daemon_config.storage.path) {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "skip prompt snapshot on model switch: open store failed"
+                );
+                return;
+            }
+        };
+        let agent_registry = self.reload_core.agent_registry_snapshot();
+        if let Err(error) = visp_daemon::prompt_snapshot::capture_for_config(
+            Arc::new(store),
+            self.tool_registry.clone(),
+            self.rule_engine.clone(),
+            &agent_registry,
+            working_dir,
+            llm,
+        ) {
+            tracing::warn!(%error, "failed to capture prompt snapshot on model switch");
+        }
+    }
+}
+
+/// 应用一条 `ConfigUpdate`，成功后旁路捕获 prompt 快照。
+///
+/// 更新失败返回 `Err(message)`，调用方回 `ConfigUpdateFailed`；快照捕获失败
+/// 不影响返回值（旁路观测语义）。
+fn apply_config_update(
+    session_mgr: &SessionManager,
+    daemon_config: &DaemonConfig,
+    update: &proto::ConfigUpdate,
+    capture: Option<&SnapshotCapture>,
+) -> Result<(), String> {
+    let session_id = &update.session_id;
+
+    // 获取当前 session 配置，在其基础上应用更新（保留 langfuse/use_tool 等字段）
+    let current_config = session_mgr
+        .get(session_id)
+        .map(|s| s.config)
+        .unwrap_or_default();
+
+    // 用 visp_config 应用更新
+    let mut final_config = if let Some(ref update_config) = update.config {
+        visp_config::apply_config_update(&current_config, update_config, daemon_config)
+    } else {
+        current_config
+    };
+
+    // apply_config_update 不处理 per-model use_tool/image_generation 覆盖
+    if let Some(ref update_config) = update.config
+        && let Some(ref model_key) = update_config.model_key
+        && let Some(mc) = daemon_config
+            .llm
+            .models
+            .iter()
+            .find(|mc| mc.matches_key(model_key))
+    {
+        final_config.use_tool = mc.use_tool.unwrap_or(true);
+        final_config.image_generation = mc.image_generation.unwrap_or(false);
+    }
+
+    // Inject project_path from the existing session so providers
+    // can continue to save base64 images after a config update.
+    if let Ok(existing) = session_mgr.get(session_id) {
+        final_config.extra.insert(
+            "project_path".into(),
+            existing.project_path.to_string_lossy().into_owned(),
+        );
+    }
+
+    session_mgr
+        .update_config(session_id, final_config)
+        .map_err(|e| format!("Failed to update config: {e}"))?;
+
+    // 更新成功后按「回读的会话配置」捕获快照（快照 key 的 cwd 取会话项目目录，
+    // 与 base 模板加载路径同源）。
+    if let Some(capture) = capture
+        && let Ok(updated) = session_mgr.get(session_id)
+    {
+        capture.capture(&updated.project_path, &updated.config);
+    }
+
+    Ok(())
+}
 
 /// hook 事件信封的 `cwd`：daemon 侧事实无固定工作目录，取进程当前目录。
 fn hook_cwd() -> String {
@@ -6205,5 +6283,153 @@ mod tests {
         let history = h.mgr.get(&h.sid).unwrap().history;
         let users = history.iter().filter(|m| m.role == Role::User).count();
         assert_eq!(users, 2, "新回合的用户输入应进入历史");
+    }
+
+    // ── 3c：模型切换触发 prompt 快照捕获 ────────────────────────────────
+
+    /// 构造一份 sqlite（临时文件）+ 单模型（`openai/Snapshot Model`）的 daemon 配置。
+    fn sqlite_snapshot_config(db_path: &Path) -> Arc<DaemonConfig> {
+        let mut config = DaemonConfig::default();
+        config.storage.driver = "sqlite".into();
+        config.storage.path = db_path.to_string_lossy().into_owned();
+        config.llm.models = vec![LlmModelConfig {
+            name: "Snapshot Model".into(),
+            protocol: "openai".into(),
+            wire: None,
+            provider: Some("openai".into()),
+            model: "gpt-snapshot".into(),
+            api_key: None,
+            base_url: None,
+            temperature: None,
+            max_output_tokens: Some(1024),
+            max_context_tokens: Some(8192),
+            thinking_budget_tokens: None,
+            use_tool: Some(true),
+            image_generation: None,
+            extra: std::collections::HashMap::new(),
+        }];
+        config.llm.default = Some("openai/Snapshot Model".into());
+        Arc::new(config)
+    }
+
+    /// 构造快照捕获依赖（空工具注册表 + 项目级 reload 核心）。
+    fn make_snapshot_capture(daemon_config: &Arc<DaemonConfig>, project: &Path) -> SnapshotCapture {
+        let (rule_engine, reload_core) = build_reload_core(project);
+        SnapshotCapture {
+            daemon_config: daemon_config.clone(),
+            tool_registry: Arc::new(ToolRegistry::new()),
+            rule_engine,
+            reload_core,
+        }
+    }
+
+    fn model_switch_update(session_id: &str) -> proto::ConfigUpdate {
+        proto::ConfigUpdate {
+            session_id: session_id.to_string(),
+            config: Some(proto::LlmConfig {
+                model_key: Some("openai/Snapshot Model".into()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// 1. ConfigUpdate 成功后 DB 中存在对应 `(provider, model, cwd)` 快照记录。
+    #[tokio::test]
+    #[serial]
+    async fn config_update_captures_snapshot() {
+        let env = IsolatedEnv::new();
+        let project = env.project();
+        let db_dir = TempDir::new().unwrap();
+        let daemon_config = sqlite_snapshot_config(&db_dir.path().join("daemon.sqlite"));
+
+        let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+        let session = mgr.create(project, LlmConfig::default()).unwrap();
+        let session_id = session.id.clone();
+
+        let capture = make_snapshot_capture(&daemon_config, project);
+        let update = model_switch_update(&session_id);
+        apply_config_update(&mgr, &daemon_config, &update, Some(&capture))
+            .expect("ConfigUpdate 应成功");
+
+        let cwd = project.to_string_lossy().into_owned();
+        let store = SqliteSessionStore::open(&daemon_config.storage.path).unwrap();
+        let record = store
+            .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
+            .unwrap()
+            .expect("模型切换成功后应存在快照记录");
+        assert_eq!(record.provider, "openai");
+        assert_eq!(record.model, "gpt-snapshot");
+        assert_eq!(record.cwd, cwd);
+        assert!(!record.prompt_text.is_empty(), "快照文本不应为空");
+        assert_eq!(record.hash.len(), 64, "SHA-256 十六进制串");
+    }
+
+    /// 2. update_config 失败路径不触发捕获（库中无任何快照记录）。
+    #[tokio::test]
+    #[serial]
+    async fn config_update_failure_no_capture() {
+        let env = IsolatedEnv::new();
+        let project = env.project();
+        let db_dir = TempDir::new().unwrap();
+        let daemon_config = sqlite_snapshot_config(&db_dir.path().join("daemon.sqlite"));
+
+        // 空 SessionManager：update_config 必然 NotFound。
+        let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+        let capture = make_snapshot_capture(&daemon_config, project);
+        let update = model_switch_update("missing-session");
+
+        let error = apply_config_update(&mgr, &daemon_config, &update, Some(&capture))
+            .expect_err("更新不存在的会话应失败");
+        assert!(
+            error.contains("Failed to update config"),
+            "错误信息应保留原口径: {error}"
+        );
+
+        let cwd = project.to_string_lossy().into_owned();
+        let store = SqliteSessionStore::open(&daemon_config.storage.path).unwrap();
+        assert!(
+            store
+                .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
+                .unwrap()
+                .is_none(),
+            "失败路径不应写入快照"
+        );
+    }
+
+    /// 3. 回归：ConfigUpdate 主行为不变（会话配置更新 + project_path 注入 + 无捕获依赖亦可）。
+    #[tokio::test]
+    #[serial]
+    async fn config_update_keeps_existing_behaviour() {
+        let env = IsolatedEnv::new();
+        let project = env.project();
+        let db_dir = TempDir::new().unwrap();
+        let daemon_config = sqlite_snapshot_config(&db_dir.path().join("db.sqlite"));
+
+        let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+        let initial = LlmConfig {
+            langfuse_trace_name: Some("trace-keep".into()),
+            ..LlmConfig::default()
+        };
+        let session = mgr.create(project, initial).unwrap();
+        let session_id = session.id.clone();
+
+        let update = model_switch_update(&session_id);
+        apply_config_update(&mgr, &daemon_config, &update, None)
+            .expect("无捕获依赖时 ConfigUpdate 也应成功");
+
+        let updated = mgr.get(&session_id).unwrap();
+        assert_eq!(updated.config.model, "gpt-snapshot");
+        assert_eq!(updated.config.provider.as_deref(), Some("openai"));
+        assert!(updated.config.use_tool, "per-model use_tool 覆盖应生效");
+        assert!(!updated.config.image_generation);
+        // 非更新字段保留；project_path 注入用于图片落盘。
+        assert_eq!(
+            updated.config.langfuse_trace_name.as_deref(),
+            Some("trace-keep")
+        );
+        assert_eq!(
+            updated.config.extra.get("project_path").map(String::as_str),
+            Some(project.to_string_lossy().as_ref())
+        );
     }
 }
