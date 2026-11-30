@@ -13,6 +13,10 @@ fn test_context(dir: &Path) -> ToolContext {
     }
 }
 
+fn command_for_host<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
+}
+
 #[tokio::test]
 async fn test_bash_echo() {
     let dir = tempdir().unwrap();
@@ -95,6 +99,189 @@ async fn test_bash_current_dir() {
 
 fn destructive() -> Bash {
     Bash::default()
+}
+
+// ── 输出 drain 回归测试 ──────────────────────────────────────────────
+
+/// Build a `Bash` tool whose per-read drain inactivity timeout is overridden,
+/// so silence-then-output regressions can be exercised quickly.
+fn bash_with_drain_timeout(inactivity: std::time::Duration) -> Bash {
+    Bash {
+        drain_timeout: inactivity,
+        ..Bash::default()
+    }
+}
+
+#[tokio::test]
+async fn test_bash_output_after_silence_longer_than_drain_timeout() {
+    // Regression: the drain task used to give up (and drop the pipe) after the
+    // inactivity timeout, so a command that stayed silent longer then wrote
+    // output hit SIGPIPE and failed with exit code 141, losing all output.
+    let dir = tempdir().unwrap();
+    let ctx = test_context(dir.path());
+    let bash = bash_with_drain_timeout(std::time::Duration::from_millis(200));
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": command_for_host(
+                    "sleep 1; echo late-output",
+                    "Start-Sleep -Milliseconds 1000; Write-Output late-output",
+                ),
+                "timeout": 10
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(
+        !result.is_error,
+        "silent-then-output command should succeed, got: {:?}",
+        result.content
+    );
+    assert!(
+        result.content.contains("late-output"),
+        "output must not be lost, got: {:?}",
+        result.content
+    );
+}
+
+#[tokio::test]
+async fn test_bash_exit_code_and_output_after_long_silence() {
+    let dir = tempdir().unwrap();
+    let ctx = test_context(dir.path());
+    let bash = bash_with_drain_timeout(std::time::Duration::from_millis(200));
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": command_for_host(
+                    "sleep 1; echo stdout-line; echo stderr-line >&2; exit 3",
+                    "Start-Sleep -Milliseconds 1000; Write-Output stdout-line; exit 3",
+                ),
+                "timeout": 10
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(result.is_error, "non-zero exit should be an error");
+    assert!(
+        result.content.contains("exit code 3"),
+        "exit code must be preserved, got: {:?}",
+        result.content
+    );
+    assert!(
+        result.content.contains("stdout-line"),
+        "stdout must not be lost, got: {:?}",
+        result.content
+    );
+    if !cfg!(windows) {
+        assert!(
+            result.content.contains("stderr-line"),
+            "stderr must not be lost, got: {:?}",
+            result.content
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_bash_orphan_grandchild_holding_stdout_does_not_hang() {
+    // The backgrounded sleep inherits the shell's stdout pipe and outlives the
+    // shell by 3s. Without the stop signal the drain task would wait for EOF and
+    // block `execute` for that whole time.
+    let dir = tempdir().unwrap();
+    let ctx = test_context(dir.path());
+    let started = std::time::Instant::now();
+    let result = Bash::default()
+        .execute(
+            serde_json::json!({"command": "sleep 3 & echo done", "timeout": 10}),
+            &ctx,
+        )
+        .await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "execute must return promptly despite an orphan holding the pipe, took {:?}",
+        elapsed
+    );
+    assert!(
+        !result.is_error,
+        "command should succeed, got: {:?}",
+        result.content
+    );
+    assert!(
+        result.content.contains("done"),
+        "output must be captured, got: {:?}",
+        result.content
+    );
+}
+
+#[tokio::test]
+async fn test_bash_long_running_continuous_output_not_lost() {
+    // A command writing periodically for longer than the drain inactivity bound
+    // must keep its pipe open between writes: no SIGPIPE, and every line kept.
+    let dir = tempdir().unwrap();
+    let ctx = test_context(dir.path());
+    let bash = bash_with_drain_timeout(std::time::Duration::from_millis(200));
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": command_for_host(
+                    "for i in 1 2 3 4 5; do echo tick-$i; sleep 0.3; done",
+                    "1..5 | ForEach-Object { Write-Output \"tick-$_\"; Start-Sleep -Milliseconds 300 }",
+                ),
+                "timeout": 15
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(
+        !result.is_error,
+        "continuous-output command should succeed, got: {:?}",
+        result.content
+    );
+    for i in 1..=5 {
+        assert!(
+            result.content.contains(&format!("tick-{i}")),
+            "line tick-{i} must not be lost, got: {:?}",
+            result.content
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_bash_output_truncated_at_max_output_bytes() {
+    let dir = tempdir().unwrap();
+    let ctx = test_context(dir.path());
+    let bash = Bash {
+        max_output_bytes: 100,
+        ..Bash::default()
+    };
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": command_for_host(
+                    "head -c 500 /dev/zero",
+                    "Write-Output ('a' * 500)",
+                ),
+                "timeout": 10
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(
+        !result.is_error,
+        "command should succeed, got: {:?}",
+        result.content
+    );
+    assert!(
+        result.content.contains("output truncated at 100 bytes"),
+        "output must be truncated with a marker, got: {:?}",
+        result.content
+    );
+    assert!(
+        result.content.len() < 500,
+        "truncated output must be shorter than the raw 500 bytes, got {} bytes",
+        result.content.len()
+    );
 }
 
 // ── 1b: 命令段切分 ───────────────────────────────────────────────────
@@ -895,6 +1082,7 @@ fn bash_with_node_blacklist() -> Bash {
         blocked_commands: vec!["node".into(), "npm".into(), "pnpm".into()],
         default_timeout_secs: DEFAULT_TIMEOUT_SECS,
         max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        ..Bash::default()
     }
 }
 
@@ -959,6 +1147,7 @@ fn test_blocked_word_with_trailing_space_config() {
         blocked_commands: vec!["node ".into()],
         default_timeout_secs: DEFAULT_TIMEOUT_SECS,
         max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        ..Bash::default()
     };
     assert!(bash.is_blocked("node && echo hi"));
     assert!(!bash.is_blocked("ls node_modules"));

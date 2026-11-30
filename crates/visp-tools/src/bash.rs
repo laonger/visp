@@ -19,6 +19,8 @@ pub struct Bash {
     blocked_commands: Vec<String>,
     default_timeout_secs: u64,
     max_output_bytes: usize,
+    /// Per-read inactivity bound for draining stdout/stderr (see `drain_pipe`).
+    drain_timeout: Duration,
 }
 
 impl Default for Bash {
@@ -27,6 +29,7 @@ impl Default for Bash {
             blocked_commands: Vec::new(),
             default_timeout_secs: DEFAULT_TIMEOUT_SECS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            drain_timeout: Duration::from_secs(OUTPUT_DRAIN_TIMEOUT_SECS),
         }
     }
 }
@@ -63,6 +66,7 @@ impl Bash {
             blocked_commands: blocked,
             default_timeout_secs: timeout,
             max_output_bytes: max_output,
+            drain_timeout: Duration::from_secs(OUTPUT_DRAIN_TIMEOUT_SECS),
         }
     }
 
@@ -264,30 +268,30 @@ impl Tool for Bash {
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
-        // Each read is individually bounded so an orphaned subprocess holding
-        // the pipe open can't hang us indefinitely.
-        let stdout_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = stdout_pipe {
-                let _ = timeout(
-                    Duration::from_secs(OUTPUT_DRAIN_TIMEOUT_SECS),
-                    tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf),
-                )
-                .await;
-            }
-            buf
-        });
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = stderr_pipe {
-                let _ = timeout(
-                    Duration::from_secs(OUTPUT_DRAIN_TIMEOUT_SECS),
-                    tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf),
-                )
-                .await;
-            }
-            buf
-        });
+        // Each read is individually bounded so a silent child neither deadlocks
+        // the pipe nor gets SIGPIPE when it finally writes. The stop signal lets
+        // the tasks return once the child is reaped even if an orphaned
+        // grandchild still holds the pipe write end open.
+        let (drain_stop_tx, drain_stop_rx) = tokio::sync::watch::channel(false);
+        let drain_timeout = self.drain_timeout;
+        let stdout_task = {
+            let stop = drain_stop_rx.clone();
+            tokio::spawn(async move {
+                match stdout_pipe {
+                    Some(pipe) => drain_pipe(pipe, stop, drain_timeout).await,
+                    None => Vec::new(),
+                }
+            })
+        };
+        let stderr_task = {
+            let stop = drain_stop_rx;
+            tokio::spawn(async move {
+                match stderr_pipe {
+                    Some(pipe) => drain_pipe(pipe, stop, drain_timeout).await,
+                    None => Vec::new(),
+                }
+            })
+        };
 
         let status = tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
@@ -325,8 +329,13 @@ impl Tool for Bash {
             guard.disarm();
         }
 
+        // The child has exited or been killed: tell the drain tasks to stop.
+        // They flush whatever is already buffered and return, even if an
+        // orphaned grandchild (e.g. `npm run dev &`) still holds the pipe open.
+        let _ = drain_stop_tx.send(true);
+
         // The reads complete once the pipe write ends are closed (child exited
-        // or was killed); each read is individually bounded.
+        // or was killed) or the stop signal above fired.
         let stdout_bytes = stdout_task.await.unwrap_or_default();
         let stderr_bytes = stderr_task.await.unwrap_or_default();
         let mut combined = String::new();
@@ -368,6 +377,62 @@ impl Tool for Bash {
             }
         }
     }
+}
+
+/// Drain a child's output pipe chunk by chunk.
+///
+/// Each `read` is individually bounded by `inactivity`. A read timeout does
+/// **not** drop the pipe (which would make a later write fail with SIGPIPE and
+/// lose output): the loop simply retries, so a command that stays silent longer
+/// than `inactivity` (e.g. `curl -o file`, `sleep 6; echo hi`) can still produce
+/// output afterwards.
+///
+/// `stop` is signalled once the child has been waited for (normally or after a
+/// timeout kill). It makes this task return even when an orphaned grandchild
+/// keeps the pipe write end open forever; data already buffered is flushed
+/// first, so normal output is never dropped.
+async fn drain_pipe<R>(
+    mut pipe: R,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    inactivity: Duration,
+) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            read = timeout(inactivity, pipe.read(&mut chunk)) => match read {
+                // EOF or a hard read error means this pipe is done.
+                Ok(Ok(0)) | Ok(Err(_)) => return buf,
+                Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+                // Inactivity timeout: keep the pipe open and wait for more.
+                Err(_) => {}
+            },
+        }
+    }
+
+    // Stop was signalled while something (possibly an orphan) may still hold the
+    // write end. Flush what is already buffered without risking a long block.
+    let flush_deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+    loop {
+        let remaining = flush_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match timeout(remaining, pipe.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+
+    buf
 }
 
 /// Upper bound on reaping a just-SIGKILLed child. SIGKILL reaches runnable
