@@ -19,8 +19,10 @@ visp-config = { path = "../visp-config" }
 visp-fs = { path = "../visp-fs" }
 visp-hooks = { path = "../visp-hooks" }
 visp-observability = { path = "../visp-observability" }
+anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 arc-swap.workspace = true
 async-trait.workspace = true
 tonic.workspace = true

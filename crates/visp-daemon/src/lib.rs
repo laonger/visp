@@ -10,5 +10,6 @@ pub mod bus;
 pub mod config;
 pub mod hook_map;
 pub mod hook_runtime;
+pub mod prompt_snapshot;
 pub mod reload;
 pub mod watch;
