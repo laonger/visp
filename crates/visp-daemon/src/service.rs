@@ -23,6 +23,7 @@ use visp_core::{
     tool_registry::ToolRegistry,
 };
 use visp_daemon::bus::{BusEnvelope, EventBus};
+use visp_daemon::prompt_snapshot::SnapshotTracker;
 use visp_daemon::reload::{ReloadCore, ReloadDomain, ReloadItem};
 use visp_hooks::{
     HookContext, HookEvent, HookEventName, HookPayload, Origin, PermissionOutcome,
@@ -110,6 +111,9 @@ pub struct CoderDaemonService {
     rule_engine: Arc<RuleEngine>,
     /// 共享 reload 核心（显式 `/reload` 入口；自动监听路径复用同一实例）。
     reload_core: Arc<ReloadCore>,
+    /// 已捕获过 prompt 快照的 `(cwd, LlmConfig)` 集合；reload 后据此重捕，
+    /// `ConfigUpdate` 捕获成功时登记（与 main.rs 启动捕获共用同一实例）。
+    snapshot_tracker: Arc<SnapshotTracker>,
     session_mgr: Arc<SessionManager>,
     #[allow(dead_code)]
     agent_config: AgentConfig,
@@ -161,6 +165,7 @@ impl CoderDaemonService {
         tool_registry: Arc<ToolRegistry>,
         rule_engine: Arc<RuleEngine>,
         reload_core: Arc<ReloadCore>,
+        snapshot_tracker: Arc<SnapshotTracker>,
         session_mgr: Arc<SessionManager>,
         #[allow(dead_code)] agent_config: AgentConfig,
         daemon_config: Arc<DaemonConfig>,
@@ -238,6 +243,7 @@ impl CoderDaemonService {
             tool_registry,
             rule_engine,
             reload_core,
+            snapshot_tracker,
             session_mgr,
             agent_config,
             start_time: Instant::now(),
@@ -517,6 +523,7 @@ impl CoderDaemon for CoderDaemonService {
             tool_registry: self.tool_registry.clone(),
             rule_engine: self.rule_engine.clone(),
             reload_core: self.reload_core.clone(),
+            tracker: self.snapshot_tracker.clone(),
         });
 
         // 连接级回放状态：inbound 登记目标 session，outbound 在 Lagged 时增量回放。
@@ -1176,6 +1183,8 @@ struct SnapshotCapture {
     tool_registry: Arc<ToolRegistry>,
     rule_engine: Arc<RuleEngine>,
     reload_core: Arc<ReloadCore>,
+    /// 捕获成功后登记，供 reload 后重捕。
+    tracker: Arc<SnapshotTracker>,
 }
 
 impl SnapshotCapture {
@@ -1198,7 +1207,7 @@ impl SnapshotCapture {
             }
         };
         let agent_registry = self.reload_core.agent_registry_snapshot();
-        if let Err(error) = visp_daemon::prompt_snapshot::capture_for_config(
+        match visp_daemon::prompt_snapshot::capture_for_config(
             Arc::new(store),
             self.tool_registry.clone(),
             self.rule_engine.clone(),
@@ -1206,7 +1215,10 @@ impl SnapshotCapture {
             working_dir,
             llm,
         ) {
-            tracing::warn!(%error, "failed to capture prompt snapshot on model switch");
+            Ok(_) => self.tracker.register(working_dir, llm),
+            Err(error) => {
+                tracing::warn!(%error, "failed to capture prompt snapshot on model switch")
+            }
         }
     }
 }
@@ -2048,6 +2060,7 @@ mod tests {
             tool_registry: Arc::new(ToolRegistry::new()),
             rule_engine,
             reload_core,
+            snapshot_tracker: Arc::new(SnapshotTracker::new()),
             session_mgr: mgr,
             agent_config: AgentConfig::default(),
             start_time: Instant::now(),
@@ -2391,6 +2404,7 @@ mod tests {
             tool_registry: Arc::new(ToolRegistry::new()),
             rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
             reload_core: tmp_reload_core(),
+            snapshot_tracker: Arc::new(SnapshotTracker::new()),
             session_mgr: mgr.clone(),
             agent_config: AgentConfig::default(),
             start_time: Instant::now(),
@@ -2445,6 +2459,7 @@ mod tests {
             tool_registry: Arc::new(ToolRegistry::new()),
             rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
             reload_core: tmp_reload_core(),
+            snapshot_tracker: Arc::new(SnapshotTracker::new()),
             session_mgr: mgr.clone(),
             agent_config: AgentConfig::default(),
             start_time: Instant::now(),
@@ -2519,6 +2534,7 @@ mod tests {
             tool_registry: Arc::new(ToolRegistry::new()),
             rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
             reload_core: tmp_reload_core(),
+            snapshot_tracker: Arc::new(SnapshotTracker::new()),
             session_mgr: mgr.clone(),
             agent_config: AgentConfig::default(),
             start_time: Instant::now(),
@@ -2597,6 +2613,7 @@ mod tests {
             tool_registry: Arc::new(ToolRegistry::new()),
             rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
             reload_core: tmp_reload_core(),
+            snapshot_tracker: Arc::new(SnapshotTracker::new()),
             session_mgr: mgr.clone(),
             agent_config: AgentConfig::default(),
             start_time: Instant::now(),
@@ -6314,13 +6331,24 @@ mod tests {
 
     /// 构造快照捕获依赖（空工具注册表 + 项目级 reload 核心）。
     fn make_snapshot_capture(daemon_config: &Arc<DaemonConfig>, project: &Path) -> SnapshotCapture {
+        make_snapshot_capture_with_tracker(daemon_config, project).0
+    }
+
+    /// 同 [`make_snapshot_capture`]，并暴露共享 tracker 供断言。
+    fn make_snapshot_capture_with_tracker(
+        daemon_config: &Arc<DaemonConfig>,
+        project: &Path,
+    ) -> (SnapshotCapture, Arc<SnapshotTracker>) {
         let (rule_engine, reload_core) = build_reload_core(project);
-        SnapshotCapture {
+        let tracker = Arc::new(SnapshotTracker::new());
+        let capture = SnapshotCapture {
             daemon_config: daemon_config.clone(),
             tool_registry: Arc::new(ToolRegistry::new()),
             rule_engine,
             reload_core,
-        }
+            tracker: tracker.clone(),
+        };
+        (capture, tracker)
     }
 
     fn model_switch_update(session_id: &str) -> proto::ConfigUpdate {
@@ -6362,6 +6390,38 @@ mod tests {
         assert_eq!(record.cwd, cwd);
         assert!(!record.prompt_text.is_empty(), "快照文本不应为空");
         assert_eq!(record.hash.len(), 64, "SHA-256 十六进制串");
+    }
+
+    /// 1b. ConfigUpdate 捕获成功后把 `(cwd, LlmConfig)` 登记进 tracker，
+    ///     供 reload 后重捕。
+    #[tokio::test]
+    #[serial]
+    async fn config_update_registers_tracker() {
+        let env = IsolatedEnv::new();
+        let project = env.project();
+        let db_dir = TempDir::new().unwrap();
+        let daemon_config = sqlite_snapshot_config(&db_dir.path().join("daemon.sqlite"));
+
+        let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+        let session = mgr.create(project, LlmConfig::default()).unwrap();
+        let session_id = session.id.clone();
+
+        let (capture, tracker) = make_snapshot_capture_with_tracker(&daemon_config, project);
+        assert!(tracker.iter().is_empty(), "捕获前 tracker 为空");
+
+        apply_config_update(
+            &mgr,
+            &daemon_config,
+            &model_switch_update(&session_id),
+            Some(&capture),
+        )
+        .expect("ConfigUpdate 应成功");
+
+        let entries = tracker.iter();
+        assert_eq!(entries.len(), 1, "捕获成功后应登记一条配置");
+        assert_eq!(entries[0].0.as_path(), project);
+        assert_eq!(entries[0].1.provider.as_deref(), Some("openai"));
+        assert_eq!(entries[0].1.model, "gpt-snapshot");
     }
 
     /// 2. update_config 失败路径不触发捕获（库中无任何快照记录）。

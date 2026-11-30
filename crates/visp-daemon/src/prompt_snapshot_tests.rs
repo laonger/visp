@@ -581,3 +581,94 @@ async fn reload_updates_snapshot() {
     );
     assert!(after.prompt_text.contains("Rule two"));
 }
+
+#[tokio::test]
+#[serial]
+async fn reload_after_model_switch() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    env.write_rule("one.md", "# Rule one");
+    let db_dir = TempDir::new().unwrap();
+    let daemon_config = sqlite_config(&db_dir.path().join("daemon.sqlite"));
+
+    // 模拟启动默认模型 + 一次 ConfigUpdate 切换后的模型。
+    let llm_default = test_llm_with("anthropic", "claude-sonnet");
+    let llm_switched = test_llm_with("openai", "gpt-snapshot");
+
+    let rule_engine = Arc::new(RuleEngine::new(env.project()).unwrap());
+    let tools = registry_with_tools();
+    let core = ReloadCore::new(
+        rule_engine.clone(),
+        tools.clone(),
+        Arc::new(ArcSwap::from_pointee(
+            visp_agent::agent_loader::load_agents(&[], &[]),
+        )),
+        Vec::new(),
+        None,
+        env.project().to_path_buf(),
+    );
+    let tracker = Arc::new(SnapshotTracker::new());
+    tracker.register(env.project(), &llm_default);
+    tracker.register(env.project(), &llm_switched);
+    let core = install_snapshot_hook(core, tracker, daemon_config.clone());
+
+    // 两个 key 各自先捕获一次。
+    let agents = core.agent_registry_snapshot();
+    let store = Arc::new(SqliteSessionStore::open(&daemon_config.storage.path).unwrap());
+    for llm in [&llm_default, &llm_switched] {
+        capture_for_config(
+            store.clone(),
+            tools.clone(),
+            rule_engine.clone(),
+            &agents,
+            env.project(),
+            llm,
+        )
+        .unwrap();
+    }
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let read = SqliteSessionStore::open(&daemon_config.storage.path).unwrap();
+    let before_default = read
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("默认模型快照");
+    let before_switched = read
+        .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
+        .unwrap()
+        .expect("切换后模型快照");
+
+    env.write_rule("two.md", "# Rule two\n- new rule");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let items = core.reload_domains(&[ReloadDomain::Rules]).await;
+    assert!(items[0].success && items[0].changes > 0);
+
+    let after_default = read
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("默认模型快照仍在");
+    let after_switched = read
+        .get_prompt_snapshot("openai", "gpt-snapshot", &cwd)
+        .unwrap()
+        .expect("切换后模型快照仍在");
+
+    assert_ne!(
+        after_default.hash, before_default.hash,
+        "默认模型快照应随 reload 更新"
+    );
+    assert_eq!(
+        after_default.created_at, before_default.created_at,
+        "created_at 不应变化"
+    );
+    assert!(after_default.updated_at > before_default.updated_at);
+
+    assert_ne!(
+        after_switched.hash, before_switched.hash,
+        "切换后模型快照应随 reload 更新"
+    );
+    assert_eq!(
+        after_switched.created_at, before_switched.created_at,
+        "created_at 不应变化"
+    );
+    assert!(after_switched.updated_at > before_switched.updated_at);
+}

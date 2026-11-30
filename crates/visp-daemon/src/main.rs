@@ -593,6 +593,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_registry,
         rule_engine,
         reload_core.clone(),
+        snapshot_tracker,
         session_mgr,
         agent_config,
         Arc::new(config.clone()),
