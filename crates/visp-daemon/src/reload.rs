@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use visp_agent::agent_loader::{BuiltinAgentOverride, load_agents_with_stats};
@@ -52,9 +53,17 @@ pub struct ReloadItem {
 /// reload 完成后的旁路钩子签名。
 ///
 /// 参数依次为本次重载后**最新生效**的 rule engine / tool registry /
-/// agent registry 快照，供 prompt 快照重捕等纯旁路观测复用。
-pub type ReloadHook =
-    Arc<dyn Fn(&Arc<RuleEngine>, &Arc<ToolRegistry>, &AgentRegistry) + Send + Sync>;
+/// agent registry 快照，供 prompt 快照重捕等纯旁路观测复用。返回 future
+/// 以容纳需要 `await` 的旁路 IO（如探测 LLM 调用）。
+pub type ReloadHook = Arc<
+    dyn for<'a> Fn(
+            &'a Arc<RuleEngine>,
+            &'a Arc<ToolRegistry>,
+            &'a Arc<AgentRegistry>,
+        ) -> BoxFuture<'a, ()>
+        + Send
+        + Sync,
+>;
 
 /// 显式与自动路径共享的 reload 核心。
 pub struct ReloadCore {
@@ -113,16 +122,22 @@ impl ReloadCore {
     }
 
     /// 在 reload 锁外触发旁路钩子；钩子 panic 不影响 reload 结果。
-    fn fire_snapshot_hook(&self) {
+    ///
+    /// 钩子 future 放进独立 task 执行并 await：panic 只会以 `JoinError`
+    /// 形式返回，仅记 `warn`，不会中断 reload。
+    async fn fire_snapshot_hook(&self) {
         let Some(hook) = &self.snapshot_hook else {
             return;
         };
+        let hook = hook.clone();
+        let rule_engine = self.rule_engine.clone();
+        let tool_registry = self.tool_registry.clone();
         let agent_registry = self.agent_registry.load_full();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            hook(&self.rule_engine, &self.tool_registry, &agent_registry);
-        }));
-        if result.is_err() {
-            tracing::warn!("reload snapshot hook panicked; reload result unaffected");
+        let handle = tokio::spawn(async move {
+            hook(&rule_engine, &tool_registry, &agent_registry).await;
+        });
+        if let Err(error) = handle.await {
+            tracing::warn!(%error, "reload snapshot hook panicked; reload result unaffected");
         }
     }
 
@@ -191,7 +206,7 @@ impl ReloadCore {
         //（如 `no_change_item` / system-prompt 回执），但重捕快照没有意义，
         // 故额外要求 `changes > 0`。
         if items.iter().any(|item| item.success && item.changes > 0) {
-            self.fire_snapshot_hook();
+            self.fire_snapshot_hook().await;
         }
         items
     }

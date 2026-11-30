@@ -9,15 +9,21 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Context;
+use futures::StreamExt;
+use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 use visp_agent::orchestrator::build_agent_prompt_appendix;
-use visp_config::{DaemonConfig, LlmConfig};
+use visp_config::{DaemonConfig, LlmConfig, LlmModelConfig};
 use visp_core::agent::AgentKind;
 use visp_core::agent_registry::AgentRegistry;
 use visp_core::context::ContextTrimmer;
+use visp_core::message::Message;
 use visp_core::prompt_snapshot::build_system_snapshot;
+use visp_core::provider::{ChatEvent, LlmProvider};
 use visp_core::rules::RuleEngine;
 use visp_core::tool_registry::ToolRegistry;
 use visp_db::{PromptSnapshotRecord, SqliteSessionStore, UpsertOutcome};
@@ -48,6 +54,8 @@ pub struct SnapshotDeps {
     pub output_tokens: u32,
     /// 上下文裁剪器（daemon 现有 `context_trimmer`，无则为 `None`）。
     pub trimmer: Option<Arc<dyn ContextTrimmer + Send + Sync>>,
+    /// 用于探测 prompt token 数的 provider；`None` 时快照的 `tokens` 记为 NULL。
+    pub provider: Option<Arc<dyn LlmProvider>>,
 }
 
 /// 组装快照记录（不落库，便于测试直接比对 hash / 文本）。
@@ -92,7 +100,8 @@ fn build_record(deps: &SnapshotDeps, llm: &LlmConfig) -> PromptSnapshotRecord {
     // cwd 使用与真实请求一致的项目目录字符串表示。
     let cwd = deps.working_dir.to_string_lossy().into_owned();
 
-    // tokens 暂不估算：记录中该列可空，后续如有 tokenizer 再补齐。
+    // tokens 由 `capture_and_upsert` 通过一次探测 LLM 调用补齐；
+    // 组装阶段先留空，避免本函数依赖 provider。
     PromptSnapshotRecord::new(
         provider_key(llm),
         llm.model.clone(),
@@ -113,12 +122,146 @@ fn provider_key(llm: &LlmConfig) -> String {
 
 /// 捕获当前 system prompt 快照并按 `(provider, model, cwd)` upsert。
 ///
+/// 流程：
+/// 1. 组装快照文本与 hash；
+/// 2. 已存在且 hash 相同 → 直接返回 [`UpsertOutcome::Unchanged`]（不发 LLM 请求）；
+/// 3. 否则用一次最小探测调用取 `input_tokens` 写入 `tokens` 列；
+///    未配置 provider / 探测失败仅 `warn`，`tokens` 记为 NULL。
+///
 /// 失败语义：任一环节失败均以 `Err` 返回，由调用方记录 `warn` 后继续主流程。
-pub fn capture_and_upsert(deps: &SnapshotDeps, llm: &LlmConfig) -> anyhow::Result<UpsertOutcome> {
-    let record = build_record(deps, llm);
+pub async fn capture_and_upsert(
+    deps: &SnapshotDeps,
+    llm: &LlmConfig,
+) -> anyhow::Result<UpsertOutcome> {
+    let mut record = build_record(deps, llm);
+
+    // 内容未变时直接短路：既不重复写库，也不发起探测 LLM 调用。
+    let existing = deps
+        .store
+        .get_prompt_snapshot(&record.provider, &record.model, &record.cwd)
+        .context("load existing prompt snapshot")?;
+    if let Some(existing) = existing
+        && existing.hash == record.hash
+    {
+        return Ok(UpsertOutcome::Unchanged);
+    }
+
+    if let Some(provider) = &deps.provider {
+        match estimate_prompt_tokens(provider, llm, &record.prompt_text).await {
+            Ok(tokens) => record.tokens = Some(i64::from(tokens)),
+            Err(error) => tracing::warn!(
+                %error,
+                model = %llm.model,
+                "failed to estimate prompt tokens; recording NULL"
+            ),
+        }
+    }
+
     deps.store
         .upsert_prompt_snapshot(&record)
         .context("upsert prompt snapshot")
+}
+
+/// 探针请求的用户消息（固定最小输入，只关心 usage 中的 input_tokens）。
+const PROBE_USER_MESSAGE: &str = "1+1=?";
+
+/// 单次探针调用的超时（旁路观测，不能长时间挂起 reload / ConfigUpdate）。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 通过一次最小 LLM 调用探测 `prompt_text` 的 input token 数。
+///
+/// `messages = [system(prompt_text), user("1+1=?")]`，`tools` 为空；取流中
+/// 最后一个 [`ChatEvent::UsageInfo`] 的 `input_tokens`。无 usage / 调用失败 /
+/// 超时均返回 `Err`。
+pub async fn estimate_prompt_tokens(
+    provider: &Arc<dyn LlmProvider>,
+    llm: &LlmConfig,
+    prompt_text: &str,
+) -> anyhow::Result<u32> {
+    let messages = [
+        Message::system(prompt_text),
+        Message::user(PROBE_USER_MESSAGE),
+    ];
+    let cancel = CancellationToken::new();
+
+    let probe = async {
+        let mut stream = provider
+            .chat_stream(&messages, &[], llm, &cancel)
+            .await
+            .context("probe LLM call")?;
+        let mut input_tokens = None;
+        while let Some(event) = stream.next().await {
+            match event.context("probe LLM stream")? {
+                ChatEvent::UsageInfo {
+                    input_tokens: tokens,
+                    ..
+                } => input_tokens = Some(tokens),
+                ChatEvent::Done => break,
+                _ => {}
+            }
+        }
+        input_tokens.context("probe LLM call returned no usage info")
+    };
+
+    tokio::time::timeout(PROBE_TIMEOUT, probe)
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "probe LLM call timed out after {}s",
+                PROBE_TIMEOUT.as_secs()
+            )
+        })?
+}
+
+/// 按 `LlmConfig` 反查 daemon 模型配置并构造探测用 provider。
+///
+/// 匹配口径：
+/// 1. `llm.model_key`（`{provider}/{name}`）命中 `LlmModelConfig::matches_key`；
+/// 2. 回退到 provider（或 protocol）+ model 组合匹配。
+///
+/// 找不到配置或工厂构造失败均返回 `None`（调用方记 `warn`，`tokens` 记为 NULL）。
+pub fn resolve_snapshot_provider(
+    daemon_config: &DaemonConfig,
+    llm: &LlmConfig,
+) -> Option<Arc<dyn LlmProvider>> {
+    let model_config = find_model_config(daemon_config, llm)?;
+    match visp_llm::factory::create_llm_provider(&model_config) {
+        Ok(provider) => Some(provider),
+        Err(error) => {
+            tracing::warn!(
+                model_key = %model_config.key(),
+                %error,
+                "failed to create provider for prompt token estimate"
+            );
+            None
+        }
+    }
+}
+
+/// 依据 `model_key` 或 provider+model 找到 daemon 模型配置。
+fn find_model_config(daemon_config: &DaemonConfig, llm: &LlmConfig) -> Option<LlmModelConfig> {
+    if let Some(model_key) = &llm.model_key
+        && let Some(model_config) = daemon_config
+            .llm
+            .models
+            .iter()
+            .find(|mc| mc.matches_key(model_key))
+    {
+        return Some(model_config.clone());
+    }
+
+    let provider = llm.provider.as_deref()?;
+    daemon_config
+        .llm
+        .models
+        .iter()
+        .find(|mc| {
+            let mc_provider = mc.provider.as_deref().unwrap_or(&mc.protocol);
+            (mc_provider.eq_ignore_ascii_case(provider)
+                || mc.protocol.eq_ignore_ascii_case(provider))
+                && mc.model == llm.model
+        })
+        .cloned()
 }
 
 /// 取主 agent 的 prompt 追加段（agent 自身 system_prompt + 委派指南）。
@@ -133,18 +276,20 @@ pub fn build_agent_appendix(registry: &AgentRegistry) -> String {
     }
 }
 
-/// 从 daemon 组件直接组装依赖并捕获快照（main.rs 与后续 service.rs 共用）。
+/// 从 daemon 组件直接组装依赖并捕获快照（main.rs / service.rs / reload 共用）。
 ///
 /// `max_context_tokens` / `output_tokens` 取自 `llm`，与真实请求一致；
 /// 快照 history 为空，trimmer 不参与裁剪，故不记录 daemon 的 trimmer。
+/// `provider` 为探测 token 数所用（测试可注入 mock；`None` 时 `tokens` 为 NULL）。
 #[allow(clippy::too_many_arguments)]
-pub fn capture_for_config(
+pub async fn capture_for_config(
     store: Arc<SqliteSessionStore>,
     tool_registry: Arc<ToolRegistry>,
     rule_engine: Arc<RuleEngine>,
     agent_registry: &AgentRegistry,
     working_dir: &Path,
     llm: &LlmConfig,
+    provider: Option<Arc<dyn LlmProvider>>,
 ) -> anyhow::Result<UpsertOutcome> {
     let deps = SnapshotDeps {
         tool_registry,
@@ -156,8 +301,9 @@ pub fn capture_for_config(
         max_context_tokens: llm.max_context_tokens,
         output_tokens: llm.max_output_tokens,
         trimmer: None,
+        provider,
     };
-    capture_and_upsert(&deps, llm)
+    capture_and_upsert(&deps, llm).await
 }
 
 /// 需要持续跟踪的 `(cwd, LlmConfig)` 集合。
@@ -228,20 +374,30 @@ pub fn install_snapshot_hook(
     core.with_snapshot_hook(Arc::new(
         move |rule_engine: &Arc<RuleEngine>,
               tool_registry: &Arc<ToolRegistry>,
-              agent_registry: &AgentRegistry| {
-            recapture_tracked(
-                &tracker,
-                &daemon_config,
-                rule_engine,
-                tool_registry,
-                agent_registry,
-            );
+              agent_registry: &Arc<AgentRegistry>|
+              -> BoxFuture<'_, ()> {
+            // clone 进 task，避免钩子返回的 future 借用调用方栈帧。
+            let tracker = tracker.clone();
+            let daemon_config = daemon_config.clone();
+            let rule_engine = rule_engine.clone();
+            let tool_registry = tool_registry.clone();
+            let agent_registry = agent_registry.clone();
+            Box::pin(async move {
+                recapture_tracked(
+                    &tracker,
+                    &daemon_config,
+                    &rule_engine,
+                    &tool_registry,
+                    &agent_registry,
+                )
+                .await;
+            })
         },
     ))
 }
 
 /// reload 后重捕所有已跟踪配置的快照（旁路；失败仅 `warn`）。
-fn recapture_tracked(
+async fn recapture_tracked(
     tracker: &SnapshotTracker,
     daemon_config: &DaemonConfig,
     rule_engine: &Arc<RuleEngine>,
@@ -263,6 +419,14 @@ fn recapture_tracked(
                 continue;
             }
         };
+        let provider = resolve_snapshot_provider(daemon_config, &llm);
+        if provider.is_none() {
+            tracing::warn!(
+                model = %llm.model,
+                cwd = %cwd.display(),
+                "no provider resolved for prompt snapshot; tokens will be NULL"
+            );
+        }
         match capture_for_config(
             Arc::new(store),
             tool_registry.clone(),
@@ -270,7 +434,10 @@ fn recapture_tracked(
             agent_registry,
             &cwd,
             &llm,
-        ) {
+            provider,
+        )
+        .await
+        {
             Ok(outcome) => tracing::debug!(
                 ?outcome,
                 cwd = %cwd.display(),

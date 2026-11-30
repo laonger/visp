@@ -515,6 +515,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match visp_db::SqliteSessionStore::open(&config.storage.path) {
             Ok(store) => {
                 let llm = default_llm_config(&config, &model_configs);
+                let provider =
+                    visp_daemon::prompt_snapshot::resolve_snapshot_provider(&config, &llm);
+                if provider.is_none() {
+                    tracing::warn!(
+                        model = %llm.model,
+                        "no provider resolved for startup prompt snapshot; tokens will be NULL"
+                    );
+                }
                 match visp_daemon::prompt_snapshot::capture_for_config(
                     Arc::new(store),
                     tool_registry.clone(),
@@ -522,7 +530,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &agent_registry_snapshot,
                     &cwd,
                     &llm,
-                ) {
+                    provider,
+                )
+                .await
+                {
                     Ok(_) => snapshot_tracker.register(&cwd, &llm),
                     Err(error) => {
                         tracing::warn!(%error, "failed to capture prompt snapshot on startup")

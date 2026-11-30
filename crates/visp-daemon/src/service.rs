@@ -710,7 +710,9 @@ impl CoderDaemon for CoderDaemonService {
                             &daemon_config,
                             &update,
                             Some(&snapshot_capture),
-                        ) {
+                        )
+                        .await
+                        {
                             Ok(()) => {
                                 let msg = proto::ServerMessage {
                                     payload: Some(proto::server_message::Payload::StatusUpdate(
@@ -1192,7 +1194,7 @@ impl SnapshotCapture {
     ///
     /// 纯旁路观测：memory 驱动无持久化目标直接跳过；任何失败只 `warn`，
     /// 绝不影响 `ConfigUpdate` 的 gRPC 响应。
-    fn capture(&self, working_dir: &Path, llm: &LlmConfig) {
+    async fn capture(&self, working_dir: &Path, llm: &LlmConfig) {
         if self.daemon_config.storage.driver != "sqlite" {
             return;
         }
@@ -1207,6 +1209,14 @@ impl SnapshotCapture {
             }
         };
         let agent_registry = self.reload_core.agent_registry_snapshot();
+        let provider =
+            visp_daemon::prompt_snapshot::resolve_snapshot_provider(&self.daemon_config, llm);
+        if provider.is_none() {
+            tracing::warn!(
+                model = %llm.model,
+                "no provider resolved for prompt snapshot; tokens will be NULL"
+            );
+        }
         match visp_daemon::prompt_snapshot::capture_for_config(
             Arc::new(store),
             self.tool_registry.clone(),
@@ -1214,7 +1224,10 @@ impl SnapshotCapture {
             &agent_registry,
             working_dir,
             llm,
-        ) {
+            provider,
+        )
+        .await
+        {
             Ok(_) => self.tracker.register(working_dir, llm),
             Err(error) => {
                 tracing::warn!(%error, "failed to capture prompt snapshot on model switch")
@@ -1227,7 +1240,7 @@ impl SnapshotCapture {
 ///
 /// 更新失败返回 `Err(message)`，调用方回 `ConfigUpdateFailed`；快照捕获失败
 /// 不影响返回值（旁路观测语义）。
-fn apply_config_update(
+async fn apply_config_update(
     session_mgr: &SessionManager,
     daemon_config: &DaemonConfig,
     update: &proto::ConfigUpdate,
@@ -1279,7 +1292,9 @@ fn apply_config_update(
     if let Some(capture) = capture
         && let Ok(updated) = session_mgr.get(session_id)
     {
-        capture.capture(&updated.project_path, &updated.config);
+        capture
+            .capture(&updated.project_path, &updated.config)
+            .await;
     }
 
     Ok(())
@@ -6377,6 +6392,7 @@ mod tests {
         let capture = make_snapshot_capture(&daemon_config, project);
         let update = model_switch_update(&session_id);
         apply_config_update(&mgr, &daemon_config, &update, Some(&capture))
+            .await
             .expect("ConfigUpdate 应成功");
 
         let cwd = project.to_string_lossy().into_owned();
@@ -6415,6 +6431,7 @@ mod tests {
             &model_switch_update(&session_id),
             Some(&capture),
         )
+        .await
         .expect("ConfigUpdate 应成功");
 
         let entries = tracker.iter();
@@ -6439,6 +6456,7 @@ mod tests {
         let update = model_switch_update("missing-session");
 
         let error = apply_config_update(&mgr, &daemon_config, &update, Some(&capture))
+            .await
             .expect_err("更新不存在的会话应失败");
         assert!(
             error.contains("Failed to update config"),
@@ -6475,6 +6493,7 @@ mod tests {
 
         let update = model_switch_update(&session_id);
         apply_config_update(&mgr, &daemon_config, &update, None)
+            .await
             .expect("无捕获依赖时 ConfigUpdate 也应成功");
 
         let updated = mgr.get(&session_id).unwrap();

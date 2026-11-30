@@ -136,6 +136,7 @@ fn make_deps(
         max_context_tokens: 8000,
         output_tokens: 1000,
         trimmer: None,
+        provider: None,
     }
 }
 
@@ -150,9 +151,9 @@ fn expected_hash(text: &str) -> String {
     out
 }
 
-#[test]
+#[tokio::test]
 #[serial]
-fn capture_writes_record() {
+async fn capture_writes_record() {
     let env = TestEnv::new();
     env.write_system_prompt("You are a test agent.");
     env.write_rule("one.md", "# Rule one\n- be nice");
@@ -160,7 +161,7 @@ fn capture_writes_record() {
     let deps = make_deps(&env, registry_with_tools(), store.clone());
     let llm = test_llm();
 
-    let outcome = capture_and_upsert(&deps, &llm).unwrap();
+    let outcome = capture_and_upsert(&deps, &llm).await.unwrap();
     assert_eq!(outcome, UpsertOutcome::Inserted);
 
     let cwd = env.project().to_string_lossy().into_owned();
@@ -178,9 +179,9 @@ fn capture_writes_record() {
     assert!(got.prompt_text.contains("read_file"));
 }
 
-#[test]
+#[tokio::test]
 #[serial]
-fn capture_twice_same_content() {
+async fn capture_twice_same_content() {
     let env = TestEnv::new();
     env.write_system_prompt("You are a test agent.");
     env.write_rule("one.md", "# Rule one");
@@ -189,7 +190,7 @@ fn capture_twice_same_content() {
     let llm = test_llm();
 
     assert_eq!(
-        capture_and_upsert(&deps, &llm).unwrap(),
+        capture_and_upsert(&deps, &llm).await.unwrap(),
         UpsertOutcome::Inserted
     );
 
@@ -200,7 +201,7 @@ fn capture_twice_same_content() {
         .unwrap();
 
     assert_eq!(
-        capture_and_upsert(&deps, &llm).unwrap(),
+        capture_and_upsert(&deps, &llm).await.unwrap(),
         UpsertOutcome::Unchanged
     );
 
@@ -213,9 +214,9 @@ fn capture_twice_same_content() {
     assert_eq!(after.updated_at, before.updated_at);
 }
 
-#[test]
+#[tokio::test]
 #[serial]
-fn capture_updates_on_change() {
+async fn capture_updates_on_change() {
     let env = TestEnv::new();
     env.write_system_prompt("You are a test agent.");
     env.write_rule("one.md", "# Rule one");
@@ -224,7 +225,7 @@ fn capture_updates_on_change() {
     let llm = test_llm();
 
     assert_eq!(
-        capture_and_upsert(&deps, &llm).unwrap(),
+        capture_and_upsert(&deps, &llm).await.unwrap(),
         UpsertOutcome::Inserted
     );
 
@@ -239,7 +240,7 @@ fn capture_updates_on_change() {
     deps.rule_engine.reload().unwrap();
 
     assert_eq!(
-        capture_and_upsert(&deps, &llm).unwrap(),
+        capture_and_upsert(&deps, &llm).await.unwrap(),
         UpsertOutcome::Updated
     );
 
@@ -252,9 +253,9 @@ fn capture_updates_on_change() {
     assert!(after.prompt_text.contains("Rule two"));
 }
 
-#[test]
+#[tokio::test]
 #[serial]
-fn capture_key_fields() {
+async fn capture_key_fields() {
     let env = TestEnv::new();
     env.write_system_prompt("You are a test agent.");
     let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
@@ -262,7 +263,7 @@ fn capture_key_fields() {
     let llm = test_llm();
 
     assert_eq!(
-        capture_and_upsert(&deps, &llm).unwrap(),
+        capture_and_upsert(&deps, &llm).await.unwrap(),
         UpsertOutcome::Inserted
     );
 
@@ -350,9 +351,9 @@ fn build_agent_appendix_empty_registry() {
     assert_eq!(build_agent_appendix(&AgentRegistry::new()), "");
 }
 
-#[test]
+#[tokio::test]
 #[serial]
-fn capture_for_config_writes_key_and_appendix() {
+async fn capture_for_config_writes_key_and_appendix() {
     let env = TestEnv::new();
     env.write_system_prompt("You are a test agent.");
     let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
@@ -366,7 +367,9 @@ fn capture_for_config_writes_key_and_appendix() {
         &registry,
         env.project(),
         &llm,
+        None,
     )
+    .await
     .unwrap();
     assert_eq!(outcome, UpsertOutcome::Inserted);
 
@@ -470,9 +473,14 @@ async fn reload_hook_fires_on_success() {
     let seen_hook = seen_rules.clone();
 
     let core = make_reload_core(&env).with_snapshot_hook(Arc::new(
-        move |rules: &Arc<RuleEngine>, _tools: &Arc<ToolRegistry>, _agents: &AgentRegistry| {
-            calls_hook.fetch_add(1, Ordering::SeqCst);
-            *seen_hook.lock().unwrap() = rules.get_active_rules();
+        move |rules: &Arc<RuleEngine>, _tools: &Arc<ToolRegistry>, _agents: &Arc<AgentRegistry>| {
+            let calls_hook = calls_hook.clone();
+            let seen_hook = seen_hook.clone();
+            let rules = rules.clone();
+            Box::pin(async move {
+                calls_hook.fetch_add(1, Ordering::SeqCst);
+                *seen_hook.lock().unwrap() = rules.get_active_rules();
+            })
         },
     ));
 
@@ -502,8 +510,13 @@ async fn reload_hook_skipped_on_no_change() {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_hook = calls.clone();
     let core = make_reload_core(&env).with_snapshot_hook(Arc::new(
-        move |_rules: &Arc<RuleEngine>, _tools: &Arc<ToolRegistry>, _agents: &AgentRegistry| {
-            calls_hook.fetch_add(1, Ordering::SeqCst);
+        move |_rules: &Arc<RuleEngine>,
+              _tools: &Arc<ToolRegistry>,
+              _agents: &Arc<AgentRegistry>| {
+            let calls_hook = calls_hook.clone();
+            Box::pin(async move {
+                calls_hook.fetch_add(1, Ordering::SeqCst);
+            })
         },
     ));
 
@@ -552,7 +565,17 @@ async fn reload_updates_snapshot() {
     // 首次捕获（模拟启动期）。
     let agents = core.agent_registry_snapshot();
     let store = Arc::new(SqliteSessionStore::open(&daemon_config.storage.path).unwrap());
-    capture_for_config(store, tools, rule_engine, &agents, env.project(), &llm).unwrap();
+    capture_for_config(
+        store,
+        tools,
+        rule_engine,
+        &agents,
+        env.project(),
+        &llm,
+        None,
+    )
+    .await
+    .unwrap();
 
     let cwd = env.project().to_string_lossy().into_owned();
     let read = SqliteSessionStore::open(&daemon_config.storage.path).unwrap();
@@ -623,7 +646,9 @@ async fn reload_after_model_switch() {
             &agents,
             env.project(),
             llm,
+            None,
         )
+        .await
         .unwrap();
     }
 
@@ -671,4 +696,216 @@ async fn reload_after_model_switch() {
         "created_at 不应变化"
     );
     assert!(after_switched.updated_at > before_switched.updated_at);
+}
+
+// ── 步骤 6：探测 LLM 调用估算 prompt token 数 ──────────────────────────────
+
+use std::pin::Pin;
+
+use futures::Stream;
+use visp_config::LlmModelConfig;
+use visp_core::error::LlmError;
+use visp_core::message::{Message, ToolDefinition};
+use visp_core::provider::{ChatEvent, LlmProvider};
+use visp_llm::mock::MockProvider;
+
+/// 构造一条 `UsageInfo`（其余字段取零值）。
+fn usage_event(input_tokens: u32) -> ChatEvent {
+    ChatEvent::UsageInfo {
+        input_tokens,
+        output_tokens: 2,
+        tool_calls: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        cost: None,
+        cache_creation_5m_input_tokens: None,
+        cache_creation_1h_input_tokens: None,
+    }
+}
+
+/// 统计 `chat_stream` 调用次数的 provider（委托 MockProvider 产流）。
+struct CountingProvider {
+    events: Vec<ChatEvent>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for CountingProvider {
+    async fn chat_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        config: &LlmConfig,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        MockProvider::new(self.events.clone())
+            .chat_stream(messages, tools, config, cancel)
+            .await
+    }
+}
+
+/// 构造失败探针：`chat_stream` 直接返回错误。
+struct FailingProvider;
+
+#[async_trait::async_trait]
+impl LlmProvider for FailingProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        Err(LlmError::Network("mock probe failure".into()))
+    }
+}
+
+fn llm_model_config(name: &str, model: &str) -> LlmModelConfig {
+    LlmModelConfig {
+        name: name.into(),
+        protocol: "openai".into(),
+        wire: None,
+        provider: None,
+        model: model.into(),
+        api_key: Some("test-key".into()),
+        base_url: Some("http://127.0.0.1:1".into()),
+        temperature: None,
+        max_output_tokens: None,
+        max_context_tokens: None,
+        thinking_budget_tokens: None,
+        use_tool: None,
+        image_generation: None,
+        extra: std::collections::HashMap::new(),
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn capture_records_token_usage() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let mut deps = make_deps(&env, registry_with_tools(), store.clone());
+    deps.provider = Some(Arc::new(MockProvider::new(vec![
+        ChatEvent::TextDelta("2".into()),
+        usage_event(123),
+        ChatEvent::Done,
+    ])));
+    let llm = test_llm();
+
+    assert_eq!(
+        capture_and_upsert(&deps, &llm).await.unwrap(),
+        UpsertOutcome::Inserted
+    );
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let got = store
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("snapshot should exist");
+    assert_eq!(got.tokens, Some(123), "应记录探针返回的 input_tokens");
+}
+
+#[tokio::test]
+#[serial]
+async fn capture_llm_failure_tokens_null() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let mut deps = make_deps(&env, registry_with_tools(), store.clone());
+    deps.provider = Some(Arc::new(FailingProvider));
+    let llm = test_llm();
+
+    assert_eq!(
+        capture_and_upsert(&deps, &llm).await.unwrap(),
+        UpsertOutcome::Inserted,
+        "探针失败不应阻止快照写入"
+    );
+
+    let cwd = env.project().to_string_lossy().into_owned();
+    let got = store
+        .get_prompt_snapshot("anthropic", "claude-sonnet", &cwd)
+        .unwrap()
+        .expect("snapshot should exist");
+    assert_eq!(got.tokens, None, "探针失败时 tokens 应为 NULL");
+}
+
+#[tokio::test]
+#[serial]
+async fn unchanged_skips_llm_call() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut deps = make_deps(&env, registry_with_tools(), store.clone());
+    deps.provider = Some(Arc::new(CountingProvider {
+        events: vec![usage_event(10), ChatEvent::Done],
+        calls: calls.clone(),
+    }));
+    let llm = test_llm();
+
+    assert_eq!(
+        capture_and_upsert(&deps, &llm).await.unwrap(),
+        UpsertOutcome::Inserted
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "首次捕获应调用一次探针");
+
+    assert_eq!(
+        capture_and_upsert(&deps, &llm).await.unwrap(),
+        UpsertOutcome::Unchanged
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "内容未变时不应再次调用探针"
+    );
+}
+
+#[test]
+fn resolve_snapshot_provider_by_model_key() {
+    let mut config = DaemonConfig::default();
+    config.llm.models = vec![llm_model_config("Snapshot Model", "gpt-snapshot")];
+    let llm = LlmConfig {
+        provider: Some("openai".into()),
+        model: "gpt-snapshot".into(),
+        model_key: Some("openai/Snapshot Model".into()),
+        ..Default::default()
+    };
+
+    assert!(
+        resolve_snapshot_provider(&config, &llm).is_some(),
+        "model_key 命中时应解析出 provider"
+    );
+}
+
+#[test]
+fn resolve_snapshot_provider_falls_back_to_provider_and_model() {
+    let mut config = DaemonConfig::default();
+    config.llm.models = vec![llm_model_config("Snapshot Model", "gpt-snapshot")];
+    let llm = LlmConfig {
+        provider: Some("openai".into()),
+        model: "gpt-snapshot".into(),
+        ..Default::default()
+    };
+
+    assert!(
+        resolve_snapshot_provider(&config, &llm).is_some(),
+        "model_key 缺失时应按 provider+model 回退命中"
+    );
+}
+
+#[test]
+fn resolve_snapshot_provider_none_when_unmatched() {
+    let config = DaemonConfig::default();
+    let llm = LlmConfig {
+        provider: Some("openai".into()),
+        model: "gpt-snapshot".into(),
+        ..Default::default()
+    };
+
+    assert!(
+        resolve_snapshot_provider(&config, &llm).is_none(),
+        "无匹配模型配置时应返回 None"
+    );
 }
