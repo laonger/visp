@@ -7,6 +7,7 @@ pub mod context;
 pub mod error;
 pub mod message;
 pub mod prompt;
+pub mod prompt_snapshot;
 pub mod provider;
 pub mod provider_metadata;
 pub mod rules;

@@ -1846,7 +1846,8 @@ async fn execute_tool_calls(
                             search_from = marker_end + 1;
                             continue;
                         };
-                        let _ = send_event(tx, sm, sid, &ctx.global_tx, &ctx.session_id, event).await;
+                        let _ =
+                            send_event(tx, sm, sid, &ctx.global_tx, &ctx.session_id, event).await;
                         search_from = marker_end + 1;
                     } else {
                         break;
