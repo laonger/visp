@@ -6095,11 +6095,7 @@ impl SessionStore for FailingSessionStore {
     fn get_system_prompt(&self, session_id: &str) -> Result<String, SessionError> {
         self.inner.get_system_prompt(session_id)
     }
-    fn append_message(
-        &mut self,
-        session_id: &str,
-        _message: Message,
-    ) -> Result<(), SessionError> {
+    fn append_message(&mut self, session_id: &str, _message: Message) -> Result<(), SessionError> {
         Err(SessionError::NotRunning(session_id.to_string()))
     }
     fn list_by_project(&self, project_path: &str) -> Result<Vec<Session>, SessionError> {
@@ -6121,9 +6117,7 @@ fn entry_harness(
     mpsc::Receiver<AgentEvent>,
 ) {
     let sm = StdArc::new(SessionManager::new(store));
-    let session = sm
-        .create(Path::new("/tmp"), LlmConfig::default())
-        .unwrap();
+    let session = sm.create(Path::new("/tmp"), LlmConfig::default()).unwrap();
     let sid = session.id.clone();
     let (global_tx, _global_rx) = mpsc::channel::<Envelope>(16);
     let permission_rules = StdArc::new(Vec::new());
@@ -6139,10 +6133,21 @@ fn entry_harness(
 #[tokio::test]
 async fn commit_message_success_pushes_after_persist() {
     let (sm, sid, mut ctx, tx, _rx) = entry_harness(InMemorySessionStore::new());
-    let res = commit_message(&mut ctx, &sm, &sid, &tx, "user message", Message::user("hello")).await;
+    let res = commit_message(
+        &mut ctx,
+        &sm,
+        &sid,
+        &tx,
+        "user message",
+        Message::user("hello"),
+    )
+    .await;
     assert!(res.is_ok());
     assert_eq!(ctx.history.len(), 1);
-    assert!(ctx.history[0].estimated_tokens > 0, "estimated_tokens 应已赋值");
+    assert!(
+        ctx.history[0].estimated_tokens > 0,
+        "estimated_tokens 应已赋值"
+    );
     let stored = sm.get_messages(&sid).unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].content, "hello");
@@ -6152,7 +6157,15 @@ async fn commit_message_success_pushes_after_persist() {
 #[tokio::test]
 async fn commit_message_persist_failure_leaves_both_empty() {
     let (sm, sid, mut ctx, tx, _rx) = entry_harness(FailingSessionStore::new());
-    let res = commit_message(&mut ctx, &sm, &sid, &tx, "user message", Message::user("hello")).await;
+    let res = commit_message(
+        &mut ctx,
+        &sm,
+        &sid,
+        &tx,
+        "user message",
+        Message::user("hello"),
+    )
+    .await;
     assert!(res.is_err());
     assert!(ctx.history.is_empty(), "落库失败时 history 不应含该消息");
     assert!(
@@ -6165,7 +6178,15 @@ async fn commit_message_persist_failure_leaves_both_empty() {
 #[tokio::test]
 async fn commit_message_persist_failure_emits_error_event() {
     let (sm, sid, mut ctx, tx, mut rx) = entry_harness(FailingSessionStore::new());
-    let _ = commit_message(&mut ctx, &sm, &sid, &tx, "user message", Message::user("hello")).await;
+    let _ = commit_message(
+        &mut ctx,
+        &sm,
+        &sid,
+        &tx,
+        "user message",
+        Message::user("hello"),
+    )
+    .await;
     let event = rx.recv().await.expect("应发出 Error 事件");
     let AgentEvent::Error { message, .. } = event else {
         panic!("expected AgentEvent::Error");
@@ -6183,7 +6204,10 @@ async fn push_ephemeral_assigns_estimated_tokens() {
     let (sm, sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
     push_ephemeral(&mut ctx, Message::system("doom warning"));
     assert_eq!(ctx.history.len(), 1);
-    assert!(ctx.history[0].estimated_tokens > 0, "临时消息也应赋 estimated_tokens");
+    assert!(
+        ctx.history[0].estimated_tokens > 0,
+        "临时消息也应赋 estimated_tokens"
+    );
 }
 
 /// 用例 5：push_ephemeral → 不落库
