@@ -13,9 +13,7 @@ use crate::agent::{
 use crate::agent_definition::{PermissionDecision, check_permission};
 use crate::error::AgentErrorCode;
 use crate::error::LlmError;
-use crate::message::{
-    Message, MessageType, Role, ToolCallRequest, ToolDefinition, estimate_message_tokens,
-};
+use crate::message::{Message, ToolCallRequest, ToolDefinition, estimate_message_tokens};
 use crate::prompt::PromptBuilder;
 use crate::provider::ChatEvent;
 use crate::provider::LlmConfig;
@@ -872,19 +870,15 @@ async fn handle_stream_result(
                     "sub-agent emitted a [USER_QUERY] marker; downgraded to [BLOCKED] result"
                 );
 
-                let mut blocked_msg = Message::assistant_with_metadata(
-                    blocked_text.clone(),
+                let blocked_msg = Message::assistant_with_usage(
+                    blocked_text,
                     provider_metadata.clone(),
+                    thinking_blocks.clone(),
+                    input_tokens,
+                    output_tokens,
+                    cache_read_input_tokens,
+                    cache_creation_input_tokens,
                 );
-                blocked_msg.extra_blocks = if thinking_blocks.is_empty() {
-                    None
-                } else {
-                    Some(thinking_blocks.clone())
-                };
-                blocked_msg.actual_tokens_input = Some(input_tokens);
-                blocked_msg.actual_tokens_output = Some(output_tokens);
-                blocked_msg.actual_cache_read = Some(cache_read_input_tokens);
-                blocked_msg.actual_cache_write = Some(cache_creation_input_tokens);
                 commit_message(ctx, sm, sid, tx, "assistant message", blocked_msg).await?;
 
                 // Terminate as a normal final answer: the orchestrator only
@@ -922,17 +916,15 @@ async fn handle_stream_result(
 
             // Save text message if present
             if !clean_text.is_empty() {
-                let mut text_msg =
-                    Message::assistant_with_metadata(clean_text.clone(), provider_metadata.clone());
-                text_msg.extra_blocks = if thinking_blocks.is_empty() {
-                    None
-                } else {
-                    Some(thinking_blocks.clone())
-                };
-                text_msg.actual_tokens_input = Some(input_tokens);
-                text_msg.actual_tokens_output = Some(output_tokens);
-                text_msg.actual_cache_read = Some(cache_read_input_tokens);
-                text_msg.actual_cache_write = Some(cache_creation_input_tokens);
+                let text_msg = Message::assistant_with_usage(
+                    clean_text,
+                    provider_metadata.clone(),
+                    thinking_blocks.clone(),
+                    input_tokens,
+                    output_tokens,
+                    cache_read_input_tokens,
+                    cache_creation_input_tokens,
+                );
                 commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
             }
 
@@ -1102,10 +1094,10 @@ async fn handle_stream_result(
             // Save thinking to history before continuing
             let thinking_text = extract_thinking_text(thinking_blocks);
             if let Some(ref thinking) = thinking_text {
-                let mut thinking_msg = Message::thinking(thinking.clone());
                 // Preserve the raw thinking blocks in extra_blocks so they can be
                 // passed back to the API (DeepSeek requires reasoning_content).
-                thinking_msg.extra_blocks = Some(thinking_blocks.clone());
+                let thinking_msg =
+                    Message::thinking_with_blocks(thinking.clone(), thinking_blocks.clone());
                 commit_message(ctx, sm, sid, tx, "thinking message", thinking_msg).await?;
             }
             return Ok(StreamDecision::ThinkingOnly);
@@ -1119,17 +1111,15 @@ async fn handle_stream_result(
         }
 
         if !text_buffer.is_empty() {
-            let mut text_msg =
-                Message::assistant_with_metadata(text_buffer.clone(), provider_metadata.clone());
-            text_msg.extra_blocks = if thinking_blocks.is_empty() {
-                None
-            } else {
-                Some(thinking_blocks.clone())
-            };
-            text_msg.actual_tokens_input = Some(input_tokens);
-            text_msg.actual_tokens_output = Some(output_tokens);
-            text_msg.actual_cache_read = Some(cache_read_input_tokens);
-            text_msg.actual_cache_write = Some(cache_creation_input_tokens);
+            let text_msg = Message::assistant_with_usage(
+                text_buffer.clone(),
+                provider_metadata.clone(),
+                thinking_blocks.clone(),
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens,
+                cache_creation_input_tokens,
+            );
             commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
         }
 
@@ -1212,32 +1202,16 @@ async fn execute_tool_calls(
 ) -> bool {
     // Append assistant message with tool_calls
     *total_tool_calls += tool_calls.len() as u32;
-    let assistant_msg = Message {
-        role: Role::Assistant,
-        kind: MessageType::ToolCall,
-        content: text_buffer,
-        tool_call_id: None,
-        tool_calls: Some(tool_calls.to_vec()),
-        skip_context: false,
-        extra_blocks: if thinking_blocks.is_empty() {
-            None
-        } else {
-            Some(thinking_blocks)
-        },
-        estimated_tokens: 0,
-        actual_tokens_input: Some(actual_tokens_input),
-        actual_tokens_output: Some(actual_tokens_output),
-        actual_cache_read: Some(actual_cache_read),
-        actual_cache_write: Some(actual_cache_write),
-        actual_cost: None,
-        provider_metadata: provider_metadata
-            .map(|pm| serde_json::to_value(pm).expect("ProviderMetadata serialization")),
-        tool_call_count: Some(tool_calls.len() as u32),
-        tool_result_is_error: None,
-        tool_result_duration_ms: None,
-        created_at: None,
-        images: Vec::new(),
-    };
+    let assistant_msg = Message::assistant_tool_calls_with_usage(
+        text_buffer,
+        tool_calls.to_vec(),
+        provider_metadata,
+        thinking_blocks,
+        actual_tokens_input,
+        actual_tokens_output,
+        actual_cache_read,
+        actual_cache_write,
+    );
     if commit_message(ctx, sm, sid, tx, "assistant message", assistant_msg)
         .await
         .is_err()
@@ -2046,19 +2020,15 @@ pub async fn run_agent_loop(
                     );
                     // 1. 落盘部分文本（若有），作为被中断的 assistant 消息
                     if !output.text_buffer.is_empty() {
-                        let mut partial = Message::assistant_with_metadata(
+                        let partial = Message::assistant_with_usage(
                             output.text_buffer.clone(),
                             output.provider_metadata.clone(),
+                            output.thinking_blocks.clone(),
+                            output.input_tokens,
+                            output.output_tokens,
+                            output.cache_read_input_tokens,
+                            output.cache_creation_input_tokens,
                         );
-                        partial.extra_blocks = if output.thinking_blocks.is_empty() {
-                            None
-                        } else {
-                            Some(output.thinking_blocks.clone())
-                        };
-                        partial.actual_tokens_input = Some(output.input_tokens);
-                        partial.actual_tokens_output = Some(output.output_tokens);
-                        partial.actual_cache_read = Some(output.cache_read_input_tokens);
-                        partial.actual_cache_write = Some(output.cache_creation_input_tokens);
                         ctx.history.push(partial.clone());
                         if let Err(e) = sm.append_message(&sid, partial) {
                             tracing::warn!(

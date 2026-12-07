@@ -270,3 +270,86 @@ fn test_extract_images_missing_file_skipped() {
     assert_eq!(clean, "图  没了");
     assert!(images.is_empty());
 }
+
+#[test]
+fn test_assistant_with_usage_sets_fields() {
+    let pm = ProviderMetadata {
+        model: "claude-test".to_string(),
+        ..Default::default()
+    };
+    let pm_json = serde_json::to_value(pm.clone()).unwrap();
+    let msg = Message::assistant_with_usage(
+        "hello",
+        Some(pm),
+        vec![serde_json::json!({"type": "thinking", "thinking": "hmm"})],
+        100,
+        50,
+        20,
+        10,
+    );
+    assert_eq!(msg.role, Role::Assistant);
+    assert_eq!(msg.content, "hello");
+    assert_eq!(msg.provider_metadata, Some(pm_json));
+    assert_eq!(msg.actual_tokens_input, Some(100));
+    assert_eq!(msg.actual_tokens_output, Some(50));
+    assert_eq!(msg.actual_cache_read, Some(20));
+    assert_eq!(msg.actual_cache_write, Some(10));
+    assert_eq!(
+        msg.extra_blocks,
+        Some(vec![
+            serde_json::json!({"type": "thinking", "thinking": "hmm"})
+        ])
+    );
+}
+
+#[test]
+fn test_assistant_with_usage_empty_blocks_none() {
+    // 空 thinking_blocks → extra_blocks 保持 None，不产生空数组
+    let msg = Message::assistant_with_usage("hi", None, Vec::new(), 1, 2, 3, 4);
+    assert!(msg.extra_blocks.is_none());
+    assert_eq!(msg.actual_tokens_input, Some(1));
+}
+
+#[test]
+fn test_assistant_tool_calls_with_usage() {
+    let calls = vec![ToolCallRequest {
+        id: "call-1".to_string(),
+        name: "bash".to_string(),
+        arguments: "{}".to_string(),
+    }];
+    let msg = Message::assistant_tool_calls_with_usage(
+        String::new(),
+        calls.clone(),
+        None,
+        Vec::new(),
+        10,
+        20,
+        0,
+        0,
+    );
+    assert_eq!(msg.role, Role::Assistant);
+    assert_eq!(msg.kind, MessageType::ToolCall);
+    assert_eq!(msg.tool_calls.as_ref().unwrap().len(), 1);
+    assert_eq!(msg.tool_call_count, Some(1));
+    assert_eq!(msg.actual_tokens_output, Some(20));
+    assert!(msg.provider_metadata.is_none());
+    assert!(msg.tool_call_id.is_none());
+    assert!(msg.tool_result_is_error.is_none());
+}
+
+#[test]
+fn test_thinking_with_blocks() {
+    let blocks = vec![serde_json::json!({"type": "thinking", "thinking": "raw"})];
+    let msg = Message::thinking_with_blocks("text", blocks.clone());
+    assert_eq!(msg.kind, MessageType::Thinking);
+    assert_eq!(msg.content, "text");
+    assert_eq!(msg.extra_blocks, Some(blocks));
+    // 空 blocks → None（与 assistant_with_usage 一致的退化语义）
+    assert!(
+        Message::thinking_with_blocks("t", Vec::new())
+            .extra_blocks
+            .is_none()
+    );
+    // 普通 thinking 不带 blocks
+    assert!(Message::thinking("t").extra_blocks.is_none());
+}

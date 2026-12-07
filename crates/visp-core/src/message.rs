@@ -282,6 +282,77 @@ impl Message {
         }
     }
 
+    /// 构造 thinking 消息，同时保留原始 thinking blocks
+    ///
+    /// 用于 thinking-only 续轮：该轮没有后续 assistant 消息，raw blocks 必须
+    /// 挂在 thinking 消息自身上，才能在下一轮请求中回传给 API
+    /// （如 DeepSeek 的 `reasoning_content`）。
+    pub fn thinking_with_blocks(
+        content: impl Into<String>,
+        blocks: Vec<serde_json::Value>,
+    ) -> Self {
+        let mut msg = Self::thinking(content);
+        msg.extra_blocks = if blocks.is_empty() {
+            None
+        } else {
+            Some(blocks)
+        };
+        msg
+    }
+
+    /// 构造 assistant 文本消息，附带 provider 元数据与本次请求的 usage
+    ///
+    /// `thinking_blocks` 非空时挂到 `extra_blocks`，随消息回传给 API。
+    #[allow(clippy::too_many_arguments)]
+    pub fn assistant_with_usage(
+        content: impl Into<String>,
+        provider_metadata: Option<ProviderMetadata>,
+        thinking_blocks: Vec<serde_json::Value>,
+        actual_tokens_input: u32,
+        actual_tokens_output: u32,
+        actual_cache_read: u32,
+        actual_cache_write: u32,
+    ) -> Self {
+        let mut msg = Self::assistant_with_metadata(content, provider_metadata);
+        msg.extra_blocks = if thinking_blocks.is_empty() {
+            None
+        } else {
+            Some(thinking_blocks)
+        };
+        msg.actual_tokens_input = Some(actual_tokens_input);
+        msg.actual_tokens_output = Some(actual_tokens_output);
+        msg.actual_cache_read = Some(actual_cache_read);
+        msg.actual_cache_write = Some(actual_cache_write);
+        msg
+    }
+
+    /// 构造带 tool_calls 的 assistant 消息，附带 provider 元数据与本次请求的 usage
+    #[allow(clippy::too_many_arguments)]
+    pub fn assistant_tool_calls_with_usage(
+        content: impl Into<String>,
+        tool_calls: Vec<ToolCallRequest>,
+        provider_metadata: Option<ProviderMetadata>,
+        thinking_blocks: Vec<serde_json::Value>,
+        actual_tokens_input: u32,
+        actual_tokens_output: u32,
+        actual_cache_read: u32,
+        actual_cache_write: u32,
+    ) -> Self {
+        let mut msg = Self::assistant_with_usage(
+            content,
+            provider_metadata,
+            thinking_blocks,
+            actual_tokens_input,
+            actual_tokens_output,
+            actual_cache_read,
+            actual_cache_write,
+        );
+        msg.kind = MessageType::ToolCall;
+        msg.tool_calls = Some(tool_calls.clone());
+        msg.tool_call_count = Some(tool_calls.len() as u32);
+        msg
+    }
+
     pub fn error(content: impl Into<String>) -> Self {
         Self {
             role: Role::System,

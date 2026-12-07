@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::AgentKind;
 use crate::context::NoopTrimmer;
+use crate::message::{MessageType, Role};
 use crate::provider::LlmConfig;
 use futures::stream;
 use serial_test::serial;
