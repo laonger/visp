@@ -6057,3 +6057,148 @@ fn test_mid_stream_continue_message() {
     assert!(with_tools.contains("continue, please"));
     assert!(with_tools.contains("bash"), "should name the dropped tool");
 }
+
+// ===== history 写入入口收敛：commit_message / push_ephemeral =====
+
+/// append_message 必定失败的 SessionStore 替身（其余操作委托给内存实现）
+struct FailingSessionStore {
+    inner: InMemorySessionStore,
+}
+
+impl FailingSessionStore {
+    fn new() -> Self {
+        Self {
+            inner: InMemorySessionStore::new(),
+        }
+    }
+}
+
+impl SessionStore for FailingSessionStore {
+    fn create(&mut self, session: Session) -> Result<(), SessionError> {
+        self.inner.create(session)
+    }
+    fn get(&self, session_id: &str) -> Result<Session, SessionError> {
+        self.inner.get(session_id)
+    }
+    fn list(&self) -> Result<Vec<Session>, SessionError> {
+        self.inner.list()
+    }
+    fn delete(&mut self, session_id: &str) -> Result<(), SessionError> {
+        self.inner.delete(session_id)
+    }
+    fn update(&mut self, session: Session) -> Result<(), SessionError> {
+        self.inner.update(session)
+    }
+    fn get_messages(&self, session_id: &str) -> Result<Vec<Message>, SessionError> {
+        self.inner.get_messages(session_id)
+    }
+    fn get_system_prompt(&self, session_id: &str) -> Result<String, SessionError> {
+        self.inner.get_system_prompt(session_id)
+    }
+    fn append_message(
+        &mut self,
+        session_id: &str,
+        _message: Message,
+    ) -> Result<(), SessionError> {
+        Err(SessionError::NotRunning(session_id.to_string()))
+    }
+    fn list_by_project(&self, project_path: &str) -> Result<Vec<Session>, SessionError> {
+        self.inner.list_by_project(project_path)
+    }
+    fn list_child_sessions(&self, parent_id: &str) -> Result<Vec<Session>, SessionError> {
+        self.inner.list_child_sessions(parent_id)
+    }
+}
+
+/// 入口测试公共设施：创建会话 + AgentLoopContext + 事件通道
+fn entry_harness(
+    store: impl SessionStore + 'static,
+) -> (
+    StdArc<SessionManager>,
+    String,
+    AgentLoopContext,
+    mpsc::Sender<AgentEvent>,
+    mpsc::Receiver<AgentEvent>,
+) {
+    let sm = StdArc::new(SessionManager::new(store));
+    let session = sm
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+    let (global_tx, _global_rx) = mpsc::channel::<Envelope>(16);
+    let permission_rules = StdArc::new(Vec::new());
+    let trimmer: StdArc<dyn ContextTrimmer + Send + Sync> = StdArc::new(NoopTrimmer);
+    let ctx = sm
+        .start_loop(&sid, &trimmer, Some(global_tx), Some(permission_rules))
+        .unwrap();
+    let (tx, rx) = mpsc::channel::<AgentEvent>(64);
+    (sm, sid, ctx, tx, rx)
+}
+
+/// 用例 1：落库成功 → append_message 收到消息、history push、estimated_tokens 非零
+#[tokio::test]
+async fn commit_message_success_pushes_after_persist() {
+    let (sm, sid, mut ctx, tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let res = commit_message(&mut ctx, &sm, &sid, &tx, "user message", Message::user("hello")).await;
+    assert!(res.is_ok());
+    assert_eq!(ctx.history.len(), 1);
+    assert!(ctx.history[0].estimated_tokens > 0, "estimated_tokens 应已赋值");
+    let stored = sm.get_messages(&sid).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].content, "hello");
+}
+
+/// 用例 2：落库失败 → 返回 Err，history 与 store 均不含该消息（两边一致）
+#[tokio::test]
+async fn commit_message_persist_failure_leaves_both_empty() {
+    let (sm, sid, mut ctx, tx, _rx) = entry_harness(FailingSessionStore::new());
+    let res = commit_message(&mut ctx, &sm, &sid, &tx, "user message", Message::user("hello")).await;
+    assert!(res.is_err());
+    assert!(ctx.history.is_empty(), "落库失败时 history 不应含该消息");
+    assert!(
+        sm.get_messages(&sid).unwrap().is_empty(),
+        "落库失败时 store 不应含该消息"
+    );
+}
+
+/// 用例 3：落库失败 → 发出 Error 事件（含 context 语境）且会话状态置 Error
+#[tokio::test]
+async fn commit_message_persist_failure_emits_error_event() {
+    let (sm, sid, mut ctx, tx, mut rx) = entry_harness(FailingSessionStore::new());
+    let _ = commit_message(&mut ctx, &sm, &sid, &tx, "user message", Message::user("hello")).await;
+    let event = rx.recv().await.expect("应发出 Error 事件");
+    let AgentEvent::Error { message, .. } = event else {
+        panic!("expected AgentEvent::Error");
+    };
+    assert!(
+        message.contains("Failed to append user message"),
+        "错误文案应含语境词，实际: {message}"
+    );
+    assert_eq!(sm.get(&sid).unwrap().status, SessionStatus::Error);
+}
+
+/// 用例 4：push_ephemeral → estimated_tokens 非零、入 history
+#[tokio::test]
+async fn push_ephemeral_assigns_estimated_tokens() {
+    let (sm, sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    push_ephemeral(&mut ctx, Message::system("doom warning"));
+    assert_eq!(ctx.history.len(), 1);
+    assert!(ctx.history[0].estimated_tokens > 0, "临时消息也应赋 estimated_tokens");
+}
+
+/// 用例 5：push_ephemeral → 不落库
+#[tokio::test]
+async fn push_ephemeral_does_not_persist() {
+    let (sm, sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    push_ephemeral(&mut ctx, Message::system("continue"));
+    assert!(
+        sm.get_messages(&sid).unwrap().is_empty(),
+        "临时消息不应写入 store"
+    );
+}
+
+// 入口测试所需的模块级导入（agent_loop.rs 未引入，无冲突）
+use crate::context::ContextTrimmer;
+use crate::error::SessionError;
+use crate::session::{InMemorySessionStore, Session, SessionStore};
+use std::path::Path;

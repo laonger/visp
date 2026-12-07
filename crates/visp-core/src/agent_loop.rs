@@ -169,6 +169,54 @@ async fn send_event(
     Ok(())
 }
 
+/// history 写入统一入口（业务消息）：落库先行，成功后才 push 进内存 history。
+///
+/// 收敛此前 12 处内联的「赋 estimated_tokens + push + append_message + 错误
+/// 处理」样板；落库失败时两侧一致（均不含该消息），发出 Error 事件并将会话
+/// 置为 Error 状态，调用方只需映射自身控制流（`?` / `return true` / `return`）。
+///
+/// `context` 为语境词（如 "thinking" / "tool result" / "user message"），
+/// 用于错误文案 `Failed to append {context}`。
+#[allow(dead_code)] // TODO: 步骤 2-4 迁移后移除
+async fn commit_message(
+    ctx: &mut AgentLoopContext,
+    sm: &SessionManager,
+    sid: &str,
+    tx: &mpsc::Sender<AgentEvent>,
+    context: &str,
+    mut msg: Message,
+) -> Result<(), ()> {
+    msg.estimated_tokens = estimate_message_tokens(&msg);
+    if let Err(e) = sm.append_message(sid, msg.clone()) {
+        let _ = send_event(
+            tx,
+            sm,
+            sid,
+            &ctx.global_tx,
+            &ctx.session_id,
+            AgentEvent::Error {
+                code: AgentErrorCode::Internal,
+                message: format!("Failed to append {context}: {e}"),
+            },
+        )
+        .await;
+        let _ = sm.finish_loop(sid, SessionStatus::Error);
+        return Err(());
+    }
+    ctx.history.push(msg);
+    Ok(())
+}
+
+/// history 写入统一入口（临时 steering 消息）：仅入内存 history，不落库。
+///
+/// 适用于 doom-loop 警告、截断续传通知等不应进入持久化历史的提示消息；
+/// 同样补赋 estimated_tokens，保证上下文统计口径一致。
+#[allow(dead_code)] // TODO: 步骤 2-4 迁移后移除
+fn push_ephemeral(ctx: &mut AgentLoopContext, mut msg: Message) {
+    msg.estimated_tokens = estimate_message_tokens(&msg);
+    ctx.history.push(msg);
+}
+
 /// Iteration context produced by setup_iteration
 struct IterationContext {
     messages: Vec<Message>,
