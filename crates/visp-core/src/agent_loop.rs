@@ -855,25 +855,8 @@ async fn handle_stream_result(
 
             // Save thinking as a separate message if present
             if let Some(ref thinking) = thinking_text {
-                let mut thinking_msg = Message::thinking(thinking.clone());
-                thinking_msg.estimated_tokens = estimate_message_tokens(&thinking_msg);
-                ctx.history.push(thinking_msg.clone());
-                if let Err(e) = sm.append_message(sid, thinking_msg) {
-                    send_event(
-                        tx,
-                        sm,
-                        sid,
-                        &ctx.global_tx,
-                        &ctx.session_id,
-                        AgentEvent::Error {
-                            code: AgentErrorCode::Internal,
-                            message: format!("Failed to append thinking message: {e}"),
-                        },
-                    )
-                    .await?;
-                    let _ = sm.finish_loop(sid, SessionStatus::Error);
-                    return Err(());
-                }
+                let thinking_msg = Message::thinking(thinking.clone());
+                commit_message(ctx, sm, sid, tx, "thinking message", thinking_msg).await?;
             }
 
             // Sub-agents cannot reach the user: a [USER_QUERY] marker would never
@@ -902,23 +885,7 @@ async fn handle_stream_result(
                 blocked_msg.actual_tokens_output = Some(output_tokens);
                 blocked_msg.actual_cache_read = Some(cache_read_input_tokens);
                 blocked_msg.actual_cache_write = Some(cache_creation_input_tokens);
-                ctx.history.push(blocked_msg.clone());
-                if let Err(e) = sm.append_message(sid, blocked_msg) {
-                    send_event(
-                        tx,
-                        sm,
-                        sid,
-                        &ctx.global_tx,
-                        &ctx.session_id,
-                        AgentEvent::Error {
-                            code: AgentErrorCode::Internal,
-                            message: format!("Failed to append assistant message: {e}"),
-                        },
-                    )
-                    .await?;
-                    let _ = sm.finish_loop(sid, SessionStatus::Error);
-                    return Err(());
-                }
+                commit_message(ctx, sm, sid, tx, "assistant message", blocked_msg).await?;
 
                 // Terminate as a normal final answer: the orchestrator only
                 // resolves the parent's delegation on `Done`, so send it here.
@@ -966,23 +933,7 @@ async fn handle_stream_result(
                 text_msg.actual_tokens_output = Some(output_tokens);
                 text_msg.actual_cache_read = Some(cache_read_input_tokens);
                 text_msg.actual_cache_write = Some(cache_creation_input_tokens);
-                ctx.history.push(text_msg.clone());
-                if let Err(e) = sm.append_message(sid, text_msg) {
-                    send_event(
-                        tx,
-                        sm,
-                        sid,
-                        &ctx.global_tx,
-                        &ctx.session_id,
-                        AgentEvent::Error {
-                            code: AgentErrorCode::Internal,
-                            message: format!("Failed to append assistant message: {e}"),
-                        },
-                    )
-                    .await?;
-                    let _ = sm.finish_loop(sid, SessionStatus::Error);
-                    return Err(());
-                }
+                commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
             }
 
             // Send UserQuery event
@@ -1155,24 +1106,7 @@ async fn handle_stream_result(
                 // Preserve the raw thinking blocks in extra_blocks so they can be
                 // passed back to the API (DeepSeek requires reasoning_content).
                 thinking_msg.extra_blocks = Some(thinking_blocks.clone());
-                thinking_msg.estimated_tokens = estimate_message_tokens(&thinking_msg);
-                ctx.history.push(thinking_msg.clone());
-                if let Err(e) = sm.append_message(sid, thinking_msg) {
-                    send_event(
-                        tx,
-                        sm,
-                        sid,
-                        &ctx.global_tx,
-                        &ctx.session_id,
-                        AgentEvent::Error {
-                            code: AgentErrorCode::Internal,
-                            message: format!("Failed to append thinking message: {e}"),
-                        },
-                    )
-                    .await?;
-                    let _ = sm.finish_loop(sid, SessionStatus::Error);
-                    return Err(());
-                }
+                commit_message(ctx, sm, sid, tx, "thinking message", thinking_msg).await?;
             }
             return Ok(StreamDecision::ThinkingOnly);
         }
@@ -1180,25 +1114,8 @@ async fn handle_stream_result(
         let thinking_text = extract_thinking_text(thinking_blocks);
 
         if let Some(ref thinking) = thinking_text {
-            let mut thinking_msg = Message::thinking(thinking.clone());
-            thinking_msg.estimated_tokens = estimate_message_tokens(&thinking_msg);
-            ctx.history.push(thinking_msg.clone());
-            if let Err(e) = sm.append_message(sid, thinking_msg) {
-                send_event(
-                    tx,
-                    sm,
-                    sid,
-                    &ctx.global_tx,
-                    &ctx.session_id,
-                    AgentEvent::Error {
-                        code: AgentErrorCode::Internal,
-                        message: format!("Failed to append thinking message: {e}"),
-                    },
-                )
-                .await?;
-                let _ = sm.finish_loop(sid, SessionStatus::Error);
-                return Err(());
-            }
+            let thinking_msg = Message::thinking(thinking.clone());
+            commit_message(ctx, sm, sid, tx, "thinking message", thinking_msg).await?;
         }
 
         if !text_buffer.is_empty() {
@@ -1213,23 +1130,7 @@ async fn handle_stream_result(
             text_msg.actual_tokens_output = Some(output_tokens);
             text_msg.actual_cache_read = Some(cache_read_input_tokens);
             text_msg.actual_cache_write = Some(cache_creation_input_tokens);
-            ctx.history.push(text_msg.clone());
-            if let Err(e) = sm.append_message(sid, text_msg) {
-                send_event(
-                    tx,
-                    sm,
-                    sid,
-                    &ctx.global_tx,
-                    &ctx.session_id,
-                    AgentEvent::Error {
-                        code: AgentErrorCode::Internal,
-                        message: format!("Failed to append assistant message: {e}"),
-                    },
-                )
-                .await?;
-                let _ = sm.finish_loop(sid, SessionStatus::Error);
-                return Err(());
-            }
+            commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
         }
 
         if is_token_limit && !text_buffer.is_empty() {
@@ -1337,23 +1238,10 @@ async fn execute_tool_calls(
         created_at: None,
         images: Vec::new(),
     };
-    assistant_msg.estimated_tokens = estimate_message_tokens(&assistant_msg);
-    ctx.history.push(assistant_msg.clone());
-    if let Err(e) = sm.append_message(sid, assistant_msg) {
-        let _ = send_event(
-            tx,
-            sm,
-            sid,
-            &ctx.global_tx,
-            &ctx.session_id,
-            AgentEvent::Error {
-                code: AgentErrorCode::Internal,
-                message: format!("Failed to append assistant message: {e}"),
-            },
-        )
-        .await;
-        // Send failure is acceptable here (best-effort), but mark error
-        let _ = sm.finish_loop(sid, SessionStatus::Error);
+    if commit_message(ctx, sm, sid, tx, "assistant message", assistant_msg)
+        .await
+        .is_err()
+    {
         return true; // fatal
     }
 
