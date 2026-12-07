@@ -1212,7 +1212,7 @@ async fn execute_tool_calls(
 ) -> bool {
     // Append assistant message with tool_calls
     *total_tool_calls += tool_calls.len() as u32;
-    let mut assistant_msg = Message {
+    let assistant_msg = Message {
         role: Role::Assistant,
         kind: MessageType::ToolCall,
         content: text_buffer,
@@ -1712,21 +1712,10 @@ async fn execute_tool_calls(
             Message::tool_with_duration(tr.result.content.as_str(), &tr.call_id, tr.duration_ms);
         // 记录工具执行是否出错，持久化到 message 表的 tool_result_is_error 字段
         tool_msg.tool_result_is_error = Some(tr.result.is_error);
-        ctx.history.push(tool_msg.clone());
-        if let Err(e) = sm.append_message(sid, tool_msg) {
-            let _ = send_event(
-                tx,
-                sm,
-                sid,
-                &ctx.global_tx,
-                &ctx.session_id,
-                AgentEvent::Error {
-                    code: AgentErrorCode::Internal,
-                    message: format!("Failed to append tool result: {e}"),
-                },
-            )
-            .await;
-            let _ = sm.finish_loop(sid, SessionStatus::Error);
+        if commit_message(ctx, sm, sid, tx, "tool result", tool_msg)
+            .await
+            .is_err()
+        {
             return true; // fatal
         }
 
@@ -1906,23 +1895,12 @@ pub async fn run_agent_loop(
         cleanup_orphan_tool_uses(&mut ctx.history);
 
         // 1. Append user message to session store and local history
-        if let Err(e) = sm.append_message(&sid, user_message.clone()) {
-            let _ = send_event(
-                &tx,
-                &sm,
-                &sid,
-                &ctx.global_tx,
-                &ctx.session_id,
-                AgentEvent::Error {
-                    code: AgentErrorCode::Internal,
-                    message: format!("Failed to append user message: {e}"),
-                },
-            )
-            .await;
-            let _ = sm.finish_loop(&sid, SessionStatus::Error);
+        if commit_message(&mut ctx, &sm, &sid, &tx, "user message", user_message)
+            .await
+            .is_err()
+        {
             return;
         }
-        ctx.history.push(user_message);
 
         let mut total_tool_calls: u32 = 0;
         let mut iteration: u32 = 1;
@@ -2094,21 +2072,10 @@ pub async fn run_agent_loop(
                     //    提示 LLM 重新发起）
                     let continue_msg =
                         Message::user(mid_stream_continue_message(&output.tool_calls));
-                    ctx.history.push(continue_msg.clone());
-                    if let Err(e) = sm.append_message(&sid, continue_msg) {
-                        let _ = send_event(
-                            &tx,
-                            &sm,
-                            &sid,
-                            &ctx.global_tx,
-                            &ctx.session_id,
-                            AgentEvent::Error {
-                                code: AgentErrorCode::Internal,
-                                message: format!("Failed to append continue message: {e}"),
-                            },
-                        )
-                        .await;
-                        let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                    if commit_message(&mut ctx, &sm, &sid, &tx, "continue message", continue_msg)
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                     // 3. UI 提示连接中断、正在续传
@@ -2219,21 +2186,10 @@ pub async fn run_agent_loop(
                     } else {
                         Message::user(query_result.text)
                     };
-                    ctx.history.push(user_msg.clone());
-                    if let Err(e) = sm.append_message(&sid, user_msg) {
-                        let _ = send_event(
-                            &tx,
-                            &sm,
-                            &sid,
-                            &ctx.global_tx,
-                            &ctx.session_id,
-                            AgentEvent::Error {
-                                code: AgentErrorCode::Internal,
-                                message: format!("Failed to append user message: {e}"),
-                            },
-                        )
-                        .await;
-                        let _ = sm.finish_loop(&sid, SessionStatus::Error);
+                    if commit_message(&mut ctx, &sm, &sid, &tx, "user message", user_msg)
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                     // 非 thinking-only 的轮次：清零连续计数。
