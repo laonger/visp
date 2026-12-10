@@ -33,6 +33,7 @@ fn result_frame(outcome: ToolOutcome) -> AgentEventFrame {
         content: "out".to_string(),
         is_error: outcome.into_is_error(),
         outcome,
+        message_id: 0,
     })
 }
 

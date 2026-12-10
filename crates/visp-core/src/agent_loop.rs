@@ -124,11 +124,13 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
             content,
             is_error,
             outcome: _,
+            message_id,
         } => Some(AgentMessage::ToolCallResult {
             call_id: call_id.clone(),
             tool_name: tool_name.clone(),
             content: content.clone(),
             is_error: *is_error,
+            message_id: *message_id,
         }),
         AgentEvent::UserQuery { .. } => None, // 不转发：AgentMessage::UserQuery 生产不可达
         AgentEvent::PreToolUse { .. } => None, // 不产出：仅为 hook 事实，无对应 AgentMessage
@@ -184,7 +186,10 @@ async fn commit_message(
     mut msg: Message,
 ) -> Result<(), ()> {
     // 业务消息统一在此分配运行态 message_id（落库与内存 history 一致）。
-    msg.message_id = ctx.next_message_id();
+    // 工具结果消息在派发时已预分配 id（事件需先行携带），此时直接沿用。
+    if msg.message_id == 0 {
+        msg.message_id = ctx.next_message_id();
+    }
     msg.estimated_tokens = estimate_message_tokens(&msg);
     if let Err(e) = sm.append_message(sid, msg.clone()) {
         let _ = send_event(
@@ -1358,6 +1363,11 @@ async fn execute_tool_calls(
     let tool_ids: Vec<String> = tool_calls.iter().map(|tc| tc.id.clone()).collect();
     let langfuse_enabled = cfg.langfuse_enabled;
 
+    // 预分配工具结果消息 id：结果在全部任务结束后才落库，但 ToolCallResult 事件
+    // 需在执行时即携带该消息的运行态 id（供上层索引/审计），故按调用顺序预留；
+    // 落库时直接复用（见下方 append 循环），避免事件与消息 id 不一致。
+    let reserved_message_ids: Vec<u64> = tool_calls.iter().map(|_| ctx.next_message_id()).collect();
+
     for (i, tc) in tool_calls.iter().enumerate() {
         // Regular tool execution
         let tx = tx.clone();
@@ -1371,6 +1381,8 @@ async fn execute_tool_calls(
         let permissions = ctx.permission_rules.clone();
         let bash_confirm_mode = ctx.bash_confirm_mode;
         let sid2 = sid.to_string();
+        // 该工具结果消息的预分配 id（与下方落库保持一致）
+        let message_id = reserved_message_ids[i];
         let tool_visp_trace_id = visp_trace_id.to_string();
         let tool_iter_span_w3c_id = iter_span_w3c_id.to_string();
 
@@ -1424,6 +1436,7 @@ async fn execute_tool_calls(
                         tool_name: tc.name.clone(),
                         content: "Cancelled".into(),
                         is_error: true,
+                        message_id,
                     });
                     let _ = tx
                         .send(AgentEvent::ToolCallResult {
@@ -1432,6 +1445,7 @@ async fn execute_tool_calls(
                             content: "Cancelled".into(),
                             outcome,
                             is_error: outcome.into_is_error(),
+                            message_id,
                         })
                         .await;
                     return result;
@@ -1475,6 +1489,7 @@ async fn execute_tool_calls(
                         tool_name: tc.name.clone(),
                         content: result.content.clone(),
                         is_error: result.is_error,
+                        message_id,
                     });
                     let _ = tx
                         .send(AgentEvent::ToolCallResult {
@@ -1483,6 +1498,7 @@ async fn execute_tool_calls(
                             content: result.content.clone(),
                             outcome,
                             is_error: outcome.into_is_error(),
+                            message_id,
                         })
                         .await;
                     return ToolExecResult {
@@ -1549,6 +1565,7 @@ async fn execute_tool_calls(
                                 tool_name: tc.name.clone(),
                                 content: result.content.clone(),
                                 is_error: result.is_error,
+                                message_id,
                             });
                             let _ = tx
                                 .send(AgentEvent::ToolCallResult {
@@ -1557,6 +1574,7 @@ async fn execute_tool_calls(
                                     content: result.content.clone(),
                                     outcome,
                                     is_error: outcome.into_is_error(),
+                                    message_id,
                                 })
                                 .await;
                             return ToolExecResult {
@@ -1606,6 +1624,7 @@ async fn execute_tool_calls(
                             tool_name: tc.name.clone(),
                             content: result.content.clone(),
                             is_error: result.is_error,
+                            message_id,
                         });
                         let _ = tx
                             .send(AgentEvent::ToolCallResult {
@@ -1614,6 +1633,7 @@ async fn execute_tool_calls(
                                 content: result.content.clone(),
                                 outcome,
                                 is_error: outcome.into_is_error(),
+                                message_id,
                             })
                             .await;
                         return ToolExecResult {
@@ -1689,6 +1709,7 @@ async fn execute_tool_calls(
                     tool_name: tc.name.clone(),
                     content: result.content.clone(),
                     is_error: result.is_error,
+                    message_id,
                 });
                 let _ = tx
                     .send(AgentEvent::ToolCallResult {
@@ -1697,6 +1718,7 @@ async fn execute_tool_calls(
                         content: result.content.clone(),
                         outcome,
                         is_error: outcome.into_is_error(),
+                        message_id,
                     })
                     .await;
 
@@ -1760,6 +1782,8 @@ async fn execute_tool_calls(
         tool_msg.tool_name = tool_name_by_id
             .get(tr.call_id.as_str())
             .map(|n| n.to_string());
+        // 复用派发前预分配的 id，保证 ToolCallResult 事件与落库消息指向同一条。
+        tool_msg.message_id = reserved_message_ids.get(tr.index).copied().unwrap_or(0);
         // 记录工具执行是否出错，持久化到 message 表的 tool_result_is_error 字段
         tool_msg.tool_result_is_error = Some(tr.result.is_error);
         if commit_message(ctx, sm, sid, tx, "tool result", tool_msg)

@@ -131,6 +131,9 @@ pub enum AgentEvent {
         is_error: bool,
         /// 结果分类（`is_error` 由此单一映射，见 `ToolOutcome::into_is_error`）
         outcome: ToolOutcome,
+        /// 对应 history 中该 tool 结果消息的运行态 id，供上层索引/审计使用。
+        /// 0 表示该事件没有对应的落库消息（如任务被整体取消）。
+        message_id: u64,
     },
     /// 工具即将执行（审批通过后、真实执行前）。
     ///
@@ -223,6 +226,8 @@ pub enum AgentMessage {
         tool_name: String,
         content: String,
         is_error: bool,
+        /// 对应 history 中该 tool 结果消息的运行态 id，供上层索引/审计使用。
+        message_id: u64,
     },
     UserQuery {
         query_id: String,

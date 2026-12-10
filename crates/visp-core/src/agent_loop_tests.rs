@@ -4641,9 +4641,13 @@ async fn test_empty_arguments_normalized_for_parameterless_tool() {
         events.push(e);
     }
     let mut found_ok = false;
+    let mut result_message_id = None;
     for e in &events {
         if let AgentEvent::ToolCallResult {
-            content, is_error, ..
+            content,
+            is_error,
+            message_id,
+            ..
         } = e
         {
             assert!(
@@ -4651,10 +4655,29 @@ async fn test_empty_arguments_normalized_for_parameterless_tool() {
                 "empty-arguments call on a parameterless tool must succeed, got error: {content}"
             );
             assert_eq!(content, "ok");
+            result_message_id = Some(*message_id);
             found_ok = true;
         }
     }
     assert!(found_ok, "expected a ToolCallResult event");
+
+    // 事件透传的 message_id 必须与落库的工具结果消息一致（索引据此关联）。
+    let stored_id = session_mgr
+        .get_messages(&sid)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("call_empty_1"))
+        .expect("tool result message should be persisted")
+        .message_id;
+    assert!(
+        stored_id > 0,
+        "tool result message must carry an assigned id"
+    );
+    assert_eq!(
+        result_message_id,
+        Some(stored_id),
+        "ToolCallResult event message_id must match the persisted tool message"
+    );
 }
 
 /// Regression: a stream that ends normally (UsageInfo + Done) but carries
@@ -5574,6 +5597,7 @@ async fn test_permission_gate_emits_tool_result_event_on_denial() {
             content,
             is_error,
             outcome,
+            ..
         } if tool_name == "bash" => Some((call_id.clone(), content.clone(), *is_error, *outcome)),
         _ => None,
     });
