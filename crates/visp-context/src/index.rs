@@ -10,6 +10,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::RwLock;
 
+use visp_core::message::{Message, Role};
+
 /// 索引条目 id（从 1 开始自增）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId(pub u64);
@@ -110,8 +112,7 @@ struct IndexInner {
     fingerprint_index: HashMap<u64, Vec<EntryId>>,
     current_revision: u64,
     next_entry_id: u64,
-    /// 会话恢复重建时用于分配消息序号（3c）。
-    #[allow(dead_code)]
+    /// 会话恢复重建时记录已消费历史位置的上界。
     next_message_seq: u64,
 }
 
@@ -123,6 +124,81 @@ impl IndexInner {
     }
 }
 
+/// 根据一次工具输出建立索引条目并维护各反向索引。
+///
+/// `created_revision` 由调用方决定（实时事件为当前 revision，会话恢复为 0）；
+/// `supersede_duplicates` 为 false 时不做同 revision 指纹去重（恢复路径全保留 Active）。
+fn insert_entry(
+    inner: &mut IndexInner,
+    message_id: u64,
+    tool_name: &str,
+    arguments_json: &str,
+    output: &str,
+    created_revision: u64,
+    supersede_duplicates: bool,
+) -> EntryId {
+    let analysis = analyze(tool_name, arguments_json, output);
+    let fingerprint = analysis
+        .canonical_args
+        .as_ref()
+        .map(|canonical| hash_text(&format!("{tool_name}|{canonical}|{output}")));
+    let prunable = analysis.resource.is_some();
+    let is_query = matches!(analysis.resource, Some(ResourceRef::Query { .. }));
+
+    let id = inner.next_id();
+
+    if let Some(fp) = fingerprint {
+        // 同 revision 内相同指纹 → 旧查询条目 Superseded（命令类不可被去重剪裁）。
+        if supersede_duplicates && is_query {
+            let old_ids = inner
+                .fingerprint_index
+                .get(&fp)
+                .cloned()
+                .unwrap_or_default();
+            for old_id in old_ids {
+                if let Some(old) = inner.entries.get_mut(&old_id)
+                    && old.state == EntryState::Active
+                    && old.created_revision == created_revision
+                {
+                    old.state = EntryState::Superseded;
+                    old.superseded_by = Some(id);
+                }
+            }
+        }
+        inner.fingerprint_index.entry(fp).or_default().push(id);
+    }
+
+    if let Some(ResourceRef::File {
+        path, version_hash, ..
+    }) = &analysis.resource
+    {
+        inner.path_versions.insert(path.clone(), *version_hash);
+        inner.path_entries.entry(path.clone()).or_default().push(id);
+    }
+
+    // write/edit 成功后的路径版本登记（version_hash 取该次输出内容 hash）。
+    if let Some(path) = &analysis.write_path {
+        inner.path_versions.insert(path.clone(), hash_text(output));
+    }
+
+    inner.entries.insert(
+        id,
+        ContextEntry {
+            id,
+            state: EntryState::Active,
+            resource: analysis.resource,
+            message_id,
+            tool_name: tool_name.to_string(),
+            created_revision,
+            last_write_revision: None,
+            superseded_by: None,
+            fingerprint,
+            prunable,
+        },
+    );
+    id
+}
+
 impl ContextIndex {
     pub fn new() -> Self {
         Self {
@@ -131,6 +207,56 @@ impl ContextIndex {
                 ..IndexInner::default()
             }),
         }
+    }
+
+    /// 从会话历史重建索引（保守初始化）。
+    ///
+    /// 遍历 assistant 消息的 `tool_calls` 与后续 tool 结果消息（按 `tool_call_id` 配对）
+    /// 反解参数重建条目。所有条目 `created_revision = 0` 且状态为 `Active`，
+    /// `current_revision = 0`，恢复后首轮不会误标 Stale；`Pruned` 状态不持久化。
+    pub fn rebuild(history: &[Message]) -> Self {
+        let index = Self::new();
+
+        let mut calls: HashMap<String, (String, String)> = HashMap::new();
+        for message in history {
+            if let Some(tool_calls) = &message.tool_calls {
+                for call in tool_calls {
+                    calls.insert(call.id.clone(), (call.name.clone(), call.arguments.clone()));
+                }
+            }
+        }
+
+        let mut inner = index.write();
+        for (position, message) in history.iter().enumerate() {
+            if message.role != Role::Tool {
+                continue;
+            }
+            let Some(call_id) = &message.tool_call_id else {
+                continue;
+            };
+            let Some((tool_name, arguments)) = calls.get(call_id) else {
+                continue;
+            };
+            // 优先使用消息自身的稳定 id；旧数据/构造消息缺少 id（0）时用历史位置兜底。
+            let message_id = if message.message_id != 0 {
+                message.message_id
+            } else {
+                position as u64 + 1
+            };
+            inner.next_message_seq = inner.next_message_seq.max(message_id + 1);
+            insert_entry(
+                &mut inner,
+                message_id,
+                tool_name,
+                arguments,
+                &message.content,
+                0,
+                false,
+            );
+        }
+        inner.current_revision = 0;
+        drop(inner);
+        index
     }
 
     /// 当前工作区 revision。
@@ -251,65 +377,17 @@ impl ContextIndex {
         arguments_json: &str,
         output: &str,
     ) {
-        let analysis = analyze(tool_name, arguments_json, output);
-        let fingerprint = analysis
-            .canonical_args
-            .as_ref()
-            .map(|canonical| hash_text(&format!("{tool_name}|{canonical}|{output}")));
-        let prunable = analysis.resource.is_some();
-        let is_query = matches!(analysis.resource, Some(ResourceRef::Query { .. }));
-
         let mut inner = self.write();
-        let id = inner.next_id();
         let created_revision = inner.current_revision;
-
-        if let Some(fp) = fingerprint {
-            // 同 revision 内相同指纹 → 旧查询条目 Superseded（命令类不可被去重剪裁）。
-            if is_query {
-                let old_ids = inner
-                    .fingerprint_index
-                    .get(&fp)
-                    .cloned()
-                    .unwrap_or_default();
-                for old_id in old_ids {
-                    if let Some(old) = inner.entries.get_mut(&old_id)
-                        && old.state == EntryState::Active
-                        && old.created_revision == created_revision
-                    {
-                        old.state = EntryState::Superseded;
-                        old.superseded_by = Some(id);
-                    }
-                }
-            }
-            inner.fingerprint_index.entry(fp).or_default().push(id);
-        }
-
-        if let Some(ResourceRef::File {
-            path, version_hash, ..
-        }) = &analysis.resource
-        {
-            inner.path_versions.insert(path.clone(), *version_hash);
-            inner.path_entries.entry(path.clone()).or_default().push(id);
-        }
-
-        // write/edit 成功后的路径版本登记（version_hash 取该次输出内容 hash）。
-        if let Some(path) = &analysis.write_path {
-            inner.path_versions.insert(path.clone(), hash_text(output));
-        }
-
-        let entry = ContextEntry {
-            id,
-            state: EntryState::Active,
-            resource: analysis.resource,
+        insert_entry(
+            &mut inner,
             message_id,
-            tool_name: tool_name.to_string(),
-            created_revision: inner.current_revision,
-            last_write_revision: None,
-            superseded_by: None,
-            fingerprint,
-            prunable,
-        };
-        inner.entries.insert(id, entry);
+            tool_name,
+            arguments_json,
+            output,
+            created_revision,
+            true,
+        );
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, IndexInner> {

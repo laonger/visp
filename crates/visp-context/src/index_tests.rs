@@ -328,3 +328,139 @@ fn readonly_tool_completion_does_not_bump_revision() {
     assert_eq!(index.len(), 7);
     assert_eq!(index.current_revision().0, 0, "只读工具不递增 revision");
 }
+
+// ---- 会话恢复重建（3c） ----
+
+fn tool_call(id: &str, name: &str, arguments: &str) -> Message {
+    visp_core::message::Message::tool_call(vec![visp_core::message::ToolCallRequest {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+    }])
+}
+
+fn tool_result(output: &str, call_id: &str, message_id: u64) -> Message {
+    let mut message = Message::tool(output, call_id);
+    message.message_id = message_id;
+    message
+}
+
+fn read_edit_read_history() -> Vec<Message> {
+    vec![
+        tool_call("c1", "read_file", r#"{"path":"src/a.rs"}"#),
+        tool_result("v1", "c1", 1),
+        tool_call("c2", "edit_file", r#"{"path":"src/a.rs"}"#),
+        tool_result("v2-edited", "c2", 3),
+        tool_call("c3", "read_file", r#"{"path":"src/a.rs"}"#),
+        tool_result("v3", "c3", 5),
+    ]
+}
+
+#[test]
+fn rebuild_recovers_entries_and_version_relationships() {
+    let index = ContextIndex::rebuild(&read_edit_read_history());
+
+    assert_eq!(index.len(), 3);
+    let read_ids = index.entries_for_path("src/a.rs");
+    assert_eq!(read_ids.len(), 2, "两次 read_file 都应重建");
+
+    let first = index.entry(read_ids[0]).expect("第一次读取应存在");
+    let second = index.entry(read_ids[1]).expect("第二次读取应存在");
+    match (&first.resource, &second.resource) {
+        (
+            Some(ResourceRef::File {
+                version_hash: v1, ..
+            }),
+            Some(ResourceRef::File {
+                version_hash: v3, ..
+            }),
+        ) => {
+            assert_eq!(*v1, hash_text("v1"));
+            assert_eq!(*v3, hash_text("v3"));
+            assert_ne!(v1, v3, "edit 前后的读取版本应不同");
+        }
+        other => panic!("应为两次 File 读取，实际为 {other:?}"),
+    }
+
+    // edit 条目本身不可剪裁，但会触发路径版本登记。
+    let edit = index
+        .entry(index.entries_for_message(3)[0])
+        .expect("edit 条目应存在");
+    assert_eq!(edit.tool_name, "edit_file");
+    assert!(edit.resource.is_none());
+    assert!(!edit.prunable);
+
+    // 最后一次读取重新登记了路径版本。
+    assert_eq!(index.path_version("src/a.rs"), Some(hash_text("v3")));
+}
+
+#[test]
+fn rebuild_edit_registers_path_version() {
+    let history = vec![
+        tool_call("c1", "read_file", r#"{"path":"src/a.rs"}"#),
+        tool_result("v1", "c1", 1),
+        tool_call("c2", "write_file", r#"{"path":"src/a.rs"}"#),
+        tool_result("v2-written", "c2", 3),
+    ];
+    let index = ContextIndex::rebuild(&history);
+
+    // 没有后续读取时，路径版本来自 write 的输出内容。
+    assert_eq!(
+        index.path_version("src/a.rs"),
+        Some(hash_text("v2-written"))
+    );
+    let read = index
+        .entry(index.entries_for_message(1)[0])
+        .expect("读取条目应存在");
+    match read.resource {
+        Some(ResourceRef::File { version_hash, .. }) => {
+            assert_eq!(version_hash, hash_text("v1"));
+        }
+        other => panic!("应为 File 资源，实际为 {other:?}"),
+    }
+}
+
+#[test]
+fn rebuild_starts_at_revision_zero() {
+    let index = ContextIndex::rebuild(&read_edit_read_history());
+
+    assert_eq!(index.current_revision().0, 0);
+    for entry in index.entries() {
+        assert_eq!(entry.created_revision, 0, "恢复后首轮不应误标 Stale");
+        assert_eq!(entry.last_write_revision, None);
+    }
+}
+
+#[test]
+fn rebuild_argument_parse_failure_degrades() {
+    let history = vec![
+        tool_call("c1", "grep", "not json"),
+        tool_result("whatever", "c1", 1),
+        tool_call("c2", "read_file", r#"{"path":"src/a.rs"}"#),
+        tool_result("content", "c2", 3),
+    ];
+    let index = ContextIndex::rebuild(&history);
+
+    assert_eq!(index.len(), 2);
+    let degraded = index
+        .entry(index.entries_for_message(1)[0])
+        .expect("降级条目应存在");
+    assert!(degraded.resource.is_none());
+    assert!(degraded.fingerprint.is_none());
+    assert!(!degraded.prunable);
+
+    let normal = index
+        .entry(index.entries_for_message(3)[0])
+        .expect("正常条目应存在");
+    assert!(normal.prunable);
+}
+
+#[test]
+fn rebuilt_entries_are_all_active() {
+    let index = ContextIndex::rebuild(&read_edit_read_history());
+
+    for entry in index.entries() {
+        assert_eq!(entry.state, EntryState::Active);
+        assert_eq!(entry.superseded_by, None);
+    }
+}
