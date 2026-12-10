@@ -1,5 +1,6 @@
 pub mod aliyun;
 pub mod anthropic;
+pub mod error;
 pub mod factory;
 pub(crate) mod image_util;
 pub mod mock;

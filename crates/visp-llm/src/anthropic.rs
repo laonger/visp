@@ -11,6 +11,7 @@ use visp_core::provider::{ChatEvent, LlmProvider};
 use visp_observability::{LangfuseSpanConfig, init_span};
 
 use crate::anthropic::profile::{AnthropicCompatProfile, CacheMarkerStrategy};
+use crate::error::classify_api_error;
 use crate::image_util;
 use crate::util::{build_client, parse_retry_after};
 
@@ -861,10 +862,9 @@ impl LlmProvider for AnthropicProvider {
                 tracing::error!(target: "gen_ai.client.error", error_type = "api_error", status = status.as_u16(), "API error");
             });
             let body_text = response.text().await.unwrap_or_default();
-            Err(LlmError::Api {
-                status: status.as_u16(),
-                message: parse_error_message(&body_text),
-            })
+            // message 先按信封解析（保持既有行为），溢出判定基于解析后的文案
+            let message = parse_error_message(&body_text);
+            Err(classify_api_error(provider_name, status.as_u16(), &message))
         }
     }
 }

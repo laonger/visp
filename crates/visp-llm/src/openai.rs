@@ -11,6 +11,7 @@ use visp_core::message::{Message, MessageType, Role, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 use visp_observability::{LangfuseSpanConfig, init_span};
 
+use crate::error::classify_api_error;
 use crate::image_util;
 use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
 use crate::openai::usage::{RawUsage, UsageAccumulator};
@@ -1686,10 +1687,11 @@ impl LlmProvider for OpenAiProvider {
                 span.in_scope(|| {
                     tracing::error!(target: "gen_ai.client.error", error_type = "api_error", status = status.as_u16(), degraded, "API error");
                 });
-                return Err(LlmError::Api {
-                    status: status.as_u16(),
-                    message: body_text,
-                });
+                return Err(classify_api_error(
+                    provider_name,
+                    status.as_u16(),
+                    &body_text,
+                ));
             }
         }
 
@@ -1735,10 +1737,11 @@ impl LlmProvider for OpenAiProvider {
                 tracing::error!(target: "gen_ai.client.error", error_type = "api_error", status = status.as_u16(), degraded, "API error");
             });
             let body_text = response.text().await.unwrap_or_default();
-            Err(LlmError::Api {
-                status: status.as_u16(),
-                message: body_text,
-            })
+            Err(classify_api_error(
+                provider_name,
+                status.as_u16(),
+                &body_text,
+            ))
         }
     }
 }

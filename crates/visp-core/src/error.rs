@@ -37,6 +37,10 @@ pub enum LlmError {
     #[error("API error (status {status}): {message}")]
     Api { status: u16, message: String },
 
+    /// 上下文溢出：prompt 超出模型上下文窗口（provider 与原始错误摘要保留在字段中）
+    #[error("Context overflow ({provider}): {message}")]
+    ContextOverflow { provider: String, message: String },
+
     #[error("Stream error: {0}")]
     Stream(String),
 

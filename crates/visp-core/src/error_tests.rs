@@ -37,3 +37,20 @@ fn test_agent_error_code_display() {
         assert_eq!(code.to_string(), expected);
     }
 }
+
+#[test]
+fn test_context_overflow_display_contains_provider_and_message() {
+    let err = LlmError::ContextOverflow {
+        provider: "anthropic".into(),
+        message: "prompt is too long: 210000 tokens > 200000 maximum".into(),
+    };
+    let text = err.to_string();
+    assert!(
+        text.contains("anthropic"),
+        "display 应包含 provider: {text}"
+    );
+    assert!(
+        text.contains("prompt is too long"),
+        "display 应包含原始信息: {text}"
+    );
+}

@@ -151,10 +151,11 @@ impl AliyunProvider {
         let status = response.status();
         if !status.is_success() {
             let body_text = response.text().await.unwrap_or_default();
-            return Err(LlmError::Api {
-                status: status.as_u16(),
-                message: format!("Image generation API error: {}", body_text),
-            });
+            return Err(classify_api_error(
+                "aliyun",
+                status.as_u16(),
+                &format!("Image generation API error: {}", body_text),
+            ));
         }
 
         let resp_json: serde_json::Value = response.json().await.map_err(|e| LlmError::Api {
