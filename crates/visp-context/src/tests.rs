@@ -175,69 +175,7 @@ fn test_find_tail_start_empty() {
     assert_eq!(find_tail_start(&history, 2), 0);
 }
 
-// ---- 4: drop_old_turns ----
-
-#[test]
-fn test_drop_old_turns_empty() {
-    let result = drop_old_turns(&[], 1000, 8000);
-    assert!(result.is_empty());
-}
-
-#[test]
-fn test_drop_old_turns_all_fit() {
-    let history = vec![
-        Message::user("u1"),
-        Message::assistant("a1"),
-        Message::user("u2"),
-        Message::assistant("a2"),
-    ];
-    let result = drop_old_turns(&history, 1000, 8000);
-    assert_eq!(result.len(), 4);
-    assert_eq!(result[0], Message::user("u1"));
-    assert_eq!(result[1], Message::assistant("a1"));
-    assert_eq!(result[2], Message::user("u2"));
-    assert_eq!(result[3], Message::assistant("a2"));
-}
-
-#[test]
-fn test_drop_old_turns_drop_one_turn() {
-    // budget=4 drops [U1,A1] (~4 tokens), leaving [U2,A2] (~4 tokens) which fits
-    let history = vec![
-        Message::user("u1"),
-        Message::assistant("a1"),
-        Message::user("u2"),
-        Message::assistant("a2"),
-    ];
-    let result = drop_old_turns(&history, 4, 8000);
-    assert_eq!(result.len(), 2);
-    assert_eq!(result[0], Message::user("u2"));
-    assert_eq!(result[1], Message::assistant("a2"));
-}
-
-#[test]
-fn test_drop_old_turns_budget_zero() {
-    // Can't drop all — last partial turn [U2,A2] remains
-    let history = vec![
-        Message::user("u1"),
-        Message::assistant("a1"),
-        Message::user("u2"),
-        Message::assistant("a2"),
-    ];
-    let result = drop_old_turns(&history, 0, 8000);
-    assert_eq!(result.len(), 2);
-    assert_eq!(result[0], Message::user("u2"));
-    assert_eq!(result[1], Message::assistant("a2"));
-}
-
-#[test]
-fn test_drop_old_turns_not_enough_for_turn() {
-    // Single turn [U1,A1] — no second User to form a complete turn boundary
-    let history = vec![Message::user("u1"), Message::assistant("a1")];
-    let result = drop_old_turns(&history, 0, 8000);
-    assert_eq!(result.len(), 2);
-}
-
-// ---- 5: keep_head_and_tail ----
+// ---- 4: keep_head_and_tail ----
 
 #[test]
 fn test_keep_head_and_tail_all_fit() {
@@ -387,22 +325,42 @@ fn test_trim_context_all_fit() {
     assert_eq!(result.len(), 4);
 }
 
-#[test]
-fn test_trim_context_head_middle_tail() {
-    let trimmer = DefaultContextTrimmer::default();
-    // Create enough turns to exercise HEAD+MIDDLE+TAIL strategy
+/// 20 轮、每轮 user/assistant 各 ~27 token（总 ~1080）的历史。
+fn twenty_turns() -> Vec<Message> {
     let mut history: Vec<Message> = Vec::new();
-    // Add 20 User-Assistant pairs
     for i in 1..=20 {
-        history.push(Message::user(format!("u{}", i)));
-        history.push(Message::assistant(format!("a{}", i)));
+        history.push(Message::user(format!("u{i:0>100}")));
+        history.push(Message::assistant(format!("a{i:0>100}")));
     }
-    // Budget must be enough for HEAD+TAIL but not MIDDLE
-    let result = trim(&trimmer, &history, 70000, 0, 4096);
-    // Should be a valid result (either keep_head_and_tail or HEAD+trimmed+TAIL)
-    assert!(!result.is_empty());
-    assert!(result.len() <= history.len());
-    // First message should be the first User
+    history
+}
+
+#[test]
+fn test_trim_degraded_drops_middle_turns() {
+    let trimmer = DefaultContextTrimmer::default();
+    let history = twenty_turns();
+
+    // available = 5000 - 4000 = 1000；budget = 900。
+    // 总量 ~1080 超预算，HEAD(5 轮)+TAIL(10 轮) ~810 可容纳 → 中间 5 轮全部丢弃。
+    let result = trim(&trimmer, &history, 5_000, 100, 0);
+
+    assert_eq!(result.len(), 30, "只保留 5 轮 HEAD + 10 轮 TAIL");
+    assert_eq!(&result[..10], &history[..10], "HEAD 保持原样");
+    assert_eq!(&result[10..], &history[20..], "TAIL 保持原样");
+    assert_eq!(result[9], history[9]);
+    assert_eq!(result[10], history[20]);
+}
+
+#[test]
+fn test_trim_degraded_extreme_falls_back_to_keep_head_and_tail() {
+    let trimmer = DefaultContextTrimmer::default();
+    let history = twenty_turns();
+
+    // budget = 500：HEAD+TAIL 自身 (~810) 也超预算 → keep_head_and_tail。
+    let result = trim(&trimmer, &history, 5_000, 500, 0);
+
+    assert!(result.len() < 30, "保护轮次超预算时继续退化");
+    assert_eq!(result[0], history[0], "保留首条 User");
     assert_eq!(result[0].role, Role::User);
 }
 

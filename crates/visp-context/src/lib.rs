@@ -8,10 +8,12 @@ const TOOL_OUTPUT_MAX_CHARS: usize = 8_000;
 const PROTECTED_HEAD_TURNS: usize = 5;
 const PROTECTED_TAIL_TURNS: usize = 10;
 
-/// 默认的对话历史裁剪器
+/// 默认的对话历史裁剪器（`PruningTrimmer` 的兜底回退）。
 ///
-/// 使用三段式策略（HEAD + MIDDLE（drop_old_turns）+ TAIL）进行裁剪，
-/// 极端情况回退到 keep_head_and_tail。
+/// 基于索引的剪裁（[`trimmer::PruningTrimmer`]）回收不足或未启用时使用。
+/// 超预算时保留 HEAD / TAIL 保护轮次、丢弃中间全部轮次；
+/// 若 HEAD+TAIL 仍超预算则进一步退化为 `keep_head_and_tail`。
+/// 最后对 Tool 消息执行 8000 字符输出截断。
 pub struct DefaultContextTrimmer {
     pub head_turns: usize,
     pub tail_turns: usize,
@@ -30,8 +32,8 @@ impl Default for DefaultContextTrimmer {
 
 impl ContextTrimmer for DefaultContextTrimmer {
     fn trim(&self, input: visp_core::context::TrimContext<'_>) -> Vec<Message> {
-        // 本步行为保持不变：继续沿用原三段式策略的四个入参。
-        // anchor_prompt_tokens / pending_append_tokens 暂未使用，留待后续剪裁调度接入。
+        // 兜底回退：只做「保留 HEAD/TAIL 保护轮次 + 工具输出截断」，
+        // 中间轮次全部丢弃；不再做按轮次逐步回收的三段式策略。
         let history = input.history;
         let max_context_tokens = input.max_context_tokens;
         let system_overhead = input.system_tokens;
@@ -55,12 +57,11 @@ impl ContextTrimmer for DefaultContextTrimmer {
                 let head_end = find_head_end(history, self.head_turns);
                 let tail_start = find_tail_start(history, self.tail_turns);
 
-                // HEAD 和 TAIL 重叠 → 使用 keep_head_and_tail
+                // HEAD 和 TAIL 重叠 → 直接使用 keep_head_and_tail。
                 if head_end >= tail_start {
                     keep_head_and_tail(history, budget, self.tool_output_max_chars)
                 } else {
                     let head = &history[..head_end];
-                    let middle = &history[head_end..tail_start];
                     let tail = &history[tail_start..];
 
                     let head_tokens: u32 = head
@@ -72,17 +73,12 @@ impl ContextTrimmer for DefaultContextTrimmer {
                         .map(|m| estimate_message_tokens_for_prompt(m, self.tool_output_max_chars))
                         .sum();
 
+                    // 保护轮次自身已超预算 → 继续退化到 keep_head_and_tail。
                     if head_tokens + tail_tokens > budget {
                         keep_head_and_tail(history, budget, self.tool_output_max_chars)
                     } else {
-                        let mid_budget = budget - head_tokens - tail_tokens;
-                        let trimmed_middle =
-                            drop_old_turns(middle, mid_budget, self.tool_output_max_chars);
-
-                        let mut result =
-                            Vec::with_capacity(head.len() + trimmed_middle.len() + tail.len());
+                        let mut result = Vec::with_capacity(head.len() + tail.len());
                         result.extend_from_slice(head);
-                        result.extend(trimmed_middle);
                         result.extend_from_slice(tail);
                         result
                     }
@@ -176,52 +172,6 @@ pub(crate) fn find_tail_start(history: &[Message], n: usize) -> usize {
         return 0;
     }
     user_positions[len - n]
-}
-
-/// 从前往后删除完整轮次，直到预算满足或无可删除。
-/// 一个"轮次"从 User 开始到下一个 User 之前结束。
-/// 返回裁剪后的消息列表。
-pub(crate) fn drop_old_turns(messages: &[Message], budget: u32, max_chars: usize) -> Vec<Message> {
-    if messages.is_empty() {
-        return vec![];
-    }
-
-    let mut tokens = estimate_messages_tokens_for_prompt(messages, max_chars);
-    if tokens <= budget {
-        return messages.to_vec();
-    }
-
-    let mut start = 0;
-    loop {
-        // 找到第一个 User
-        let first_user = messages[start..].iter().position(|m| m.role == Role::User);
-        let Some(first_idx) = first_user.map(|i| i + start) else {
-            break;
-        };
-
-        // 找到第二个 User（轮次边界）
-        let second_user = messages[first_idx + 1..]
-            .iter()
-            .position(|m| m.role == Role::User);
-        let Some(boundary) = second_user.map(|i| i + first_idx + 1) else {
-            break; // 不足一个完整轮次
-        };
-
-        // 删除 messages[start..boundary]
-        let removed_tokens: u32 = messages[start..boundary]
-            .iter()
-            .map(|m| estimate_message_tokens_for_prompt(m, max_chars))
-            .sum();
-
-        start = boundary;
-        tokens = tokens.saturating_sub(removed_tokens);
-
-        if tokens <= budget {
-            break;
-        }
-    }
-
-    messages[start..].to_vec()
 }
 
 /// 极端情况：HEAD+TAIL 已超预算时使用。
