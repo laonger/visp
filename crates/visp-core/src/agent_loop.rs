@@ -175,7 +175,6 @@ async fn send_event(
 ///
 /// `context` 为语境词（如 "thinking" / "tool result" / "user message"），
 /// 用于错误文案 `Failed to append {context}`。
-#[allow(dead_code)] // TODO: 步骤 2-4 迁移后移除
 async fn commit_message(
     ctx: &mut AgentLoopContext,
     sm: &SessionManager,
@@ -209,7 +208,6 @@ async fn commit_message(
 ///
 /// 适用于 doom-loop 警告、截断续传通知等不应进入持久化历史的提示消息；
 /// 同样补赋 estimated_tokens，保证上下文统计口径一致。
-#[allow(dead_code)] // TODO: 步骤 2-4 迁移后移除
 fn push_ephemeral(ctx: &mut AgentLoopContext, mut msg: Message) {
     msg.estimated_tokens = estimate_message_tokens(&msg);
     ctx.history.push(msg);
@@ -1276,10 +1274,13 @@ async fn execute_tool_calls(
                         ),
                     )
                     .await;
-                    ctx.history.push(Message::system(
-                        "You appear to be repeating the same tool calls. \
-                         Please change your approach or summarize the current progress.",
-                    ));
+                    push_ephemeral(
+                        ctx,
+                        Message::system(
+                            "You appear to be repeating the same tool calls. \
+                             Please change your approach or summarize the current progress.",
+                        ),
+                    );
                 }
             }
         }
@@ -2029,13 +2030,18 @@ pub async fn run_agent_loop(
                             output.cache_read_input_tokens,
                             output.cache_creation_input_tokens,
                         );
-                        ctx.history.push(partial.clone());
-                        if let Err(e) = sm.append_message(&sid, partial) {
-                            tracing::warn!(
-                                session_id = %sid,
-                                error = %e,
-                                "failed to persist partial assistant message after mid-stream error"
-                            );
+                        if commit_message(
+                            &mut ctx,
+                            &sm,
+                            &sid,
+                            &tx,
+                            "partial assistant message",
+                            partial,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
                         }
                     }
                     // 2. 发送续写提示（断流前收到的完整 tool call 未执行，已丢弃，
@@ -2199,7 +2205,7 @@ pub async fn run_agent_loop(
                         consecutive_truncated,
                         "run_agent_loop: final answer truncated, asking the model to continue"
                     );
-                    ctx.history.push(Message::system(TRUNCATION_CONTINUE_NOTICE));
+                    push_ephemeral(&mut ctx, Message::system(TRUNCATION_CONTINUE_NOTICE));
                     // 无工具调用：下面的执行步骤会被跳过，直接进入下一轮。
                 }
                 Ok(StreamDecision::Continue) => {
