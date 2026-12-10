@@ -19,15 +19,9 @@ impl MockTrimmer {
 }
 
 impl ContextTrimmer for MockTrimmer {
-    fn trim(
-        &self,
-        history: &[Message],
-        _max_ctx: u32,
-        _overhead: u32,
-        _output: u32,
-    ) -> Vec<Message> {
+    fn trim(&self, input: crate::context::TrimContext<'_>) -> Vec<Message> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
-        history.to_vec()
+        input.history.to_vec()
     }
 }
 

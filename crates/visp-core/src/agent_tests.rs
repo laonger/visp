@@ -35,14 +35,8 @@ async fn test_wait_subagent_response_channel_closed() {
 
 struct MockTrimmer;
 impl ContextTrimmer for MockTrimmer {
-    fn trim(
-        &self,
-        h: &[crate::message::Message],
-        _: u32,
-        _: u32,
-        _: u32,
-    ) -> Vec<crate::message::Message> {
-        h.to_vec()
+    fn trim(&self, input: crate::context::TrimContext<'_>) -> Vec<crate::message::Message> {
+        input.history.to_vec()
     }
 }
 

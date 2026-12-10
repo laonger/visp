@@ -29,13 +29,14 @@ impl Default for DefaultContextTrimmer {
 }
 
 impl ContextTrimmer for DefaultContextTrimmer {
-    fn trim(
-        &self,
-        history: &[Message],
-        max_context_tokens: u32,
-        system_overhead: u32,
-        output_tokens: u32,
-    ) -> Vec<Message> {
+    fn trim(&self, input: visp_core::context::TrimContext<'_>) -> Vec<Message> {
+        // 本步行为保持不变：继续沿用原三段式策略的四个入参。
+        // anchor_prompt_tokens / pending_append_tokens 暂未使用，留待后续剪裁调度接入。
+        let history = input.history;
+        let max_context_tokens = input.max_context_tokens;
+        let system_overhead = input.system_tokens;
+        let output_tokens = input.output_reserve;
+
         if history.is_empty() {
             return vec![];
         }

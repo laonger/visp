@@ -95,7 +95,15 @@ impl PromptBuilder {
 
         // 上下文裁剪（内部完成 Tool 输出截断）
         if let Some(max_ctx) = max_context_tokens {
-            filtered = trimmer.trim(&filtered, max_ctx, system_tokens, output_tokens);
+            filtered = trimmer.trim(crate::context::TrimContext {
+                history: &filtered,
+                // 本步暂不接入 usage 锚点与追加量计数器，固定为未知/0。
+                anchor_prompt_tokens: None,
+                pending_append_tokens: 0,
+                system_tokens,
+                max_context_tokens: max_ctx,
+                output_reserve: output_tokens,
+            });
         }
 
         let mut messages = vec![system_msg];

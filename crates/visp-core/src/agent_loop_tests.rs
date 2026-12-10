@@ -258,8 +258,8 @@ async fn test_call_llm_with_retry_503_exhausted() {
 
 struct Phase2MockTrimmer;
 impl crate::context::ContextTrimmer for Phase2MockTrimmer {
-    fn trim(&self, h: &[Message], _: u32, _: u32, _: u32) -> Vec<Message> {
-        h.to_vec()
+    fn trim(&self, input: crate::context::TrimContext<'_>) -> Vec<Message> {
+        input.history.to_vec()
     }
 }
 

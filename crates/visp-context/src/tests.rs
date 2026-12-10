@@ -1,6 +1,24 @@
 use super::*;
 use visp_core::message::ToolCallRequest;
 
+/// 测试辅助：按旧的四参数形态构造 `TrimContext` 调用 trimmer。
+fn trim(
+    trimmer: &DefaultContextTrimmer,
+    history: &[Message],
+    max_context_tokens: u32,
+    system_tokens: u32,
+    output_reserve: u32,
+) -> Vec<Message> {
+    trimmer.trim(visp_core::context::TrimContext {
+        history,
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        system_tokens,
+        max_context_tokens,
+        output_reserve,
+    })
+}
+
 // ---- 1: DefaultContextTrimmer ----
 
 #[test]
@@ -19,7 +37,14 @@ fn test_default_context_trimmer_implements_trait() {
 
     // 验证可以通过 trait object 使用
     let trimmer: Box<dyn ContextTrimmer> = Box::new(DefaultContextTrimmer::default());
-    let result = trimmer.trim(&[], 1000, 0, 100);
+    let result = trimmer.trim(visp_core::context::TrimContext {
+        history: &[],
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        system_tokens: 0,
+        max_context_tokens: 1000,
+        output_reserve: 100,
+    });
     assert!(result.is_empty());
 }
 
@@ -358,7 +383,7 @@ fn test_trim_context_all_fit() {
         Message::user("u2"),
         Message::assistant("a2"),
     ];
-    let result = trimmer.trim(&history, 128_000, 20, 4096);
+    let result = trim(&trimmer, &history, 128_000, 20, 4096);
     assert_eq!(result.len(), 4);
 }
 
@@ -373,7 +398,7 @@ fn test_trim_context_head_middle_tail() {
         history.push(Message::assistant(format!("a{}", i)));
     }
     // Budget must be enough for HEAD+TAIL but not MIDDLE
-    let result = trimmer.trim(&history, 70000, 0, 4096);
+    let result = trim(&trimmer, &history, 70000, 0, 4096);
     // Should be a valid result (either keep_head_and_tail or HEAD+trimmed+TAIL)
     assert!(!result.is_empty());
     assert!(result.len() <= history.len());
@@ -384,7 +409,7 @@ fn test_trim_context_head_middle_tail() {
 #[test]
 fn test_trim_context_empty() {
     let trimmer = DefaultContextTrimmer::default();
-    let result = trimmer.trim(&[], 1000, 20, 100);
+    let result = trim(&trimmer, &[], 1000, 20, 100);
     assert!(result.is_empty());
 }
 
@@ -392,7 +417,7 @@ fn test_trim_context_empty() {
 fn test_trim_context_zero_budget() {
     let trimmer = DefaultContextTrimmer::default();
     let history = vec![Message::user("u1"), Message::assistant("a1")];
-    let result = trimmer.trim(&history, 0, 0, 0);
+    let result = trim(&trimmer, &history, 0, 0, 0);
     // budget=0 → falls back to keep_head_and_tail
     assert!(!result.is_empty());
     assert_eq!(result[0].role, Role::User);
@@ -404,7 +429,7 @@ fn test_trim_truncates_tool_output() {
     let long_output = "x".repeat(9000);
     let tool_msg = Message::tool(&long_output, "call_1");
     let history = vec![Message::user("u1"), tool_msg];
-    let result = trimmer.trim(&history, 128_000, 20, 4096);
+    let result = trim(&trimmer, &history, 128_000, 20, 4096);
     // Tool message should be truncated
     let tool_result = &result[1]; // user + tool
     assert_eq!(tool_result.role, Role::Tool);
@@ -423,7 +448,7 @@ fn test_trim_truncates_tool_output_custom_max_chars() {
     let long_output = "x".repeat(500);
     let tool_msg = Message::tool(&long_output, "call_1");
     let history = vec![Message::user("u1"), tool_msg];
-    let result = trimmer.trim(&history, 128_000, 20, 4096);
+    let result = trim(&trimmer, &history, 128_000, 20, 4096);
     let tool_result = &result[1];
     assert_eq!(tool_result.role, Role::Tool);
     assert!(tool_result.content.starts_with(&"x".repeat(100)));

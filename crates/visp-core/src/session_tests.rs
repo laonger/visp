@@ -7,8 +7,8 @@ use std::path::Path;
 
 struct MockTrimmer;
 impl ContextTrimmer for MockTrimmer {
-    fn trim(&self, history: &[Message], _: u32, _: u32, _: u32) -> Vec<Message> {
-        history.to_vec()
+    fn trim(&self, input: crate::context::TrimContext<'_>) -> Vec<Message> {
+        input.history.to_vec()
     }
 }
 
