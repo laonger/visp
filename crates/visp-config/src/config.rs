@@ -132,6 +132,9 @@ pub struct DaemonConfig {
     pub mcp: McpConfig,
     #[serde(default = "default_storage_section")]
     pub storage: StorageSection,
+    /// 上下文剪裁配置（[pruning] 节）。
+    #[serde(default = "default_pruning_section")]
+    pub pruning: PruningSection,
     #[serde(default)]
     #[allow(dead_code)]
     pub observability: ObservabilityConfig,
@@ -157,6 +160,7 @@ impl Default for DaemonConfig {
             tool: HashMap::new(),
             mcp: McpConfig::default(),
             storage: StorageSection::default(),
+            pruning: default_pruning_section(),
             observability: ObservabilityConfig::default(),
             hooks: HooksConfig::default(),
         }
@@ -610,6 +614,40 @@ fn merge_agent_builtins(global: &mut Vec<BuiltinAgentConfig>, project: &[Builtin
     }
 }
 
+/// 将 project config 的 [pruning] 部分合并到 global config 中。
+/// 优先级：project config > global config。
+/// 仅当项目配置文件显式声明 [pruning] 节时参与合并，且未写出的字段保留全局值。
+fn merge_pruning_section(global: &mut PruningSection, project: &PruningOverrides) {
+    if let Some(enabled) = project.enabled {
+        global.enabled = enabled;
+    }
+    if let Some(safety_margin_tokens) = project.safety_margin_tokens {
+        global.safety_margin_tokens = safety_margin_tokens;
+    }
+    if let Some(min_reclaim_tokens) = project.min_reclaim_tokens {
+        global.min_reclaim_tokens = min_reclaim_tokens;
+    }
+}
+
+/// 项目级 [pruning] 的局部覆盖（Option 用于区分「未声明」与「声明为默认值」）。
+#[derive(Debug, Default, Deserialize)]
+struct PruningOverrides {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    safety_margin_tokens: Option<u32>,
+    #[serde(default)]
+    min_reclaim_tokens: Option<u32>,
+}
+
+/// 从项目配置文件中提取显式声明的 [pruning] 字段。
+/// 返回 None 表示文件未声明该节（此时不参与合并）。
+fn pruning_overrides(path: &Path) -> Option<PruningOverrides> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = content.parse().ok()?;
+    table.get("pruning")?.clone().try_into().ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolsSection {
     #[allow(dead_code)]
@@ -722,6 +760,49 @@ pub struct StorageSection {
     pub driver: String,
     #[serde(default = "default_storage_path")]
     pub path: String,
+}
+
+/// 上下文剪裁配置（daemon.toml 中的 [pruning] 节）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PruningSection {
+    /// 剪裁总开关：关闭时 daemon 不创建索引、不更新剪裁事件，
+    /// 仅保留基础的工具输出截断（零开销路径）。
+    #[serde(default = "default_pruning_enabled")]
+    pub enabled: bool,
+    /// 预算安全边际（token）：触发剪裁时预留的余量，
+    /// 避免剪到刚好卡在窗口上限附近。
+    #[serde(default = "default_safety_margin_tokens")]
+    pub safety_margin_tokens: u32,
+    /// 单条候选的最小可回收 token 数：低于此值的候选不值得剪裁
+    /// （占用少、剪掉的收益不足以抵消占位符成本）。
+    #[serde(default = "default_min_reclaim_tokens")]
+    pub min_reclaim_tokens: u32,
+}
+
+impl Default for PruningSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_pruning_enabled(),
+            safety_margin_tokens: default_safety_margin_tokens(),
+            min_reclaim_tokens: default_min_reclaim_tokens(),
+        }
+    }
+}
+
+fn default_pruning_enabled() -> bool {
+    true
+}
+
+fn default_safety_margin_tokens() -> u32 {
+    1000
+}
+
+fn default_min_reclaim_tokens() -> u32 {
+    500
+}
+
+fn default_pruning_section() -> PruningSection {
+    PruningSection::default()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -997,6 +1078,9 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
                 merge_llm_sections(&mut config.llm, &project_config.llm);
                 merge_agent_builtins(&mut config.agent.builtin, &project_config.agent.builtin);
                 merge_hooks(&mut config.hooks, &project_config.hooks);
+                if let Some(overrides) = pruning_overrides(&project_path) {
+                    merge_pruning_section(&mut config.pruning, &overrides);
+                }
             }
             Err(e) => {
                 tracing::warn!(path = %project_path.display(), error = %e, "failed to load project config, ignoring");
@@ -1229,6 +1313,7 @@ fn default_config() -> DaemonConfig {
             driver: default_storage_driver(),
             path: default_storage_path(),
         },
+        pruning: default_pruning_section(),
         observability: ObservabilityConfig::default(),
         hooks: HooksConfig::default(),
     }
@@ -5142,5 +5227,135 @@ transport = { type = "stdio", command = "npx" }
             vec!["explorer".to_string(), "fixer".to_string()]
         );
         assert_eq!(parsed.servers[0].name, "github");
+    }
+}
+
+#[cfg(test)]
+mod tests_pruning {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn pruning_defaults() {
+        // 缺省配置 → 默认值
+        let config: DaemonConfig = toml::from_str("").unwrap();
+        assert!(config.pruning.enabled);
+        assert_eq!(config.pruning.safety_margin_tokens, 1000);
+        assert_eq!(config.pruning.min_reclaim_tokens, 500);
+
+        // Default 实现与 serde 缺省保持一致
+        assert_eq!(PruningSection::default(), config.pruning);
+        assert_eq!(DaemonConfig::default().pruning, config.pruning);
+    }
+
+    #[test]
+    fn pruning_parses_all_fields() {
+        let config: DaemonConfig = toml::from_str(
+            r#"
+[pruning]
+enabled = false
+safety_margin_tokens = 2000
+min_reclaim_tokens = 1024
+"#,
+        )
+        .unwrap();
+
+        assert!(!config.pruning.enabled);
+        assert_eq!(config.pruning.safety_margin_tokens, 2000);
+        assert_eq!(config.pruning.min_reclaim_tokens, 1024);
+    }
+
+    #[test]
+    fn pruning_missing_section_falls_back_to_default() {
+        // 有其它节但没有 [pruning] → 整节取默认值
+        let config: DaemonConfig = toml::from_str(
+            r#"
+[daemon]
+listen_addr = "127.0.0.1:50051"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(config.pruning, PruningSection::default());
+    }
+
+    #[test]
+    fn pruning_partial_section_keeps_field_defaults() {
+        // 仅写一个字段 → 其余字段仍取默认值
+        let config: DaemonConfig = toml::from_str("[pruning]\nenabled = false\n").unwrap();
+        assert!(!config.pruning.enabled);
+        assert_eq!(config.pruning.safety_margin_tokens, 1000);
+        assert_eq!(config.pruning.min_reclaim_tokens, 500);
+    }
+
+    #[test]
+    fn pruning_merge_overrides_only_declared_fields() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            file,
+            "[pruning]\nenabled = false\nmin_reclaim_tokens = 2048"
+        )
+        .unwrap();
+
+        let mut global = PruningSection {
+            enabled: true,
+            safety_margin_tokens: 3000,
+            min_reclaim_tokens: 500,
+        };
+        let overrides = pruning_overrides(file.path()).expect("project declares [pruning]");
+        merge_pruning_section(&mut global, &overrides);
+
+        assert!(!global.enabled);
+        // 未声明的字段保留全局值
+        assert_eq!(global.safety_margin_tokens, 3000);
+        assert_eq!(global.min_reclaim_tokens, 2048);
+    }
+
+    #[test]
+    fn pruning_merge_skipped_when_section_absent() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "[daemon]\nlisten_addr = \"127.0.0.1:50051\"").unwrap();
+
+        assert!(
+            pruning_overrides(file.path()).is_none(),
+            "缺少 [pruning] 节时不应参与合并"
+        );
+    }
+
+    #[test]
+    fn pruning_roundtrip_via_save_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = DaemonConfig {
+            pruning: PruningSection {
+                enabled: false,
+                safety_margin_tokens: 2000,
+                min_reclaim_tokens: 750,
+            },
+            ..Default::default()
+        };
+        save_config(&config, dir.path()).unwrap();
+
+        let target = dir.path().join(".visp/daemon.toml");
+        let content = std::fs::read_to_string(&target).unwrap();
+        assert!(content.contains("[pruning]"), "持久化应包含 [pruning] 节");
+
+        let loaded = load_from_file(&target).unwrap();
+        assert_eq!(loaded.pruning, config.pruning);
+    }
+
+    #[test]
+    fn example_daemon_toml_loads_with_pruning() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let path = manifest_dir
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("examples")
+            .join("daemon.example.toml");
+        let config =
+            load_from_file(&path).unwrap_or_else(|e| panic!("加载 {} 失败: {}", path.display(), e));
+
+        // 示例中 [pruning] 全为注释 → 默认值
+        assert_eq!(config.pruning, PruningSection::default());
     }
 }
