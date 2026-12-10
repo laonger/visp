@@ -98,6 +98,12 @@ pub struct Message {
     /// 工具执行耗时（毫秒，仅 tool 消息）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_result_duration_ms: Option<u64>,
+    /// 运行时自增标识（后续索引关联用），不持久化
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub message_id: u64,
+    /// 工具结果消息所属的工具名
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
     /// 工具调用次数（仅 assistant 的 ToolCall 消息）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_count: Option<u32>,
@@ -114,6 +120,8 @@ impl Message {
         let mut msg = Self {
             role: Role::System,
             kind: MessageType::System,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
@@ -140,6 +148,8 @@ impl Message {
         let mut msg = Self {
             role: Role::User,
             kind: MessageType::User,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
@@ -176,6 +186,8 @@ impl Message {
         let mut msg = Self {
             role: Role::Assistant,
             kind: MessageType::Text,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
@@ -212,6 +224,8 @@ impl Message {
         let mut msg = Self {
             role: Role::Tool,
             kind: MessageType::ToolResult,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: Some(call_id.into()),
             tool_calls: None,
@@ -238,6 +252,8 @@ impl Message {
         Self {
             role: Role::Assistant,
             kind: MessageType::ToolCall,
+            message_id: 0,
+            tool_name: None,
             content: String::new(),
             tool_call_id: None,
             tool_calls: Some(calls),
@@ -262,6 +278,8 @@ impl Message {
         Self {
             role: Role::Assistant,
             kind: MessageType::Thinking,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
@@ -357,6 +375,8 @@ impl Message {
         Self {
             role: Role::System,
             kind: MessageType::Error,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
@@ -381,6 +401,8 @@ impl Message {
         Self {
             role: Role::System,
             kind: MessageType::Status,
+            message_id: 0,
+            tool_name: None,
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
@@ -451,6 +473,10 @@ impl Message {
         clean_text.push_str(&text[search_from..]);
         (clean_text, images)
     }
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 fn guess_mime_type(path: &str) -> String {

@@ -1678,13 +1678,22 @@ async fn execute_tool_calls(
         "all tool executions completed"
     );
 
-    // Append tool results to history (in original order)    // Append tool results to history (in original order)
+    // Append tool results to history (in original order)
     let mut sorted_results: Vec<ToolExecResult> = task_results;
     sorted_results.sort_by_key(|r| r.index);
+
+    // call_id → 工具名，用于给 tool 结果消息补充 tool_name。
+    let tool_name_by_id: std::collections::HashMap<&str, &str> = tool_calls
+        .iter()
+        .map(|tc| (tc.id.as_str(), tc.name.as_str()))
+        .collect();
 
     for tr in sorted_results {
         let mut tool_msg =
             Message::tool_with_duration(tr.result.content.as_str(), &tr.call_id, tr.duration_ms);
+        tool_msg.tool_name = tool_name_by_id
+            .get(tr.call_id.as_str())
+            .map(|n| n.to_string());
         // 记录工具执行是否出错，持久化到 message 表的 tool_result_is_error 字段
         tool_msg.tool_result_is_error = Some(tr.result.is_error);
         if commit_message(ctx, sm, sid, tx, "tool result", tool_msg)

@@ -40,6 +40,35 @@ fn test_tool_message_kind() {
     assert_eq!(msg.kind, MessageType::ToolResult);
 }
 
+// ── Wave 1 Task 1B: message_id / tool_name ──
+
+#[test]
+fn test_message_new_fields_default() {
+    let messages = [
+        Message::system("s"),
+        Message::user("u"),
+        Message::assistant("a"),
+        Message::tool("t", "call_1"),
+        Message::tool_call(vec![]),
+        Message::thinking("thought"),
+        Message::error("e"),
+        Message::status("st"),
+    ];
+    for msg in messages {
+        assert_eq!(msg.message_id, 0, "message_id 默认应为 0");
+        assert_eq!(msg.tool_name, None, "tool_name 默认应为 None");
+    }
+}
+
+#[test]
+fn test_message_deserializes_without_new_fields() {
+    // 旧 JSON（不含 message_id / tool_name）应能反序列化并取默认值
+    let json = r#"{"role":"user","kind":"user","content":"hi"}"#;
+    let msg: Message = serde_json::from_str(json).unwrap();
+    assert_eq!(msg.message_id, 0);
+    assert_eq!(msg.tool_name, None);
+}
+
 // ── Wave 0 Task 0A: tool_result_duration_ms 构造接口 ──
 
 #[test]

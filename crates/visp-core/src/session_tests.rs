@@ -327,6 +327,8 @@ fn test_session_manager_append_message() {
     let msg = Message {
         role: Role::User,
         kind: MessageType::User,
+        message_id: 0,
+        tool_name: None,
         content: "hello".into(),
         tool_call_id: None,
         tool_calls: None,

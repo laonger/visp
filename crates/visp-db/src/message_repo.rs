@@ -28,8 +28,9 @@ impl MessageRepo {
             MessageType::User => "user",
         };
 
-        // tool_name and tool_arguments from the first tool_call if present
-        let (tool_name, tool_arguments) = if let Some(ref calls) = msg.tool_calls {
+        // tool 结果消息的 tool_name 直接取自 `msg.tool_name`；
+        // assistant 的 tool_call 消息沿用首个 tool_call 的名字（历史行为）。
+        let (call_tool_name, tool_arguments) = if let Some(ref calls) = msg.tool_calls {
             if let Some(first) = calls.first() {
                 (Some(first.name.clone()), Some(first.arguments.clone()))
             } else {
@@ -37,6 +38,11 @@ impl MessageRepo {
             }
         } else {
             (None, None)
+        };
+        let tool_name = if msg.kind == MessageType::ToolResult {
+            msg.tool_name.clone()
+        } else {
+            call_tool_name
         };
 
         // Full tool_calls serialized as JSON (preserves all calls including their IDs)
@@ -140,6 +146,14 @@ impl MessageRepo {
                     _ => MessageType::Text,
                 };
 
+                // 仅 tool 结果消息回填 tool_name；tool_call 消息的 tool_name
+                // 列用于 v1 兼容重建，不写入 Message.tool_name。
+                let message_tool_name = if kind == MessageType::ToolResult {
+                    tool_name.clone()
+                } else {
+                    None
+                };
+
                 let extra_blocks = extra_blocks_str
                     .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok());
 
@@ -170,6 +184,8 @@ impl MessageRepo {
                 Ok(Message {
                     role,
                     kind,
+                    message_id: 0,
+                    tool_name: message_tool_name,
                     content,
                     tool_call_id,
                     tool_calls,

@@ -121,6 +121,18 @@ impl Migrator {
             }
         }
 
+        // 自愈：tool_name 列（tool 结果消息落库用；最早版本即存在，缺失时补列）
+        {
+            let has_column: bool = conn
+                .prepare("SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='tool_name'")
+                .and_then(|mut s| s.query_row([], |row| row.get::<_, i64>(0)))
+                .map(|c| c > 0)
+                .unwrap_or(false);
+            if !has_column {
+                conn.execute_batch("ALTER TABLE message ADD COLUMN tool_name TEXT;")?;
+            }
+        }
+
         // v2→v3: skip_context
         {
             let has_column: bool = conn

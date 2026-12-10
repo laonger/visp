@@ -156,6 +156,8 @@ fn test_build_messages_with_extra_blocks() {
             role: Role::Assistant,
             content: "Let me think".into(),
             kind: visp_core::message::MessageType::Text,
+            message_id: 0,
+            tool_name: None,
             tool_calls: None,
             tool_call_id: None,
             tool_call_count: None,
@@ -434,6 +436,8 @@ fn test_extra_blocks_does_not_overwrite_reserved_fields() {
             role: Role::Assistant,
             content: "Original content".into(),
             kind: visp_core::message::MessageType::ToolCall,
+            message_id: 0,
+            tool_name: None,
             tool_calls: Some(vec![ToolCallRequest {
                 id: "call_1".into(),
                 name: "read_file".into(),

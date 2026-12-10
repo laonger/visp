@@ -147,6 +147,8 @@ fn test_tool_calls_json_roundtrip() {
     let msg = Message {
         role: Role::Assistant,
         kind: MessageType::ToolCall,
+        message_id: 0,
+        tool_name: None,
         content: String::new(),
         tool_call_id: None,
         tool_calls: Some(vec![
@@ -201,6 +203,8 @@ fn test_tool_calls_json_empty_calls() {
     let msg = Message {
         role: Role::Assistant,
         kind: MessageType::ToolCall,
+        message_id: 0,
+        tool_name: None,
         content: "text".to_string(),
         tool_call_id: None,
         tool_calls: None,
@@ -434,4 +438,38 @@ fn test_tool_result_is_error_roundtrip() {
         loaded[2].tool_result_is_error, None,
         "legacy row keeps NULL"
     );
+}
+
+#[test]
+fn test_tool_result_tool_name_roundtrip() {
+    let conn = setup();
+    insert_session(&conn, "ses-tn-1");
+
+    let mut msg = Message::tool("file content", "call_read");
+    msg.tool_name = Some("read_file".to_string());
+    MessageRepo::insert(&conn, "ses-tn-1", &msg).unwrap();
+
+    let loaded = MessageRepo::get_by_session(&conn, "ses-tn-1").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].tool_name.as_deref(), Some("read_file"));
+    // message_id 不落库，读回为默认 0
+    assert_eq!(loaded[0].message_id, 0);
+}
+
+#[test]
+fn test_tool_result_without_tool_name_reads_none() {
+    let conn = setup();
+    insert_session(&conn, "ses-tn-2");
+
+    // 旧数据：tool 结果行没有 tool_name，读回应为 None 且不报错
+    MessageRepo::insert(
+        &conn,
+        "ses-tn-2",
+        &Message::tool("legacy output", "call_old"),
+    )
+    .unwrap();
+
+    let loaded = MessageRepo::get_by_session(&conn, "ses-tn-2").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].tool_name, None);
 }
