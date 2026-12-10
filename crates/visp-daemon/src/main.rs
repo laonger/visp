@@ -12,7 +12,6 @@ use tokio::sync::mpsc;
 use visp_core::{
     agent::{AgentConfig, AgentTool, Envelope},
     agent_registry::AgentRegistry,
-    context::ContextTrimmer,
     provider::{LlmConfig, LlmProvider},
     rules::RuleEngine,
     session::{InMemorySessionStore, SessionManager, SessionStatus, SessionStore},
@@ -318,14 +317,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rule_engine = Arc::new(RuleEngine::new(&cwd)?);
 
     // 6.5. Create context trimmer
-    // 无配置项时使用默认值；如需自定义，可通过结构体字面量注入：
-    //   DefaultContextTrimmer { head_turns, tail_turns, tool_output_max_chars }
-    let context_trimmer: Arc<dyn ContextTrimmer + Send + Sync> =
-        Arc::new(visp_context::DefaultContextTrimmer {
-            head_turns: 5,
-            tail_turns: 10,
-            tool_output_max_chars: 8_000,
-        });
+    // [pruning] 配置驱动：enabled=true 装配 PruningTrimmer（含索引），否则仅截断。
+    let context_assembly =
+        visp_daemon::pruning_assembly::ContextTrimmerAssembly::from_section(&config.pruning);
+    let context_trimmer = context_assembly.trimmer();
 
     // 7. Create session manager
     let store: Box<dyn SessionStore> = match config.storage.driver.as_str() {
