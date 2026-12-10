@@ -28,6 +28,7 @@ use visp_core::error::LlmError;
 use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
+use crate::error::classify_api_error;
 use crate::openai::OpenAiProvider;
 use crate::openai::profiles::DashScopeProfile;
 use crate::util::build_client;
