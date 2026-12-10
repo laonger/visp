@@ -64,6 +64,37 @@ impl PromptBuilder {
         output_tokens: u32,
         trimmer: &dyn crate::context::ContextTrimmer,
     ) -> Vec<Message> {
+        // 无账本信息的调用方（快照 / 测试）走未知锚点、零计数器。
+        Self::build_with_ledger(
+            system_template,
+            rules,
+            history,
+            working_dir,
+            date_str,
+            agent_kind,
+            max_context_tokens,
+            output_tokens,
+            trimmer,
+            None,
+            0,
+        )
+    }
+
+    /// 与 [`Self::build`] 相同，但额外透传占用账本（usage 锚点 + 追加量计数器）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_ledger(
+        system_template: &str,
+        rules: &str,
+        history: &[Message],
+        working_dir: &Path,
+        date_str: &str,
+        agent_kind: AgentKind,
+        max_context_tokens: Option<u32>,
+        output_tokens: u32,
+        trimmer: &dyn crate::context::ContextTrimmer,
+        anchor_prompt_tokens: Option<u32>,
+        pending_append_tokens: i64,
+    ) -> Vec<Message> {
         let kind_instruction = match agent_kind {
             AgentKind::Primary => USER_QUERY_INSTRUCTION,
             AgentKind::Sub => SUB_AGENT_INSTRUCTION,
@@ -97,9 +128,8 @@ impl PromptBuilder {
         if let Some(max_ctx) = max_context_tokens {
             filtered = trimmer.trim(crate::context::TrimContext {
                 history: &filtered,
-                // 本步暂不接入 usage 锚点与追加量计数器，固定为未知/0。
-                anchor_prompt_tokens: None,
-                pending_append_tokens: 0,
+                anchor_prompt_tokens,
+                pending_append_tokens,
                 system_tokens,
                 max_context_tokens: max_ctx,
                 output_reserve: output_tokens,

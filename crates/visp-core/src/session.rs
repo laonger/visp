@@ -397,7 +397,7 @@ impl SessionManager {
             .unwrap()
             .insert(id.to_string(), token.clone());
 
-        Ok(AgentLoopContext {
+        let mut ctx = AgentLoopContext {
             session_id: id.to_string(),
             history: session.history,
             working_dir: session.project_path,
@@ -410,7 +410,13 @@ impl SessionManager {
             agent_kind: crate::agent::AgentKind::Primary,
             depth: 0,
             parent_session_id: session.parent_id.clone().unwrap_or_else(|| id.to_string()),
-        })
+            anchor_prompt_tokens: None,
+            pending_append_tokens: 0,
+            next_message_seq: 0,
+        };
+        // 恢复的历史消息 message_id 均为 0，启动时按顺序补齐并续上计数器。
+        ctx.seed_message_ids();
+        Ok(ctx)
     }
 
     /// 结束 agent 循环，切换会话状态，清理 token

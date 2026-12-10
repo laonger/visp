@@ -430,6 +430,59 @@ pub struct AgentLoopContext {
     pub depth: u32,
     /// 父 agent 的 session_id；主 agent 为自身 session_id（自引用）
     pub parent_session_id: String,
+    /// 占用账本锚点：最近一次成功响应的真实 prompt tokens（含 system + cache）。
+    ///
+    /// 口径为 `input + cache_read + cache_creation`；`None` 表示尚无有效 usage
+    /// （新会话 / 刚恢复 / 刚切换模型），占用估计回退到整段估算。
+    pub anchor_prompt_tokens: Option<u64>,
+    /// 追加量计数器：锚点设定之后新追加内容的估算 token 净变化量。
+    ///
+    /// 与 `anchor_prompt_tokens` 组成不变量：
+    /// `anchor + pending` = 若现在发送将发出的总量估计。
+    pub pending_append_tokens: i64,
+    /// 下一个待分配的 message_id（自增，从 1 开始）。
+    pub next_message_seq: u64,
+}
+
+impl AgentLoopContext {
+    /// 会话启动/恢复时补齐历史消息的 message_id。
+    ///
+    /// 持久化消息读回后 `message_id` 均为 0；按历史顺序为这些消息分配
+    /// 递增 id，并把计数器续到当前最大值之后（如 3 条旧消息 → 1/2/3，
+    /// 下一条从 4 开始）。
+    pub fn seed_message_ids(&mut self) {
+        let mut next = self.history.iter().map(|m| m.message_id).max().unwrap_or(0) + 1;
+        for msg in &mut self.history {
+            if msg.message_id == 0 {
+                msg.message_id = next;
+                next += 1;
+            }
+        }
+        self.next_message_seq = next;
+    }
+
+    /// 分配下一个自增 message_id（从 1 开始）。
+    pub fn next_message_id(&mut self) -> u64 {
+        if self.next_message_seq == 0 {
+            self.next_message_seq = 1;
+        }
+        let id = self.next_message_seq;
+        self.next_message_seq += 1;
+        id
+    }
+
+    /// 用一次正常结束响应的 usage 更新占用账本锚点。
+    ///
+    /// 锚点口径 = `input + cache_read + cache_creation`（cache 同样是实际发送的
+    /// 上下文）；三者全为 0 视为 provider 未上报有效 usage，保持旧锚点与计数器
+    /// 不动（避免锚点被错误地塌缩到 ~0，导致剪裁永不触发）。
+    pub fn record_usage_anchor(&mut self, input: u32, cache_read: u32, cache_creation: u32) {
+        let total = input as u64 + cache_read as u64 + cache_creation as u64;
+        if total > 0 {
+            self.anchor_prompt_tokens = Some(total);
+            self.pending_append_tokens = 0;
+        }
+    }
 }
 
 /// Agent 执行配置
@@ -557,6 +610,11 @@ pub(crate) fn llm_error_to_code(err: &LlmError) -> (AgentErrorCode, String) {
             format!("status {status}: {message}"),
         ),
         LlmError::Stream(msg) => (AgentErrorCode::LlmStream, msg.clone()),
+        // 临时兜底：上下文超限目前仍按 API 错误上报；自动剪裁后重试由后续步骤接入。
+        LlmError::ContextOverflow { provider, message } => (
+            AgentErrorCode::LlmApi,
+            format!("context overflow ({provider}): {message}"),
+        ),
         LlmError::Cancelled => (AgentErrorCode::Cancelled, "agent cancelled".into()),
     }
 }

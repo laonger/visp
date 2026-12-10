@@ -69,6 +69,9 @@ async fn test_call_llm_with_retry_cancels_during_sleep() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        next_message_seq: 0,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -152,6 +155,9 @@ async fn test_call_llm_with_retry_503_succeeds_after_retries() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        next_message_seq: 0,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -192,6 +198,9 @@ async fn test_call_llm_with_retry_emits_retry_event() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        next_message_seq: 0,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -234,6 +243,9 @@ async fn test_call_llm_with_retry_503_exhausted() {
         agent_kind: AgentKind::Primary,
         depth: 0,
         parent_session_id: "test".into(),
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        next_message_seq: 0,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 3,
@@ -6202,7 +6214,7 @@ async fn commit_message_persist_failure_emits_error_event() {
 /// 用例 4：push_ephemeral → estimated_tokens 非零、入 history
 #[tokio::test]
 async fn push_ephemeral_assigns_estimated_tokens() {
-    let (sm, sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let (_sm, _sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
     push_ephemeral(&mut ctx, Message::system("doom warning"));
     assert_eq!(ctx.history.len(), 1);
     assert!(
@@ -6227,3 +6239,101 @@ use crate::context::ContextTrimmer;
 use crate::error::SessionError;
 use crate::session::{InMemorySessionStore, Session, SessionStore};
 use std::path::Path;
+
+// ── 占用账本（usage 锚点 + 追加量计数器）与 message_id 分配 ──────────────
+
+/// usage 有效（input + cache_read + cache_creation > 0）→ 锚点更新、计数器归零。
+#[tokio::test]
+async fn usage_anchor_updates_and_resets_pending() {
+    let (_sm, _sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    // 无 usage 时锚点未知、计数器为 0。
+    assert_eq!(ctx.anchor_prompt_tokens, None);
+    assert_eq!(ctx.pending_append_tokens, 0);
+
+    ctx.pending_append_tokens = 123;
+    ctx.record_usage_anchor(1000, 200, 50);
+    assert_eq!(
+        ctx.anchor_prompt_tokens,
+        Some(1250),
+        "锚点口径应为 input + cache_read + cache_creation"
+    );
+    assert_eq!(ctx.pending_append_tokens, 0, "锚点更新后计数器应归零");
+}
+
+/// usage 全 0（provider 未上报）→ 锚点与计数器保持不动。
+#[tokio::test]
+async fn zero_usage_keeps_anchor_and_pending() {
+    let (_sm, _sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    ctx.anchor_prompt_tokens = Some(500);
+    ctx.pending_append_tokens = 77;
+
+    ctx.record_usage_anchor(0, 0, 0);
+
+    assert_eq!(ctx.anchor_prompt_tokens, Some(500));
+    assert_eq!(ctx.pending_append_tokens, 77);
+}
+
+/// push user / assistant / tool 消息后 pending 按 estimate_message_tokens 累计。
+#[tokio::test]
+async fn pending_accumulates_on_committed_messages() {
+    let (sm, sid, mut ctx, tx, _rx) = entry_harness(InMemorySessionStore::new());
+
+    let user = Message::user("hello world");
+    let assistant = Message::assistant("hi there");
+    let tool = Message::tool("result body", "call-1");
+    let expected = (estimate_message_tokens(&user)
+        + estimate_message_tokens(&assistant)
+        + estimate_message_tokens(&tool)) as i64;
+
+    commit_message(&mut ctx, &sm, &sid, &tx, "user message", user)
+        .await
+        .unwrap();
+    commit_message(&mut ctx, &sm, &sid, &tx, "assistant message", assistant)
+        .await
+        .unwrap();
+    commit_message(&mut ctx, &sm, &sid, &tx, "tool result", tool)
+        .await
+        .unwrap();
+
+    assert_eq!(ctx.pending_append_tokens, expected);
+    // 每条进入 history 的消息都获得非零自增 id。
+    let ids: Vec<u64> = ctx.history.iter().map(|m| m.message_id).collect();
+    assert_eq!(ids, vec![1, 2, 3]);
+}
+
+/// skip_context 的临时消息不计入 pending，但仍分配非零 message_id。
+#[tokio::test]
+async fn skip_context_message_not_counted_in_pending() {
+    let (_sm, _sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+
+    let mut skipped = Message::system("ephemeral skip");
+    skipped.skip_context = true;
+    push_ephemeral(&mut ctx, skipped);
+
+    assert_eq!(ctx.pending_append_tokens, 0, "skip_context 消息不占预算");
+    assert_ne!(ctx.history[0].message_id, 0);
+
+    push_ephemeral(&mut ctx, Message::system("counted"));
+    assert_eq!(
+        ctx.pending_append_tokens, ctx.history[1].estimated_tokens as i64,
+        "普通临时消息应计入 pending"
+    );
+}
+
+/// 恢复含 3 条 message_id=0 的 history → 分配 1/2/3，计数器从 4 续起。
+#[tokio::test]
+async fn resume_seeds_message_ids_and_counter() {
+    let sm = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = sm.create(Path::new("/tmp"), LlmConfig::default()).unwrap();
+    let sid = session.id.clone();
+    sm.append_message(&sid, Message::user("one")).unwrap();
+    sm.append_message(&sid, Message::assistant("two")).unwrap();
+    sm.append_message(&sid, Message::user("three")).unwrap();
+
+    let trimmer: StdArc<dyn ContextTrimmer + Send + Sync> = StdArc::new(NoopTrimmer);
+    let ctx = sm.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    let ids: Vec<u64> = ctx.history.iter().map(|m| m.message_id).collect();
+    assert_eq!(ids, vec![1, 2, 3]);
+    assert_eq!(ctx.next_message_seq, 4, "计数器应从 max+1 续起");
+}

@@ -183,6 +183,8 @@ async fn commit_message(
     context: &str,
     mut msg: Message,
 ) -> Result<(), ()> {
+    // 业务消息统一在此分配运行态 message_id（落库与内存 history 一致）。
+    msg.message_id = ctx.next_message_id();
     msg.estimated_tokens = estimate_message_tokens(&msg);
     if let Err(e) = sm.append_message(sid, msg.clone()) {
         let _ = send_event(
@@ -200,6 +202,10 @@ async fn commit_message(
         let _ = sm.finish_loop(sid, SessionStatus::Error);
         return Err(());
     }
+    // 追加量记账：skip_context 的消息不进入后续请求，不占用预算。
+    if !msg.skip_context {
+        ctx.pending_append_tokens += i64::from(msg.estimated_tokens);
+    }
     ctx.history.push(msg);
     Ok(())
 }
@@ -209,7 +215,12 @@ async fn commit_message(
 /// 适用于 doom-loop 警告、截断续传通知等不应进入持久化历史的提示消息；
 /// 同样补赋 estimated_tokens，保证上下文统计口径一致。
 fn push_ephemeral(ctx: &mut AgentLoopContext, mut msg: Message) {
+    // 临时 steering 消息同样分配 id 并计入追加量（除非显式 skip_context）。
+    msg.message_id = ctx.next_message_id();
     msg.estimated_tokens = estimate_message_tokens(&msg);
+    if !msg.skip_context {
+        ctx.pending_append_tokens += i64::from(msg.estimated_tokens);
+    }
     ctx.history.push(msg);
 }
 
@@ -320,7 +331,7 @@ async fn setup_iteration(
          If all work is done, respond without making any tool calls.]",
         );
     }
-    let mut messages = PromptBuilder::build(
+    let mut messages = PromptBuilder::build_with_ledger(
         &enriched_template,
         &rule_engine.get_active_rules(),
         &ctx.history,
@@ -330,6 +341,10 @@ async fn setup_iteration(
         Some(ctx.config.max_context_tokens),
         ctx.config.max_output_tokens,
         ctx.context_trimmer.as_ref(),
+        // 锚点截断到 u32（TrimContext 口径），pending 原样透传。
+        ctx.anchor_prompt_tokens
+            .map(|t| t.min(u64::from(u32::MAX)) as u32),
+        ctx.pending_append_tokens,
     );
 
     cleanup_orphan_tool_uses(&mut messages);
@@ -2000,6 +2015,16 @@ pub async fn run_agent_loop(
                     return;
                 }
             };
+
+            // e1. 流正常结束且 usage 有效时，锚点自校准并清零追加量计数器。
+            // 流中断 / 失败 / usage 全 0 时保持旧锚点与计数器不动。
+            if output.stream_error.is_none() {
+                ctx.record_usage_anchor(
+                    output.input_tokens,
+                    output.cache_read_input_tokens,
+                    output.cache_creation_input_tokens,
+                );
+            }
 
             // e2. mid-stream 断流处理：续传（"continue, please"）或报错退出
             if let Some(err) = output.stream_error.as_ref() {
