@@ -3545,7 +3545,7 @@ async fn get_hook_stats_defaults_to_zero_without_runtime() {
 use futures::stream;
 use tokio_stream::wrappers::ReceiverStream;
 use visp_agent::orchestrator::{CancelSignal, ClientMessage, Orchestrator};
-use visp_core::agent::{AgentEventFrame, Envelope, PermissionKind};
+use visp_core::agent::{AgentEventFrame, Envelope, PermissionKind, ToolOutcome};
 use visp_core::agent_definition::{AgentDefinition, AgentMode};
 use visp_core::agent_registry::AgentRegistry;
 use visp_core::error::LlmError;
@@ -4503,4 +4503,217 @@ async fn config_update_keeps_existing_behaviour() {
         updated.config.extra.get("project_path").map(String::as_str),
         Some(project.to_string_lossy().as_ref())
     );
+}
+
+// ── 剪裁索引记录器（工具结果事件 → ContextIndex） ─────────────────────────
+
+/// 记录器测试用装配：enabled 决定是否创建索引。
+fn recorder_assembly(enabled: bool) -> Arc<ContextTrimmerAssembly> {
+    Arc::new(ContextTrimmerAssembly::from_section(
+        &visp_config::PruningSection {
+            enabled,
+            safety_margin_tokens: 1_000,
+            min_reclaim_tokens: 500,
+        },
+    ))
+}
+
+fn recorder_frame(event: AgentEvent) -> AgentEventFrame {
+    AgentEventFrame {
+        event,
+        session_id: "s-1".to_string(),
+        agent_name: "agent".to_string(),
+        parent_session_id: None,
+        parent_session_name: None,
+    }
+}
+
+fn tool_request_frame(call_id: &str, tool_name: &str, arguments: &str) -> AgentEventFrame {
+    recorder_frame(AgentEvent::ToolCallRequest {
+        call_id: call_id.to_string(),
+        tool_name: tool_name.to_string(),
+        arguments: arguments.to_string(),
+    })
+}
+
+fn tool_result_frame(
+    call_id: &str,
+    tool_name: &str,
+    content: &str,
+    is_error: bool,
+    message_id: u64,
+) -> AgentEventFrame {
+    recorder_frame(AgentEvent::ToolCallResult {
+        call_id: call_id.to_string(),
+        tool_name: tool_name.to_string(),
+        content: content.to_string(),
+        is_error,
+        outcome: if is_error {
+            ToolOutcome::Failure
+        } else {
+            ToolOutcome::Success
+        },
+        message_id,
+    })
+}
+
+/// 等待记录器把索引条目数推进到 `n`（总线投递是异步的）。
+async fn wait_for_entries(assembly: &ContextTrimmerAssembly, n: usize) {
+    for _ in 0..200 {
+        if assembly.index().map(|index| index.entries().len()) == Some(n) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("索引条目未在时限内达到 {n}");
+}
+
+/// 1. 工具结果帧 → 索引出现 ToolCompleted 条目（携带透传的 message_id）。
+#[tokio::test]
+async fn pruning_recorder_creates_tool_completed_entry() {
+    use visp_context::index::EntryState;
+
+    let bus = EventBus::new();
+    let assembly = recorder_assembly(true);
+    let handle = spawn_pruning_recorder(&bus, assembly.clone()).expect("剪裁开启应订阅总线");
+
+    bus.publish(BusEvent::Frame(tool_request_frame(
+        "c1",
+        "read_file",
+        r#"{"path":"src/a.rs"}"#,
+    )));
+    bus.publish(BusEvent::Frame(tool_result_frame(
+        "c1",
+        "read_file",
+        "file body",
+        false,
+        7,
+    )));
+    wait_for_entries(&assembly, 1).await;
+
+    let entries = assembly.index().unwrap().entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].message_id, 7);
+    assert_eq!(entries[0].tool_name, "read_file");
+    assert_eq!(entries[0].state, EntryState::Active);
+    handle.abort();
+}
+
+/// 2. write_file 结果（参数经 ToolCallRequest 缓存取得）→ 既有读取条目变 Stale。
+#[tokio::test]
+async fn pruning_recorder_write_result_stales_read_entry() {
+    use visp_context::index::EntryState;
+
+    let bus = EventBus::new();
+    let assembly = recorder_assembly(true);
+    let handle = spawn_pruning_recorder(&bus, assembly.clone()).expect("剪裁开启应订阅总线");
+
+    bus.publish(BusEvent::Frame(tool_request_frame(
+        "c1",
+        "read_file",
+        r#"{"path":"src/a.rs"}"#,
+    )));
+    bus.publish(BusEvent::Frame(tool_result_frame(
+        "c1",
+        "read_file",
+        "v1",
+        false,
+        1,
+    )));
+    bus.publish(BusEvent::Frame(tool_request_frame(
+        "c2",
+        "write_file",
+        r#"{"path":"src/a.rs"}"#,
+    )));
+    bus.publish(BusEvent::Frame(tool_result_frame(
+        "c2",
+        "write_file",
+        "ok",
+        false,
+        2,
+    )));
+    wait_for_entries(&assembly, 2).await;
+
+    let index = assembly.index().unwrap();
+    assert_eq!(index.current_revision().0, 1, "成功写入应递增 revision");
+    let read_entry = index
+        .entries()
+        .into_iter()
+        .find(|entry| entry.message_id == 1)
+        .expect("读取条目应存在");
+    assert_eq!(read_entry.state, EntryState::Stale);
+    handle.abort();
+}
+
+/// 3. 剪裁关闭：不订阅、无索引，帧无人消费也不 panic（零开销路径）。
+#[tokio::test]
+async fn pruning_recorder_disabled_is_noop() {
+    let bus = EventBus::new();
+    let assembly = recorder_assembly(false);
+    assert!(
+        spawn_pruning_recorder(&bus, assembly.clone()).is_none(),
+        "enabled=false 不应订阅总线"
+    );
+    assert!(assembly.index().is_none(), "enabled=false 不应创建索引");
+
+    bus.publish(BusEvent::Frame(tool_request_frame(
+        "c1",
+        "read_file",
+        r#"{"path":"a.rs"}"#,
+    )));
+    bus.publish(BusEvent::Frame(tool_result_frame(
+        "c1",
+        "read_file",
+        "body",
+        false,
+        1,
+    )));
+    tokio::task::yield_now().await;
+    assert!(assembly.index().is_none());
+}
+
+/// 4. 失败的 write_file 仍建 ToolCompleted，但不发 FileWritten（读取条目保持 Active）。
+#[tokio::test]
+async fn pruning_recorder_failed_write_keeps_read_entry_active() {
+    use visp_context::index::EntryState;
+
+    let bus = EventBus::new();
+    let assembly = recorder_assembly(true);
+    let handle = spawn_pruning_recorder(&bus, assembly.clone()).expect("剪裁开启应订阅总线");
+
+    bus.publish(BusEvent::Frame(tool_request_frame(
+        "c1",
+        "read_file",
+        r#"{"path":"src/a.rs"}"#,
+    )));
+    bus.publish(BusEvent::Frame(tool_result_frame(
+        "c1",
+        "read_file",
+        "v1",
+        false,
+        1,
+    )));
+    bus.publish(BusEvent::Frame(tool_request_frame(
+        "c2",
+        "write_file",
+        r#"{"path":"src/a.rs"}"#,
+    )));
+    bus.publish(BusEvent::Frame(tool_result_frame(
+        "c2",
+        "write_file",
+        "denied",
+        true,
+        2,
+    )));
+    wait_for_entries(&assembly, 2).await;
+
+    let index = assembly.index().unwrap();
+    assert_eq!(index.current_revision().0, 0, "失败写不应递增 revision");
+    let read_entry = index
+        .entries()
+        .into_iter()
+        .find(|entry| entry.message_id == 1)
+        .expect("读取条目应存在");
+    assert_eq!(read_entry.state, EntryState::Active);
+    handle.abort();
 }

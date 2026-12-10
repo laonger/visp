@@ -93,15 +93,17 @@ impl ContextTrimmerAssembly {
     /// 记录一次工具调用结果（core 工具结果处理点调用）。
     ///
     /// 展开规则：
-    /// - 所有工具 → `ToolCompleted` 建条目；
-    /// - `write_file` / `edit_file` 成功 → 追加 `FileWritten { path }`（参数解析失败则跳过）；
-    /// - `bash` → 追加 `WorkspaceChanged`（无论成败）。
+    /// - 所有工具（含失败）→ `ToolCompleted` 建条目；
+    /// - `write_file` / `edit_file` **成功** → 追加 `FileWritten { path }`（失败写不应
+    ///   使既有读取条目失效；参数解析失败则跳过）；
+    /// - `bash` → 追加 `WorkspaceChanged`（无论成败，失败命令也可能改动工作区）。
     pub fn record_tool_result(
         &self,
         message_id: u64,
         tool_name: &str,
         arguments_json: &str,
         output: &str,
+        is_error: bool,
     ) {
         let Some(index) = self.index() else {
             return;
@@ -113,7 +115,7 @@ impl ContextTrimmerAssembly {
             output: output.to_string(),
         });
         match tool_name {
-            "write_file" | "edit_file" => {
+            "write_file" | "edit_file" if !is_error => {
                 if let Some(path) = extract_path(arguments_json) {
                     index.handle(ContextEvent::FileWritten { path });
                 }

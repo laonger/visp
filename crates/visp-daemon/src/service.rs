@@ -24,6 +24,7 @@ use visp_core::{
 };
 use visp_daemon::bus::{BusEnvelope, EventBus};
 use visp_daemon::prompt_snapshot::SnapshotTracker;
+use visp_daemon::pruning_assembly::ContextTrimmerAssembly;
 use visp_daemon::reload::{ReloadCore, ReloadDomain, ReloadItem};
 use visp_hooks::{
     HookContext, HookEvent, HookEventName, HookPayload, Origin, PermissionOutcome,
@@ -1387,6 +1388,69 @@ fn route_daemon_user_response(
     true
 }
 
+/// 工具结果 → 剪裁索引记录器：daemon 级**单订阅者**（每个进程一个）。
+///
+/// 索引记账必须全局只发生一次：每个 Chat 连接各有独立 outbound 订阅者，若在
+/// 那里记账，多客户端/重连会重复投递 `ToolCompleted`/`FileWritten`。因此单独
+/// 订阅总线，由 main 在启动时装配一次。
+///
+/// 帧处理：
+/// - `ToolCallRequest` → 缓存 `(session_id, call_id) → arguments`；
+/// - `ToolCallResult` → 取出并移除参数，投递 `record_tool_result`（索引条目 +
+///   写入失效展开）；取不到参数时传空串（安全降级）。
+///
+/// 剪裁关闭时返回 `None`：不订阅、零开销。
+pub fn spawn_pruning_recorder(
+    bus: &EventBus,
+    assembly: Arc<ContextTrimmerAssembly>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !assembly.is_pruning() {
+        return None;
+    }
+    let mut rx = bus.subscribe();
+    Some(tokio::spawn(async move {
+        // (session_id, call_id) → 工具参数 JSON；call_id 跨 agent 可能重复，
+        // 带上 session_id 避免碰撞。结果消费后移除，避免长期累积。
+        let mut args_by_call: HashMap<(String, String), String> = HashMap::new();
+        loop {
+            match rx.recv().await {
+                Ok(envelope) => {
+                    let BusEvent::Frame(frame) = envelope.event else {
+                        continue;
+                    };
+                    match frame.event {
+                        AgentEvent::ToolCallRequest {
+                            call_id, arguments, ..
+                        } => {
+                            args_by_call.insert((frame.session_id, call_id), arguments);
+                        }
+                        AgentEvent::ToolCallResult {
+                            call_id,
+                            tool_name,
+                            content,
+                            is_error,
+                            message_id,
+                            ..
+                        } => {
+                            let arguments = args_by_call
+                                .remove(&(frame.session_id, call_id))
+                                .unwrap_or_default();
+                            assembly.record_tool_result(
+                                message_id, &tool_name, &arguments, &content, is_error,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(skipped, "剪裁索引记录器滞后，已丢弃最旧帧");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }))
+}
+
 /// outbound 任务：把总线显示域帧转发给连接；订阅者滞后（`Lagged`）时对连接
 /// 当前的**目标 session** 做一次 join 式增量 replay（去重 + 节流）。`Closed`
 /// 仍 `break`；replay 失败仅日志，绝不影响主转发流程。
@@ -1834,7 +1898,7 @@ fn agent_event_to_server_message(
             tool_name,
             content,
             is_error,
-            outcome: _,
+            ..
         } => Some(proto::ServerMessage {
             payload: Some(proto::server_message::Payload::ToolResult(
                 proto::ToolResult {

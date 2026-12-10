@@ -318,8 +318,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 6.5. Create context trimmer
     // [pruning] 配置驱动：enabled=true 装配 PruningTrimmer（含索引），否则仅截断。
-    let context_assembly =
-        visp_daemon::pruning_assembly::ContextTrimmerAssembly::from_section(&config.pruning);
+    let context_assembly = Arc::new(
+        visp_daemon::pruning_assembly::ContextTrimmerAssembly::from_section(&config.pruning),
+    );
     let context_trimmer = context_assembly.trimmer();
 
     // 7. Create session manager
@@ -499,6 +500,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hook_trust_store = visp_config::HookTrustStore::load();
     let hook_runtime =
         visp_daemon::hook_runtime::setup_hook_runtime(&config.hooks, &cwd, &hook_trust_store, &bus);
+
+    // 8.7.3. 剪裁索引记录器接线：全局单订阅者，把工具结果投递给剪裁索引
+    //        （`[pruning] enabled=false` 时返回 None，零订阅/零开销）。
+    //        先于 orchestrator 启动，避免丢早期帧。
+    let _pruning_recorder = crate::service::spawn_pruning_recorder(&bus, context_assembly.clone());
 
     // 8.7.5. Register agent tools from AgentRegistry (skip in single-agent mode)
     let agent_registry_snapshot = agent_registry.load_full();
