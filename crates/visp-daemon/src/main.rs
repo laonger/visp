@@ -29,6 +29,7 @@ use visp_tools::{
     },
     fetch::WebFetch,
     file::{EditFile, ReadFile, WriteFile},
+    list::List,
     search::{Glob, Grep},
 };
 
@@ -218,6 +219,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tool_registry
         .register(Arc::new(Glob::from_toml(config.tool.get("glob"))))
         .map_err(|e| format!("register glob: {e}"))?;
+    tool_registry
+        .register(Arc::new(List::from_toml(config.tool.get("list_files"))))
+        .map_err(|e| format!("register list_files: {e}"))?;
 
     // ── 网络工具 ──
     tool_registry

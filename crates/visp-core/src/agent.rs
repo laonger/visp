@@ -795,6 +795,7 @@ pub(crate) fn render_tool_guide(registry: &ToolRegistry) -> String {
         "\n\n## Available Tools".to_string(),
         "\n**IMPORTANT**: Prefer specialized tools over `bash` when possible: \
          use `read_file` to read files, `edit_file`/`write_file` to modify them, \
+         `list_files` to list directory contents, \
          `grep`/`glob` to search files. \
          Use `codegraph_context`/`codegraph_trace`/`codegraph_impact` for quick symbol \
          lookups and call-chain tracing. \
