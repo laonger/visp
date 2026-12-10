@@ -206,8 +206,40 @@ impl ContextIndex {
                 arguments_json,
                 output,
             } => self.on_tool_completed(message_id, &tool_name, &arguments_json, &output),
-            ContextEvent::FileWritten { .. } | ContextEvent::WorkspaceChanged => {
-                // 事件失效规则在后续子步骤实现。
+            ContextEvent::FileWritten { path } => self.on_file_written(&path),
+            ContextEvent::WorkspaceChanged => self.on_workspace_changed(),
+        }
+    }
+
+    /// `write_file` / `edit_file` 成功：该路径读取条目失效、路径版本作废、revision +1。
+    fn on_file_written(&self, path: &str) {
+        let path = normalize_path(path);
+        let mut inner = self.write();
+        inner.current_revision += 1;
+        let revision = inner.current_revision;
+
+        if let Some(ids) = inner.path_entries.get(&path).cloned() {
+            for id in ids {
+                if let Some(entry) = inner.entries.get_mut(&id)
+                    && entry.state == EntryState::Active
+                {
+                    entry.state = EntryState::Stale;
+                    entry.last_write_revision = Some(revision);
+                }
+            }
+        }
+        inner.path_versions.remove(&path);
+    }
+
+    /// `bash` 执行完成：revision +1，仅查询类条目失效（D1：文件读取不标）。
+    fn on_workspace_changed(&self) {
+        let mut inner = self.write();
+        inner.current_revision += 1;
+        for entry in inner.entries.values_mut() {
+            if entry.state == EntryState::Active
+                && matches!(entry.resource, Some(ResourceRef::Query { .. }))
+            {
+                entry.state = EntryState::Stale;
             }
         }
     }
@@ -225,11 +257,30 @@ impl ContextIndex {
             .as_ref()
             .map(|canonical| hash_text(&format!("{tool_name}|{canonical}|{output}")));
         let prunable = analysis.resource.is_some();
+        let is_query = matches!(analysis.resource, Some(ResourceRef::Query { .. }));
 
         let mut inner = self.write();
         let id = inner.next_id();
+        let created_revision = inner.current_revision;
 
         if let Some(fp) = fingerprint {
+            // 同 revision 内相同指纹 → 旧查询条目 Superseded（命令类不可被去重剪裁）。
+            if is_query {
+                let old_ids = inner
+                    .fingerprint_index
+                    .get(&fp)
+                    .cloned()
+                    .unwrap_or_default();
+                for old_id in old_ids {
+                    if let Some(old) = inner.entries.get_mut(&old_id)
+                        && old.state == EntryState::Active
+                        && old.created_revision == created_revision
+                    {
+                        old.state = EntryState::Superseded;
+                        old.superseded_by = Some(id);
+                    }
+                }
+            }
             inner.fingerprint_index.entry(fp).or_default().push(id);
         }
 
