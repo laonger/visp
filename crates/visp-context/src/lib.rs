@@ -363,3 +363,4 @@ mod tests;
 pub mod engine;
 pub mod index;
 pub mod strategies;
+pub mod trimmer;

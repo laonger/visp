@@ -49,6 +49,42 @@ impl Default for PruningEngine {
     }
 }
 
+/// 计算预算缺口（token）。
+///
+/// 返回 `None` 表示未超过触发线、无需剪裁；否则返回需要回收的 token 数。
+///
+/// 公式：
+/// - `available = max_context_tokens - output_reserve - system_tokens`
+/// - `projected = anchor + max(pending, 0)`；锚点缺失时对 history 逐条估算
+/// - `projected <= available + safety_margin` → `None`
+/// - 否则 `deficit = projected - (available - safety_margin)`
+///
+/// 由 [`PruningEngine::prune`] 与 `PruningTrimmer` 共用，避免公式分叉。
+pub fn compute_deficit(input: &TrimContext<'_>, safety_margin: u32) -> Option<u32> {
+    let available = input
+        .max_context_tokens
+        .saturating_sub(input.output_reserve)
+        .saturating_sub(input.system_tokens);
+
+    // 占用估算：有 usage 锚点时用「锚点 + 追加量」，否则保守地整段累加。
+    let projected = match input.anchor_prompt_tokens {
+        Some(anchor) => anchor.saturating_add(pending_tokens(input.pending_append_tokens)),
+        None => input
+            .history
+            .iter()
+            .map(estimate_message_tokens)
+            .fold(0u32, u32::saturating_add),
+    };
+
+    // 未超过「可用预算 + 安全余量」→ 不剪。
+    if projected <= available.saturating_add(safety_margin) {
+        return None;
+    }
+
+    let budget_line = available.saturating_sub(safety_margin);
+    Some(projected.saturating_sub(budget_line))
+}
+
 impl PruningEngine {
     /// 评估并生成剪裁计划。
     pub fn prune(
@@ -57,27 +93,9 @@ impl PruningEngine {
         index: &ContextIndex,
         history: &[Message],
     ) -> PrunePlan {
-        let available = input
-            .max_context_tokens
-            .saturating_sub(input.output_reserve)
-            .saturating_sub(input.system_tokens);
-
-        // 占用估算：有 usage 锚点时用「锚点 + 追加量」，否则保守地整段累加。
-        let projected = match input.anchor_prompt_tokens {
-            Some(anchor) => anchor.saturating_add(pending_tokens(input.pending_append_tokens)),
-            None => history
-                .iter()
-                .map(estimate_message_tokens)
-                .fold(0u32, u32::saturating_add),
-        };
-
-        // 未超过「可用预算 + 安全余量」→ 不剪。
-        if projected <= available.saturating_add(self.safety_margin_tokens) {
+        let Some(deficit) = compute_deficit(input, self.safety_margin_tokens) else {
             return PrunePlan::default();
-        }
-
-        let budget_line = available.saturating_sub(self.safety_margin_tokens);
-        let deficit = projected.saturating_sub(budget_line);
+        };
 
         // 三策略合并候选，按 priority 升序（1 最高）。
         let entries = index.entries();

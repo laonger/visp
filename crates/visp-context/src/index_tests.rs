@@ -464,3 +464,38 @@ fn rebuilt_entries_are_all_active() {
         assert_eq!(entry.superseded_by, None);
     }
 }
+
+#[test]
+fn mark_pruned_transitions_and_keeps_revision() {
+    let index = ContextIndex::new();
+    index.handle(completed(1, "read_file", r#"{"path":"a.rs"}"#, "a"));
+    index.handle(completed(2, "grep", r#"{"pattern":"x"}"#, "hit"));
+    index.handle(completed(3, "read_file", r#"{"path":"b.rs"}"#, "b"));
+    // 写 a.rs 使条目 1 Stale；条目 2 保持 Active。
+    index.handle(ContextEvent::FileWritten {
+        path: "a.rs".to_string(),
+    });
+    // 先把条目 3 剪裁，验证已 Pruned 的条目再标记保持不变。
+    index.mark_pruned(&index.entries_for_message(3));
+
+    let revision = index.current_revision();
+    index.mark_pruned(&[
+        index.entries_for_message(1)[0],
+        index.entries_for_message(2)[0],
+        index.entries_for_message(3)[0],
+    ]);
+
+    assert_eq!(index.current_revision(), revision, "revision 不变");
+    assert_eq!(
+        index.entry(index.entries_for_message(1)[0]).unwrap().state,
+        EntryState::Pruned
+    );
+    assert_eq!(
+        index.entry(index.entries_for_message(2)[0]).unwrap().state,
+        EntryState::Pruned
+    );
+    assert_eq!(
+        index.entry(index.entries_for_message(3)[0]).unwrap().state,
+        EntryState::Pruned
+    );
+}

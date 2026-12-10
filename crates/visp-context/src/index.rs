@@ -323,6 +323,25 @@ impl ContextIndex {
         self.read().path_versions.get(&path).copied()
     }
 
+    /// 将条目状态推进到 `Pruned`（终态）。
+    ///
+    /// 仅 `Active` / `Stale` / `Superseded` 可被标记；已 `Pruned` 的条目保持不变，
+    /// `revision` 不递增。
+    pub fn mark_pruned(&self, entry_ids: &[EntryId]) {
+        let mut inner = self.write();
+        for id in entry_ids {
+            let Some(entry) = inner.entries.get_mut(id) else {
+                continue;
+            };
+            if matches!(
+                entry.state,
+                EntryState::Active | EntryState::Stale | EntryState::Superseded
+            ) {
+                entry.state = EntryState::Pruned;
+            }
+        }
+    }
+
     /// 处理一个索引事件。
     pub fn handle(&self, event: ContextEvent) {
         match event {
