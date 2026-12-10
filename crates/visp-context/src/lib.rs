@@ -359,3 +359,7 @@ pub(crate) fn keep_head_and_tail(
 
 #[cfg(test)]
 mod tests;
+
+pub mod engine;
+pub mod index;
+pub mod strategies;
