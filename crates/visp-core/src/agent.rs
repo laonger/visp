@@ -610,9 +610,10 @@ pub(crate) fn llm_error_to_code(err: &LlmError) -> (AgentErrorCode, String) {
             format!("status {status}: {message}"),
         ),
         LlmError::Stream(msg) => (AgentErrorCode::LlmStream, msg.clone()),
-        // 临时兜底：上下文超限目前仍按 API 错误上报；自动剪裁后重试由后续步骤接入。
+        // 上下文超限走独立错误码；agent loop 会先做一次“清空工具输出重试”，
+        // 重试仍失败才把该错误上报给上层。
         LlmError::ContextOverflow { provider, message } => (
-            AgentErrorCode::LlmApi,
+            AgentErrorCode::ContextOverflow,
             format!("context overflow ({provider}): {message}"),
         ),
         LlmError::Cancelled => (AgentErrorCode::Cancelled, "agent cancelled".into()),

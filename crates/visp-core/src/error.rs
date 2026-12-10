@@ -76,6 +76,8 @@ pub enum AgentErrorCode {
     LlmAuth,
     LlmRateLimit,
     LlmApi,
+    /// 上下文窗口溢出（兜底重试后仍失败时上报）
+    ContextOverflow,
     LlmNetwork,
     LlmStream,
     MaxIterations,
@@ -91,6 +93,7 @@ impl std::fmt::Display for AgentErrorCode {
             AgentErrorCode::LlmAuth => write!(f, "LLM authentication error"),
             AgentErrorCode::LlmRateLimit => write!(f, "LLM rate limit exceeded"),
             AgentErrorCode::LlmApi => write!(f, "LLM API error"),
+            AgentErrorCode::ContextOverflow => write!(f, "LLM context overflow"),
             AgentErrorCode::LlmNetwork => write!(f, "LLM network error"),
             AgentErrorCode::LlmStream => write!(f, "LLM stream error"),
             AgentErrorCode::MaxIterations => write!(f, "Maximum iterations reached"),

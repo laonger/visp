@@ -13,7 +13,7 @@ use crate::agent::{
 use crate::agent_definition::{PermissionDecision, check_permission};
 use crate::error::AgentErrorCode;
 use crate::error::LlmError;
-use crate::message::{Message, ToolCallRequest, ToolDefinition, estimate_message_tokens};
+use crate::message::{Message, Role, ToolCallRequest, ToolDefinition, estimate_message_tokens};
 use crate::prompt::PromptBuilder;
 use crate::provider::ChatEvent;
 use crate::provider::LlmConfig;
@@ -500,6 +500,57 @@ async fn call_llm_with_retry(
                 attempt += 1;
             }
         }
+    }
+}
+
+/// 上下文溢出兜底重试时，tool 结果消息被替换成的占位符。
+const TOOL_OUTPUT_CLEARED_PLACEHOLDER: &str = "[tool output cleared due to context overflow]";
+
+/// 构造上下文溢出兜底重试用的 history 副本：把所有 tool 结果消息的 content
+/// 替换为占位符，其余消息（role、tool_call_id、tool_calls、条数等）原样保留。
+///
+/// 只作用于副本，agent 内部 history 原件不受影响。
+fn strip_tool_outputs_for_retry(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .map(|m| {
+            if m.role == Role::Tool {
+                let mut cleared = m.clone();
+                cleared.content = TOOL_OUTPUT_CLEARED_PLACEHOLDER.to_string();
+                cleared
+            } else {
+                m.clone()
+            }
+        })
+        .collect()
+}
+
+/// 带上下文溢出兜底的 LLM 调用：首次返回 [`LlmError::ContextOverflow`] 时，
+/// 用清空 tool 输出的副本重发一次；最多重试一次，其余错误原样返回。
+async fn call_llm_with_overflow_fallback(
+    provider: &dyn LlmProvider,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    ctx: &AgentLoopContext,
+    cfg: &AgentConfig,
+    sid: &str,
+) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+    match call_llm_with_retry(provider, messages, tools, ctx, cfg, sid).await {
+        Err(LlmError::ContextOverflow {
+            provider: overflow_provider,
+            message,
+        }) => {
+            tracing::warn!(
+                target: "gen_ai.client.retry",
+                session_id = %sid,
+                provider = %overflow_provider,
+                error_msg = %message,
+                "context overflow: clearing tool outputs and retrying once"
+            );
+            let cleared = strip_tool_outputs_for_retry(messages);
+            call_llm_with_retry(provider, &cleared, tools, ctx, cfg, sid).await
+        }
+        other => other,
     }
 }
 
@@ -1954,11 +2005,17 @@ pub async fn run_agent_loop(
             let tools = ic.tools;
 
             // d. Call LLM with retry
-            let stream =
-                match call_llm_with_retry(provider.as_ref(), &messages, &tools, &ctx, &cfg, &sid)
-                    .instrument(iteration_span.clone())
-                    .await
-                {
+            let stream = match call_llm_with_overflow_fallback(
+                provider.as_ref(),
+                &messages,
+                &tools,
+                &ctx,
+                &cfg,
+                &sid,
+            )
+            .instrument(iteration_span.clone())
+            .await
+            {
                     Ok(s) => s,
                     Err(LlmError::Cancelled) => {
                         // retry 阶段被 cancel：还没拿到 stream，

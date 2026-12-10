@@ -22,6 +22,7 @@ fn test_agent_error_code_display() {
         (AgentErrorCode::LlmAuth, "LLM authentication error"),
         (AgentErrorCode::LlmRateLimit, "LLM rate limit exceeded"),
         (AgentErrorCode::LlmApi, "LLM API error"),
+        (AgentErrorCode::ContextOverflow, "LLM context overflow"),
         (AgentErrorCode::LlmNetwork, "LLM network error"),
         (AgentErrorCode::LlmStream, "LLM stream error"),
         (AgentErrorCode::MaxIterations, "Maximum iterations reached"),

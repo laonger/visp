@@ -6337,3 +6337,187 @@ async fn resume_seeds_message_ids_and_counter() {
     assert_eq!(ids, vec![1, 2, 3]);
     assert_eq!(ctx.next_message_seq, 4, "计数器应从 max+1 续起");
 }
+
+// ── 上下文溢出兜底重试 ──────────────────────────────────────────────
+
+/// 溢出兜底重试 mock 的行为脚本。
+enum OverflowScript {
+    /// 前 n 次返回 ContextOverflow，之后成功。
+    OverflowThenOk(usize),
+    /// 始终返回 ContextOverflow。
+    AlwaysOverflow,
+    /// 始终返回非溢出的 Auth 错误。
+    AlwaysAuth,
+}
+
+/// 记录每次请求消息快照的 overflow mock。
+struct ScriptedOverflowProvider {
+    script: OverflowScript,
+    calls: AtomicUsize,
+    requests: std::sync::Mutex<Vec<Vec<Message>>>,
+}
+
+impl ScriptedOverflowProvider {
+    fn new(script: OverflowScript) -> Self {
+        Self {
+            script,
+            calls: AtomicUsize::new(0),
+            requests: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for ScriptedOverflowProvider {
+    async fn chat_stream(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.requests.lock().unwrap().push(messages.to_vec());
+        match self.script {
+            OverflowScript::OverflowThenOk(n) if count >= n => Ok(Box::pin(stream::iter(vec![
+                Ok(ChatEvent::TextDelta("done".into())),
+                Ok(ChatEvent::Done),
+            ]))),
+            OverflowScript::OverflowThenOk(_) | OverflowScript::AlwaysOverflow => {
+                Err(LlmError::ContextOverflow {
+                    provider: "mock".into(),
+                    message: "prompt is too long".into(),
+                })
+            }
+            OverflowScript::AlwaysAuth => Err(LlmError::Auth("bad key".into())),
+        }
+    }
+}
+
+/// 用例 1：首次溢出、重试成功 → 循环正常完成；第二次请求中 tool 输出被替换为
+/// 占位符，消息条数与 role/tool_call_id 不变，history 原件不受影响。
+#[serial]
+#[tokio::test]
+async fn context_overflow_retry_clears_tool_outputs_and_completes() {
+    let (sm, sid, mut ctx, tx, _rx) = entry_harness(InMemorySessionStore::new());
+    ctx.history.push(Message::tool_call(vec![ToolCallRequest {
+        id: "call-1".into(),
+        name: "read".into(),
+        arguments: "{}".into(),
+    }]));
+    let mut tool_msg = Message::tool("huge tool output", "call-1");
+    tool_msg.tool_name = Some("read".into());
+    ctx.history.push(tool_msg);
+
+    let provider = StdArc::new(ScriptedOverflowProvider::new(
+        OverflowScript::OverflowThenOk(1),
+    ));
+    let provider_dyn: StdArc<dyn LlmProvider> = provider.clone();
+    let rule_engine = StdArc::new(RuleEngine::new(Path::new("/tmp")).unwrap());
+
+    run_agent_loop(
+        provider_dyn,
+        StdArc::new(ToolRegistry::new()),
+        rule_engine,
+        sm.clone(),
+        ctx,
+        &AgentConfig::default(),
+        Message::user("Hi"),
+        tx,
+    )
+    .await;
+
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "溢出后应恰好重试一次");
+    assert!(
+        requests[0]
+            .iter()
+            .any(|m| m.role == Role::Tool && m.content == "huge tool output"),
+        "首次请求应携带原始工具输出"
+    );
+    assert_eq!(
+        requests[1].len(),
+        requests[0].len(),
+        "重试请求消息条数不得变化"
+    );
+    let retried_tool = requests[1]
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .expect("重试请求应保留 tool 消息");
+    assert_eq!(retried_tool.content, TOOL_OUTPUT_CLEARED_PLACEHOLDER);
+    assert_eq!(retried_tool.tool_call_id.as_deref(), Some("call-1"));
+    assert_eq!(retried_tool.tool_name.as_deref(), Some("read"));
+
+    // 重试成功后循环正常收尾，最终回答已入库。
+    let final_session = sm.get(&sid).unwrap();
+    assert!(
+        final_session
+            .history
+            .iter()
+            .any(|m| m.role == Role::Assistant && m.content.contains("done")),
+        "循环应正常完成并落盘最终回答"
+    );
+}
+
+/// 用例 2：两次都溢出 → 错误上抛，且只调用了两次（不无限重试）。
+#[serial]
+#[tokio::test]
+async fn context_overflow_twice_returns_error_after_two_calls() {
+    let (_sm, _sid, ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let provider = ScriptedOverflowProvider::new(OverflowScript::AlwaysOverflow);
+    let cfg = AgentConfig::default();
+
+    let result =
+        call_llm_with_overflow_fallback(&provider, &[Message::user("hi")], &[], &ctx, &cfg, "test")
+            .await;
+
+    assert!(
+        matches!(result, Err(LlmError::ContextOverflow { .. })),
+        "重试仍溢出时应上抛原始错误"
+    );
+    assert_eq!(provider.call_count(), 2, "溢出兜底只允许重试一次");
+}
+
+/// 用例 3：首次返回非溢出错误 → 不重试，行为与现状一致。
+#[serial]
+#[tokio::test]
+async fn non_overflow_error_is_not_retried() {
+    let (_sm, _sid, ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let provider = ScriptedOverflowProvider::new(OverflowScript::AlwaysAuth);
+    let cfg = AgentConfig::default();
+
+    let result =
+        call_llm_with_overflow_fallback(&provider, &[Message::user("hi")], &[], &ctx, &cfg, "test")
+            .await;
+
+    assert!(
+        matches!(result, Err(LlmError::Auth(_))),
+        "非溢出错误应原样上抛"
+    );
+    assert_eq!(provider.call_count(), 1, "非溢出错误不得触发兜底重试");
+}
+
+/// 用例 4：history 中无 tool 消息时溢出 → 重试请求与原请求完全一致。
+#[serial]
+#[tokio::test]
+async fn overflow_retry_without_tool_messages_keeps_request_identical() {
+    let (_sm, _sid, ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let provider = ScriptedOverflowProvider::new(OverflowScript::OverflowThenOk(1));
+    let cfg = AgentConfig::default();
+    let messages = vec![Message::user("hi"), Message::assistant("hello")];
+
+    let result =
+        call_llm_with_overflow_fallback(&provider, &messages, &[], &ctx, &cfg, "test").await;
+
+    assert!(result.is_ok(), "第二次调用成功后应返回 stream");
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0], requests[1],
+        "无可清空的 tool 输出时，重试请求应与原请求一致"
+    );
+}
