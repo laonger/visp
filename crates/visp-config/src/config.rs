@@ -135,6 +135,9 @@ pub struct DaemonConfig {
     /// 上下文剪裁配置（[pruning] 节）。
     #[serde(default = "default_pruning_section")]
     pub pruning: PruningSection,
+    /// 上下文压缩配置（[compaction] 节）。
+    #[serde(default = "default_compaction_section")]
+    pub compaction: CompactionSection,
     #[serde(default)]
     #[allow(dead_code)]
     pub observability: ObservabilityConfig,
@@ -161,6 +164,7 @@ impl Default for DaemonConfig {
             mcp: McpConfig::default(),
             storage: StorageSection::default(),
             pruning: default_pruning_section(),
+            compaction: default_compaction_section(),
             observability: ObservabilityConfig::default(),
             hooks: HooksConfig::default(),
         }
@@ -648,6 +652,80 @@ fn pruning_overrides(path: &Path) -> Option<PruningOverrides> {
     table.get("pruning")?.clone().try_into().ok()
 }
 
+/// 将 project config 的 [compaction] 部分合并到 global config 中。
+/// 优先级：project config > global config。
+/// 仅当项目配置文件显式声明 [compaction] 节时参与合并，且未写出的字段保留全局值。
+fn merge_compaction_section(global: &mut CompactionSection, project: &CompactionOverrides) {
+    if let Some(enabled) = project.enabled {
+        global.enabled = enabled;
+    }
+    if let Some(trigger_ratio) = project.trigger_ratio {
+        global.trigger_ratio = trigger_ratio;
+    }
+    if let Some(target_ratio) = project.target_ratio {
+        global.target_ratio = target_ratio;
+    }
+    if let Some(keep_recent_turns) = project.keep_recent_turns {
+        global.keep_recent_turns = keep_recent_turns;
+    }
+    if let Some(max_summary_tokens) = project.max_summary_tokens {
+        global.max_summary_tokens = max_summary_tokens;
+    }
+    if let Some(timeout_secs) = project.timeout_secs {
+        global.timeout_secs = timeout_secs;
+    }
+    if let Some(failure_cooldown_turns) = project.failure_cooldown_turns {
+        global.failure_cooldown_turns = failure_cooldown_turns;
+    }
+    if let Some(ref summary_provider) = project.summary_provider {
+        global.summary_provider = Some(summary_provider.clone());
+    }
+    if let Some(ref summary_model) = project.summary_model {
+        global.summary_model = Some(summary_model.clone());
+    }
+    if let Some(summary_max_context_tokens) = project.summary_max_context_tokens {
+        global.summary_max_context_tokens = summary_max_context_tokens;
+    }
+    if let Some(ref summary_template_path) = project.summary_template_path {
+        global.summary_template_path = Some(summary_template_path.clone());
+    }
+}
+
+/// 项目级 [compaction] 的局部覆盖（Option 用于区分「未声明」与「声明为默认值」）。
+#[derive(Debug, Default, Deserialize)]
+struct CompactionOverrides {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    trigger_ratio: Option<f32>,
+    #[serde(default)]
+    target_ratio: Option<f32>,
+    #[serde(default)]
+    keep_recent_turns: Option<usize>,
+    #[serde(default)]
+    max_summary_tokens: Option<u32>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    failure_cooldown_turns: Option<u32>,
+    #[serde(default)]
+    summary_provider: Option<String>,
+    #[serde(default)]
+    summary_model: Option<String>,
+    #[serde(default)]
+    summary_max_context_tokens: Option<u64>,
+    #[serde(default)]
+    summary_template_path: Option<String>,
+}
+
+/// 从项目配置文件中提取显式声明的 [compaction] 字段。
+/// 返回 None 表示文件未声明该节（此时不参与合并）。
+fn compaction_overrides(path: &Path) -> Option<CompactionOverrides> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = content.parse().ok()?;
+    table.get("compaction")?.clone().try_into().ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolsSection {
     #[allow(dead_code)]
@@ -803,6 +881,134 @@ fn default_min_reclaim_tokens() -> u32 {
 
 fn default_pruning_section() -> PruningSection {
     PruningSection::default()
+}
+
+/// 上下文压缩配置（daemon.toml 中的 [compaction] 节，设计 §3.2）。
+///
+/// 摘要模型默认跟随会话当前模型：`summary_provider` / `summary_model` 均为空
+/// 即跟随；显式填写才覆盖对应维度。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactionSection {
+    /// 压缩总开关：关闭后自动压缩与手动 `/compact` 均不可用。
+    #[serde(default = "default_compaction_enabled")]
+    pub enabled: bool,
+    /// 触发阈值：历史占用超过 `available × trigger_ratio` 时触发自动压缩。
+    #[serde(default = "default_compaction_trigger_ratio")]
+    pub trigger_ratio: f32,
+    /// 目标阈值：压缩后期望占用率上限（切割点选择的校验目标）。
+    #[serde(default = "default_compaction_target_ratio")]
+    pub target_ratio: f32,
+    /// 至少保留最近 N 个完整回合的原文。
+    #[serde(default = "default_compaction_keep_recent_turns")]
+    pub keep_recent_turns: usize,
+    /// 摘要正文 token 上限；超限视为输出不合格。
+    #[serde(default = "default_compaction_max_summary_tokens")]
+    pub max_summary_tokens: u32,
+    /// 摘要 LLM 调用超时（秒）。
+    #[serde(default = "default_compaction_timeout_secs")]
+    pub timeout_secs: u64,
+    /// 连续失败后跳过的回合数（退避）。
+    #[serde(default = "default_compaction_failure_cooldown_turns")]
+    pub failure_cooldown_turns: u32,
+    /// 摘要模型 provider；缺省跟随会话 provider。
+    #[serde(default)]
+    pub summary_provider: Option<String>,
+    /// 摘要模型名；缺省跟随会话模型。
+    #[serde(default)]
+    pub summary_model: Option<String>,
+    /// 摘要模型上下文窗口；0 表示跟随会话模型窗口。
+    #[serde(default)]
+    pub summary_max_context_tokens: u64,
+    /// 摘要模板覆盖文件路径（相对项目根，如 `.visp/compaction-summary.md`）。
+    #[serde(default)]
+    pub summary_template_path: Option<String>,
+}
+
+impl Default for CompactionSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_compaction_enabled(),
+            trigger_ratio: default_compaction_trigger_ratio(),
+            target_ratio: default_compaction_target_ratio(),
+            keep_recent_turns: default_compaction_keep_recent_turns(),
+            max_summary_tokens: default_compaction_max_summary_tokens(),
+            timeout_secs: default_compaction_timeout_secs(),
+            failure_cooldown_turns: default_compaction_failure_cooldown_turns(),
+            summary_provider: None,
+            summary_model: None,
+            summary_max_context_tokens: 0,
+            summary_template_path: None,
+        }
+    }
+}
+
+fn default_compaction_enabled() -> bool {
+    false
+}
+
+fn default_compaction_trigger_ratio() -> f32 {
+    0.75
+}
+
+fn default_compaction_target_ratio() -> f32 {
+    0.30
+}
+
+fn default_compaction_keep_recent_turns() -> usize {
+    3
+}
+
+fn default_compaction_max_summary_tokens() -> u32 {
+    2000
+}
+
+fn default_compaction_timeout_secs() -> u64 {
+    60
+}
+
+fn default_compaction_failure_cooldown_turns() -> u32 {
+    3
+}
+
+fn default_compaction_section() -> CompactionSection {
+    CompactionSection::default()
+}
+
+/// 校验 [compaction] 配置。
+///
+/// 硬性约束：`0 < target_ratio < trigger_ratio <= 1.0`，违反则返回配置错误
+/// （拒绝以错误配置启动）。软性问题以 warning 返回，由调用方写入既有日志通道：
+/// `summary_model` 显式指定但 `summary_max_context_tokens == 0` 时无法确定摘要
+/// 窗口，语义回退为「跟随会话模型窗口」。
+pub fn validate_compaction_section(section: &CompactionSection) -> Result<Vec<String>, String> {
+    if !(section.target_ratio > 0.0
+        && section.target_ratio < section.trigger_ratio
+        && section.trigger_ratio <= 1.0)
+    {
+        return Err(format!(
+            "invalid [compaction] ratios: require 0 < target_ratio < trigger_ratio <= 1.0, \
+             got target_ratio={}, trigger_ratio={}",
+            section.target_ratio, section.trigger_ratio
+        ));
+    }
+
+    let mut warnings = Vec::new();
+    if section.summary_model.is_some() && section.summary_max_context_tokens == 0 {
+        warnings.push(
+            "summary_model is set but summary_max_context_tokens = 0; \
+             falling back to the session model context window"
+                .to_string(),
+        );
+    }
+    Ok(warnings)
+}
+
+/// 校验 compaction 配置并逐条写入 warning 日志（不阻断启动的软性问题）。
+fn validate_and_warn_compaction(section: &CompactionSection) -> Result<(), String> {
+    for warning in validate_compaction_section(section)? {
+        tracing::warn!(warning = %warning, "[compaction] config warning");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1081,6 +1287,9 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
                 if let Some(overrides) = pruning_overrides(&project_path) {
                     merge_pruning_section(&mut config.pruning, &overrides);
                 }
+                if let Some(overrides) = compaction_overrides(&project_path) {
+                    merge_compaction_section(&mut config.compaction, &overrides);
+                }
             }
             Err(e) => {
                 tracing::warn!(path = %project_path.display(), error = %e, "failed to load project config, ignoring");
@@ -1121,6 +1330,7 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
 
     // 5. 校验显式配置的 (protocol, wire) 组合（merge 后、env 覆盖后的最终状态）
     validate_wire_matrix(&config.llm.models)?;
+    validate_and_warn_compaction(&config.compaction)?;
 
     Ok(config)
 }
@@ -1314,6 +1524,7 @@ fn default_config() -> DaemonConfig {
             path: default_storage_path(),
         },
         pruning: default_pruning_section(),
+        compaction: default_compaction_section(),
         observability: ObservabilityConfig::default(),
         hooks: HooksConfig::default(),
     }
@@ -5357,5 +5568,154 @@ listen_addr = "127.0.0.1:50051"
 
         // 示例中 [pruning] 全为注释 → 默认值
         assert_eq!(config.pruning, PruningSection::default());
+    }
+}
+
+#[cfg(test)]
+mod tests_compaction {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn compaction_default_enabled_false() {
+        // 缺省配置 → 默认值：关闭、触发/目标比为 0.75/0.30
+        let config: DaemonConfig = toml::from_str("").unwrap();
+        assert!(!config.compaction.enabled);
+        assert_eq!(config.compaction.trigger_ratio, 0.75);
+        assert_eq!(config.compaction.target_ratio, 0.30);
+        assert_eq!(config.compaction.keep_recent_turns, 3);
+        assert_eq!(config.compaction.max_summary_tokens, 2000);
+        assert_eq!(config.compaction.timeout_secs, 60);
+        assert_eq!(config.compaction.failure_cooldown_turns, 3);
+        assert_eq!(config.compaction.summary_max_context_tokens, 0);
+
+        // Default 实现与 serde 缺省保持一致
+        assert_eq!(CompactionSection::default(), config.compaction);
+        assert_eq!(DaemonConfig::default().compaction, config.compaction);
+    }
+
+    #[test]
+    fn parse_partial_section() {
+        // 仅写 enabled → 其余字段仍取默认值
+        let config: DaemonConfig = toml::from_str("[compaction]\nenabled = true\n").unwrap();
+        assert!(config.compaction.enabled);
+        assert_eq!(
+            config.compaction.trigger_ratio,
+            CompactionSection::default().trigger_ratio
+        );
+        assert_eq!(
+            config.compaction.target_ratio,
+            CompactionSection::default().target_ratio
+        );
+        assert_eq!(
+            config.compaction.keep_recent_turns,
+            CompactionSection::default().keep_recent_turns
+        );
+    }
+
+    #[test]
+    fn merge_project_overrides() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "[compaction]\nkeep_recent_turns = 5").unwrap();
+
+        let mut global = CompactionSection {
+            trigger_ratio: 0.9,
+            ..CompactionSection::default()
+        };
+        let overrides = compaction_overrides(file.path()).expect("project declares [compaction]");
+        merge_compaction_section(&mut global, &overrides);
+
+        assert_eq!(global.keep_recent_turns, 5);
+        // 未声明的字段保留全局值
+        assert_eq!(global.trigger_ratio, 0.9);
+        assert_eq!(
+            global.target_ratio,
+            CompactionSection::default().target_ratio
+        );
+        assert!(!global.enabled);
+    }
+
+    #[test]
+    fn invalid_ratios_rejected() {
+        // target_ratio >= trigger_ratio → 配置错误
+        let equal = CompactionSection {
+            trigger_ratio: 0.5,
+            target_ratio: 0.5,
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&equal).is_err());
+
+        let inverted = CompactionSection {
+            trigger_ratio: 0.3,
+            target_ratio: 0.6,
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&inverted).is_err());
+
+        // trigger_ratio > 1.0 同样拒绝
+        let over_one = CompactionSection {
+            trigger_ratio: 1.1,
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&over_one).is_err());
+
+        // 默认值合法
+        assert_eq!(
+            validate_compaction_section(&CompactionSection::default()).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn summary_model_zero_window_follows() {
+        // 显式 model + 窗口 0 → 维持跟随语义并产生 warning（不阻断）
+        let follows = CompactionSection {
+            summary_model: Some("cheap-model".into()),
+            summary_max_context_tokens: 0,
+            ..CompactionSection::default()
+        };
+        let warnings = validate_compaction_section(&follows).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("summary_max_context_tokens"),
+            "warning 应说明窗口字段：{}",
+            warnings[0]
+        );
+
+        // 显式窗口 → 无 warning
+        let explicit = CompactionSection {
+            summary_model: Some("cheap-model".into()),
+            summary_max_context_tokens: 128_000,
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&explicit).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_field_ignored_or_errored() {
+        // 与其它配置节一致：未知字段被 serde 忽略，不报错
+        let config: DaemonConfig =
+            toml::from_str("[compaction]\nbogus_field = 1\nenabled = true\n").unwrap();
+        assert!(config.compaction.enabled);
+        assert_eq!(
+            config.compaction.trigger_ratio,
+            CompactionSection::default().trigger_ratio
+        );
+    }
+
+    #[test]
+    fn example_daemon_toml_loads_with_compaction() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let path = manifest_dir
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("examples")
+            .join("daemon.example.toml");
+        let config =
+            load_from_file(&path).unwrap_or_else(|e| panic!("加载 {} 失败: {}", path.display(), e));
+
+        // 示例中 [compaction] 全为注释 → 默认值
+        assert_eq!(config.compaction, CompactionSection::default());
     }
 }

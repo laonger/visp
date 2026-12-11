@@ -225,6 +225,49 @@ max_context_tokens = 128000
 # min_reclaim_tokens = 500
 
 # ---------------------------------------------------------------------------
+# [compaction] — 上下文压缩配置
+# ---------------------------------------------------------------------------
+# 当历史占用接近上下文窗口预算时，把较早的消息折叠为一份结构化摘要
+# （checkpoint），之后只发送「摘要 + 近期原文」。先剪裁、后压缩。
+# 摘要模型默认跟随会话当前模型；所有字段均有默认值，整节省略时使用默认配置。
+[compaction]
+
+# 压缩总开关：false 时自动压缩与手动 /compact 均不可用
+# enabled = false
+
+# 触发阈值：占用超过 available × trigger_ratio 时自动压缩
+# 须满足 0 < target_ratio < trigger_ratio <= 1.0
+# trigger_ratio = 0.75
+
+# 目标阈值：压缩后期望的占用率上限（切割点选择的校验目标）
+# target_ratio = 0.30
+
+# 至少保留最近 N 个完整回合的原文
+# keep_recent_turns = 3
+
+# 摘要正文 token 上限；超限视为输出不合格
+# max_summary_tokens = 2000
+
+# 摘要 LLM 调用超时（秒）
+# timeout_secs = 60
+
+# 连续失败后跳过的回合数（退避）
+# failure_cooldown_turns = 3
+
+# 摘要模型 provider；留空跟随会话 provider
+# summary_provider = ""
+
+# 摘要模型；留空跟随会话模型（可填更便宜的模型）
+# 显式指定 summary_model 时建议同时配置 summary_max_context_tokens
+# summary_model = ""
+
+# 摘要模型上下文窗口；0 = 跟随会话模型窗口
+# summary_max_context_tokens = 0
+
+# 摘要模板覆盖文件（相对项目根）；缺失或不可读时回退内置模板并 warning
+# summary_template_path = ".visp/compaction-summary.md"
+
+# ---------------------------------------------------------------------------
 # [notification] — 终端桌面通知
 # ---------------------------------------------------------------------------
 # 在「回合完成 / 等待用户输入」两个事件点向终端发送原生通知。
