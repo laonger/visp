@@ -5603,6 +5603,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "visp-config",
  "visp-core",
 ]

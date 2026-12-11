@@ -155,7 +155,12 @@ impl SessionRepo {
     }
 
     /// Delete a session by ID. Returns the number of rows affected.
+    ///
+    /// Checkpoints are removed explicitly as well: the table also declares
+    /// `ON DELETE CASCADE`, but that only fires while `PRAGMA foreign_keys`
+    /// is enabled on this connection.
     pub fn delete(conn: &Connection, session_id: &str) -> Result<usize> {
+        crate::checkpoint_repo::CheckpointRepo::delete_by_session(conn, session_id)?;
         conn.execute("DELETE FROM session WHERE id = ?1", params![session_id])
     }
 

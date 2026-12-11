@@ -12,13 +12,21 @@ fn test_migrate_creates_tables() {
 
     // Verify session table exists
     let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session', 'message', 'prompt_snapshot') ORDER BY name")
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session', 'message', 'prompt_snapshot', 'session_checkpoint') ORDER BY name")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(tables, vec!["message", "prompt_snapshot", "session"]);
+    assert_eq!(
+        tables,
+        vec![
+            "message",
+            "prompt_snapshot",
+            "session",
+            "session_checkpoint"
+        ]
+    );
 }
 
 #[test]
@@ -35,6 +43,7 @@ fn test_migrate_creates_indexes() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let expected: Vec<&str> = vec![
+        "idx_checkpoint_session",
         "idx_message_session",
         "idx_message_session_role",
         "idx_message_tool_call",
@@ -58,7 +67,7 @@ fn test_migrate_idempotent() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(count, 3);
+    assert_eq!(count, 4);
 }
 
 #[test]
@@ -93,7 +102,7 @@ fn test_migrate_version() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 #[test]
@@ -156,7 +165,7 @@ fn test_migrate_v1_to_v2() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 
     // Verify tool_calls_json column exists
     let has_column: bool = conn
@@ -256,7 +265,7 @@ fn test_migrate_v2_to_v3() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 
     // Verify skip_context column exists
     let has_column: bool = conn
@@ -302,7 +311,7 @@ fn test_migrate_v3_to_v4() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 
     // Verify new columns exist
     for col in &["agent_name", "parent_id", "permission_json"] {
@@ -539,7 +548,43 @@ fn migration_creates_prompt_snapshot() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
+}
+
+#[test]
+fn migration_creates_session_checkpoint() {
+    let conn = setup_db();
+
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('session_checkpoint') ORDER BY cid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        columns,
+        vec![
+            "id",
+            "session_id",
+            "up_to_index",
+            "summary",
+            "prev_checkpoint_id",
+            "boundary_fingerprint",
+            "input_tokens",
+            "output_tokens",
+            "provider",
+            "model",
+            "template_version",
+            "created_at",
+            "updated_at",
+        ]
+    );
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 8);
 }
 
 #[test]
@@ -564,7 +609,7 @@ fn migration_preserves_v6_data() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 #[test]

@@ -1,10 +1,12 @@
 use std::sync::Mutex;
 
 use rusqlite::OptionalExtension;
+use visp_core::compaction::{CheckpointStore, CompactionCheckpoint};
 use visp_core::error::SessionError;
 use visp_core::message::Message;
 use visp_core::session::{Session, SessionStore};
 
+use crate::checkpoint_repo::CheckpointRepo;
 use crate::message_repo::MessageRepo;
 use crate::prompt_snapshot_repo::{PromptSnapshotRecord, PromptSnapshotRepo, UpsertOutcome};
 use crate::schema::Migrator;
@@ -83,6 +85,42 @@ impl SqliteSessionStore {
             .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
         PromptSnapshotRepo::get_by_key(&conn, provider, model, cwd)
             .map_err(|e| SessionError::Other(format!("Get prompt snapshot failed: {e}")))
+    }
+}
+
+impl CheckpointStore for SqliteSessionStore {
+    fn latest_checkpoint(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CompactionCheckpoint>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        CheckpointRepo::latest(&conn, session_id)
+            .map_err(|e| SessionError::Other(format!("Get latest checkpoint failed: {e}")))
+    }
+
+    fn insert_checkpoint(&self, cp: &CompactionCheckpoint) -> Result<(), SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        CheckpointRepo::insert(&conn, cp)
+            .map(|_| ())
+            .map_err(|e| SessionError::Other(format!("Insert checkpoint failed: {e}")))
+    }
+
+    fn list_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<CompactionCheckpoint>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        CheckpointRepo::list(&conn, session_id)
+            .map_err(|e| SessionError::Other(format!("List checkpoints failed: {e}")))
     }
 }
 

@@ -5,7 +5,7 @@ pub struct Migrator;
 
 impl Migrator {
     /// Current schema version (incremented on each migration).
-    pub const VERSION: i64 = 7;
+    pub const VERSION: i64 = 8;
 
     /// SQL to create the session table.
     const CREATE_SESSION: &'static str = r#"
@@ -71,6 +71,29 @@ impl Migrator {
         );
     "#;
 
+    /// SQL to create the session_checkpoint table (v8).
+    ///
+    /// `prev_checkpoint_id` 是纯审计字段（链式引用），刻意不声明外键：
+    /// 自引用外键在级联删除时会产生额外的删除顺序约束，而它不参与任何查询。
+    const CREATE_SESSION_CHECKPOINT: &'static str = r#"
+        CREATE TABLE IF NOT EXISTS session_checkpoint (
+            id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id           TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+            up_to_index          INTEGER NOT NULL,
+            summary              TEXT NOT NULL,
+            prev_checkpoint_id   INTEGER,
+            boundary_fingerprint TEXT NOT NULL,
+            input_tokens         INTEGER NOT NULL DEFAULT 0,
+            output_tokens        INTEGER NOT NULL DEFAULT 0,
+            provider             TEXT NOT NULL DEFAULT '',
+            model                TEXT NOT NULL DEFAULT '',
+            template_version     TEXT NOT NULL DEFAULT '',
+            created_at           INTEGER NOT NULL,
+            updated_at           INTEGER NOT NULL,
+            UNIQUE(session_id, up_to_index)
+        );
+    "#;
+
     /// Indexes for performance.
     const INDEXES: &'static [&'static str] = &[
         "CREATE INDEX IF NOT EXISTS idx_message_session ON message(session_id, id);",
@@ -79,6 +102,7 @@ impl Migrator {
         "CREATE INDEX IF NOT EXISTS idx_session_project ON session(project_path, created_at);",
         "CREATE INDEX IF NOT EXISTS idx_session_updated ON session(updated_at);",
         "CREATE INDEX IF NOT EXISTS idx_session_parent_id ON session(parent_id);",
+        "CREATE INDEX IF NOT EXISTS idx_checkpoint_session ON session_checkpoint(session_id, id);",
     ];
 
     /// Run all pending migrations.
@@ -102,6 +126,9 @@ impl Migrator {
 
         // v6->v7: prompt snapshot cache table
         conn.execute_batch(Self::CREATE_PROMPT_SNAPSHOT)?;
+
+        // v7->v8: compaction checkpoint table
+        conn.execute_batch(Self::CREATE_SESSION_CHECKPOINT)?;
 
         // Ensure all columns exist (idempotent via pragma_table_info checks).
         // Runs unconditionally — not gated on current_version — to self-heal
