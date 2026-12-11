@@ -3,6 +3,7 @@ pub mod agent_definition;
 pub mod agent_loop;
 pub mod agent_registry;
 pub mod bus;
+pub mod compaction;
 pub mod context;
 pub mod error;
 pub mod message;
@@ -19,8 +20,15 @@ pub mod tool;
 pub mod tool_registry;
 pub mod trace_context;
 
+#[cfg(test)]
+mod compaction_tests;
+
 // Re-export 常用类型
 pub use bus::{BusEvent, EventPublisher};
+pub use compaction::{
+    CheckpointStore, CompactionCheckpoint, SUMMARY_PREFIX, boundary_fingerprint,
+    summary_pseudo_message,
+};
 pub use error::{CoreError, LlmError, SessionError};
 pub use message::{Message, MessageType, Role, ToolCallRequest, ToolDefinition};
 pub use provider::{ChatEvent, LlmConfig, LlmProvider};
