@@ -779,6 +779,24 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
         theme::ASSISTANT_STYLE.total_height(stream_text.lines().count() as u16)
     };
 
+    // 一行 transient 状态（如 `/compact` 的结果）：不进入 messages 的历史，
+    // 只在对话区末尾显示当前状态。
+    let transient_text = app
+        .active_tab()
+        .transient_status
+        .clone()
+        .unwrap_or_default();
+    let transient_lines: Vec<String> = if transient_text.is_empty() {
+        Vec::new()
+    } else {
+        crate::app::wrap_text(&transient_text, render_w)
+    };
+    let transient_h = if transient_lines.is_empty() {
+        0
+    } else {
+        theme::TOOL_STYLE.total_height(transient_lines.len() as u16)
+    };
+
     // task_prompt 的渲染高度（子 tab 第一行）
     let prompt_lines: u16 = app
         .active_tab()
@@ -795,7 +813,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
         0
     };
 
-    let total_lines = total + stream_lines + prompt_h;
+    let total_lines = total + stream_lines + prompt_h + transient_h;
     let visible = area.height;
     let max_scroll = total_lines.saturating_sub(visible);
 
@@ -947,6 +965,38 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                     area,
                     bs,
                     &text_lines,
+                    visible_lines,
+                    area.y + rel_y,
+                    &mut app.block_rows,
+                );
+            }
+        }
+    }
+
+    // transient 状态行（如 `/compact` 结果）：只在对话区末尾渲染一行，
+    // 不写入 messages，因此不参与历史回放。
+    if !transient_lines.is_empty() {
+        let line_count = transient_lines.len() as u16;
+        let bs = theme::TOOL_STYLE;
+        let h = bs.total_height(line_count);
+        if let Some((rel_y, visible_h)) = viewport_intersect(y, h, scroll_y, visible, area.bottom())
+        {
+            let hidden_top = scroll_y.saturating_sub(y);
+            let remain = line_count.saturating_sub(hidden_top);
+            let visible_lines = remain.min(visible_h);
+            if visible_lines > 0 {
+                let content_w_adj = content_w.saturating_sub(bs.margin_horizontal * 2);
+                let text_style = Style::default().fg(theme::STATUS_FG);
+                let lines: Vec<Line> = transient_lines[hidden_top as usize..]
+                    .iter()
+                    .take(visible_lines as usize)
+                    .map(|l| Line::styled(pad_to_width(l, content_w_adj as usize), text_style))
+                    .collect();
+                render_block(
+                    f,
+                    area,
+                    bs,
+                    &lines,
                     visible_lines,
                     area.y + rel_y,
                     &mut app.block_rows,
@@ -1245,6 +1295,7 @@ fn render_input_area(app: &mut AppState, f: &mut Frame, area: Rect) {
         if current.starts_with('/') {
             let all_cmds = [
                 "/clear",
+                "/compact",
                 "/help",
                 "/init",
                 "/init-agent",
@@ -1441,6 +1492,7 @@ fn render_status_bar(app: &mut AppState, f: &mut Frame, area: Rect) {
 fn render_help_popup(f: &mut Frame, area: Rect) {
     let cmd_items = [
         ("/clear", "Clear chat history"),
+        ("/compact", "Compact conversation context now"),
         ("/exit", "Exit visp"),
         ("/help", "Show this help popup"),
         ("/list", "List all sessions"),

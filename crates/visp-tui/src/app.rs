@@ -389,6 +389,11 @@ pub struct TabEntry {
     pub is_main: bool,
     /// 子 agent 的 task prompt（渲染时画为子 tab 第一行，不进 messages）
     pub task_prompt: Option<String>,
+    /// 一行 transient 状态文本（如 `/compact` 的结果 `已压缩 N 条消息`）。
+    ///
+    /// 只渲染在对话区末尾，**不写入 `messages`**（因此不进历史、不被回放）；
+    /// 新的 `StatusUpdate` 覆盖旧值，新一轮请求开始时清空。
+    pub transient_status: Option<String>,
 }
 
 impl TabEntry {
@@ -411,6 +416,7 @@ impl TabEntry {
             scroll: 0,
             is_main: false,
             task_prompt: None,
+            transient_status: None,
         }
     }
 
@@ -435,8 +441,9 @@ impl TabEntry {
         self.last_stream_tps = None;
         self.last_stream_elapsed = None;
         self.generating = false;
-        // 本地已渲染历史交由权威回放重建
+        // 本地已渲染历史交由权威回放重建；transient 状态不参与回放
         self.messages.clear();
+        self.transient_status = None;
         self.next_message_id = 0;
         self.scroll = 0;
     }
@@ -746,7 +753,14 @@ impl TabEntry {
                 }
                 Some(server_message::Payload::StatusUpdate(su)) => {
                     // NOTE: user_inputs handling deferred to later step
-                    self.push_chat_line(LineType::Status, su.message, None);
+                    //
+                    // 一行 transient 状态：不写入 messages（不进历史、不被回放），
+                    // 仅作为对话区末尾的状态行渲染；新的状态文本覆盖旧值。
+                    // `/compact` 的终态文本（`已压缩 N 条消息` / `无需压缩`）
+                    // 走这条路径，随后到达的 Done 负责复位 generating。
+                    if !su.message.is_empty() {
+                        self.transient_status = Some(su.message);
+                    }
                 }
                 Some(server_message::Payload::UserMessage(um)) => {
                     // 回放时重放用户消息：先消费 pending_usage 为上一条 assistant 追加 token 统计
@@ -1895,6 +1909,10 @@ impl AppState {
     pub fn set_generating(&mut self, v: bool) {
         let tab = self.active_tab_mut();
         tab.generating = v;
+        // 新一轮请求开始：清掉上一轮遗留的 transient 状态行
+        if v {
+            tab.transient_status = None;
+        }
         // 重新开始生成或停止生成都重置流式计时器（提交新请求 / 取消 / 会话切换），
         // 并清除冻结速率与冻结耗时，避免上一轮的值泄漏进本轮统计行
         tab.stream_started_at = None;
@@ -1924,7 +1942,9 @@ impl AppState {
     }
 
     pub fn clear_messages(&mut self) {
-        self.active_tab_mut().messages.clear();
+        let tab = self.active_tab_mut();
+        tab.messages.clear();
+        tab.transient_status = None;
         self.message_caches.clear();
     }
 

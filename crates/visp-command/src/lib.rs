@@ -1,7 +1,8 @@
 //! Slash-command business logic.
 //!
 //! This crate owns the parsing and prompt generation for slash commands
-//! that need daemon-side processing (e.g. `/init`, `/init-agent`, `/init-skill`).
+//! that need daemon-side processing (e.g. `/init`, `/init-agent`, `/init-skill`,
+//! `/compact`).
 //!
 //! The daemon intercepts `UserInput` messages that begin with `/`, routes
 //! them through [`parse`] / [`resolve`], and executes the resulting
@@ -19,7 +20,7 @@ pub mod init_skill;
 /// Every recognised slash command has a variant here.  The CLI uses
 /// [`parse`] to route commands, and the daemon calls [`resolve`] on
 /// commands that are intercepted via `UserInput` (`/init`, `/init-agent`,
-/// `/init-skill`).  Other variants are actioned by the CLI via gRPC /
+/// `/init-skill`, `/compact`).  Other variants are actioned by the CLI via gRPC /
 /// `ConfigUpdate` and never reach the daemon as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -38,6 +39,13 @@ pub enum Command {
         /// Skill name (alphanumeric, hyphens, underscores).
         name: String,
     },
+    /// `/compact` — 手动压缩当前会话的上下文。
+    ///
+    /// 由 daemon 在受理守卫之后拦截执行（与 `/init*` 同模式，不产生
+    /// assistant 消息）；前端只负责发送原始文本并等待终态帧以复位
+    /// `generating` 门禁。该命令不接受额外参数（`/compact now` 视为
+    /// 未知命令）。
+    Compact,
     /// `/new` — create a new session.
     NewSession,
     /// `/list` — list all sessions.
@@ -113,6 +121,10 @@ pub enum CommandAction {
 /// assert_eq!(parse("/sessions abc"),
 ///            Command::SwitchSession { target: "abc".into() });
 ///
+/// // Manual compaction (daemon-intercepted, exact match only)
+/// assert_eq!(parse("/compact"), Command::Compact);
+/// assert_eq!(parse("/compact now"), Command::None);
+///
 /// // Config
 /// assert_eq!(parse("/temp 0.5"),
 ///            Command::SetTemperature { raw: "0.5".into() });
@@ -164,6 +176,14 @@ pub fn parse(text: &str) -> Command {
         } else {
             return Command::None; // e.g. `/initialize`
         }
+    }
+
+    // `/compact`
+    //
+    // 仅精确匹配：`/compact now` 等带多余参数的输入按未知命令处理
+    // （与其它命令保持一致，不猜测用户意图）。
+    if text == "/compact" {
+        return Command::Compact;
     }
 
     // `/new`
@@ -257,6 +277,10 @@ pub fn resolve(cmd: &Command, project_path: &Path) -> Result<CommandAction, Stri
         // never reach the daemon as UserInput text.  `resolve()`
         // still validates arguments for consistency.
         Command::NewSession | Command::ListSessions => Ok(CommandAction::None),
+
+        // `/compact` 由 daemon 在调用 `resolve` 之前拦截执行（受理守卫之后），
+        // 文本路径本身无需额外动作；保留分支只为穷尽匹配与文档一致。
+        Command::Compact => Ok(CommandAction::None),
 
         // `/reload` is a non-text command: the CLI executes it via a
         // unary RPC, so the daemon text path has nothing to do.
@@ -495,6 +519,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_compact() {
+        // 精确匹配（含首尾空白归一化）
+        assert_eq!(parse("/compact"), Command::Compact);
+        assert_eq!(parse("  /compact  "), Command::Compact);
+    }
+
+    #[test]
+    fn parse_compact_extra_args() {
+        // 带多余参数 → 按未知命令策略处理（与其它命令一致）
+        assert_eq!(parse("/compact now"), Command::None);
+        assert_eq!(parse("/compactnow"), Command::None);
+        assert_eq!(parse("/compaction"), Command::None);
+    }
+
+    #[test]
     fn test_parse_empty_string() {
         assert_eq!(parse(""), Command::None);
     }
@@ -555,6 +594,13 @@ mod tests {
             std::mem::discriminant(&new_session),
             "Reload 应与 NewSession 同属非 daemon 文本命令"
         );
+    }
+
+    #[test]
+    fn test_resolve_compact() {
+        // /compact 由 daemon 在 resolve 之前拦截执行；文本路径无额外动作。
+        let result = resolve(&Command::Compact, Path::new("/tmp")).unwrap();
+        assert!(matches!(result, CommandAction::None));
     }
 
     #[test]

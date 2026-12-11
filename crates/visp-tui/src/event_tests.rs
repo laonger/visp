@@ -822,3 +822,109 @@ fn test_watchdog_stale_probe_result_ignored() {
         "重连期间的陈旧探测成功不得迁回 Connected"
     );
 }
+
+// ── 步骤 7b：/compact pending 门禁与 transient 状态行 ────────────
+
+fn make_status_update_msg(sid: &str, message: &str) -> ServerMessage {
+    ServerMessage {
+        payload: Some(server_message::Payload::StatusUpdate(
+            visp_proto::visp::StatusUpdate {
+                message: message.into(),
+                session_id: sid.into(),
+                agent_name: String::new(),
+                user_inputs: vec![],
+                view_only: false,
+            },
+        )),
+    }
+}
+
+/// 7b-1：提交 `/compact` 后置 generating 门禁（与 `/init*` 同模式），
+/// 文本原样发给 daemon，本地不执行。
+#[tokio::test]
+async fn compact_sets_pending() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+
+    crate::command::handle("/compact", &mut app, &mut chat);
+
+    assert!(
+        app.generating(),
+        "/compact 应置 generating（等待 daemon 终态帧）"
+    );
+    assert_eq!(app.messages().len(), 1, "只应回显一行用户消息");
+    assert_eq!(app.messages()[0].line_type, LineType::User);
+    assert_eq!(app.messages()[0].content, "/compact");
+}
+
+/// 7b-2：daemon 的 StatusUpdate 渲染为一行 transient 状态，
+/// 不写入 message 列表（因此不进历史、不被回放）。
+#[test]
+fn status_update_renders_transient() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+
+    handle_grpc_message(
+        make_status_update_msg("main", "已压缩 12 条消息"),
+        &mut app,
+        &chat,
+    );
+
+    assert_eq!(
+        app.active_tab().transient_status.as_deref(),
+        Some("已压缩 12 条消息"),
+        "状态文本应作为 transient 行保存"
+    );
+    assert!(
+        app.messages().is_empty(),
+        "transient 状态不得写入 message 列表"
+    );
+}
+
+/// 7b-3：`/compact` 成功后 Done 复位 generating，transient 行保留可见。
+#[tokio::test]
+async fn done_after_compact_resets_generating() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+
+    crate::command::handle("/compact", &mut app, &mut chat);
+    handle_grpc_message(
+        make_status_update_msg("main", "已压缩 12 条消息"),
+        &mut app,
+        &chat,
+    );
+    assert!(app.generating());
+
+    handle_grpc_message(make_done_msg("main"), &mut app, &chat);
+
+    assert!(
+        !app.generating(),
+        "Done 后 generating 必须复位，否则门禁卡死"
+    );
+    assert_eq!(
+        app.active_tab().transient_status.as_deref(),
+        Some("已压缩 12 条消息"),
+        "终态状态行在 Done 后仍可见"
+    );
+}
+
+/// 7b-4：`/compact` 失败走错误帧同样复位 generating（不卡死）。
+#[tokio::test]
+async fn error_after_compact_resets_generating() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+
+    crate::command::handle("/compact", &mut app, &mut chat);
+    assert!(app.generating());
+
+    handle_grpc_message(
+        make_error_msg("main", "CompactionFailed", "摘要失败"),
+        &mut app,
+        &chat,
+    );
+
+    assert!(
+        !app.generating(),
+        "错误帧后 generating 必须复位，否则门禁卡死"
+    );
+}

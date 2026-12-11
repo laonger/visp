@@ -920,6 +920,32 @@ fn test_reload_listed_in_hint_and_help_with_daemon_note() {
     );
 }
 
+/// 7a-3：输入提示与帮助弹窗的命令清单均含 /compact。
+#[test]
+fn help_lists_compact() {
+    // 输入框键入 "/" → 命令提示行列出 /compact
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.textarea.insert_str("/");
+    let hint_lines = render_lines(&mut app, 120, 24);
+    assert!(
+        hint_lines.iter().any(|l| l.contains("/compact")),
+        "输入提示列表应含 /compact：{:?}",
+        hint_lines
+            .iter()
+            .filter(|l| l.contains('/'))
+            .collect::<Vec<_>>()
+    );
+
+    // 帮助弹窗：命令表含 /compact
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.show_help = true;
+    let help_lines = render_lines(&mut app, 100, 40);
+    assert!(
+        help_lines.iter().any(|l| l.contains("/compact")),
+        "帮助弹窗命令表应含 /compact"
+    );
+}
+
 // ── 拖拽选择高亮：只涂蓝 block 内的内容 ───────────────────────
 
 #[test]

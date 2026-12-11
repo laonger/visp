@@ -1002,6 +1002,7 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                     if current.starts_with('/') {
                         let cmds = [
                             "/clear",
+                            "/compact",
                             "/exit",
                             "/help",
                             "/init",

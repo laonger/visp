@@ -1292,6 +1292,18 @@ fn make_status_update_frame(sid: &str, agent_name: &str, msg: &str) -> ServerMes
     }
 }
 
+/// 回放用户消息帧（`UserMessage`），进入 messages 历史。
+fn make_user_message_frame(sid: &str, content: &str) -> ServerMessage {
+    ServerMessage {
+        payload: Some(visp_proto::visp::server_message::Payload::UserMessage(
+            visp_proto::visp::UserMessage {
+                content: content.into(),
+                session_id: sid.into(),
+            },
+        )),
+    }
+}
+
 #[test]
 fn test_route_frame_text_delta_main_session() {
     let mut app = AppState::new("main-sid".into(), "m".into(), "".into(), String::new());
@@ -3670,7 +3682,7 @@ fn test_reconnect_cleanup_keeps_main_tab_and_replays_history() {
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
     app.tab_bar.insert_sub_agent("sub-1", "agentA", false);
     // 断线前主 tab 已有本地历史；回放会重建，故清理须一并清空避免叠加
-    app.route_frame(make_status_update_frame("main", "", "历史行"));
+    app.route_frame(make_user_message_frame("main", "历史行"));
 
     app.cleanup_after_reconnect();
 
@@ -3679,7 +3691,7 @@ fn test_reconnect_cleanup_keeps_main_tab_and_replays_history() {
     assert_eq!(app.tab_bar.tabs[0].session_id, "main", "主 session 不变");
 
     // send_join 回放同一段历史 → 恰好一次
-    app.route_frame(make_status_update_frame("main", "", "历史行"));
+    app.route_frame(make_user_message_frame("main", "历史行"));
     let occurrences = app.tab_bar.tabs[0]
         .messages
         .iter()

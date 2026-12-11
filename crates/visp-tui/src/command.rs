@@ -8,7 +8,8 @@
 //!
 //! 2. **Daemon passthrough commands** — sent as `UserInput` text to the
 //!    daemon, which intercepts and processes them: [`/init`],
-//!    [`/init-agent`], [`/init-skill`].  The CLI just forwards the raw text.
+//!    [`/init-agent`], [`/init-skill`], [`/compact`].  The CLI just forwards
+//!    the raw text and waits for the terminal frame (Done/Error).
 //!
 //! 3. **Daemon RPC commands** — trigger gRPC calls or `ConfigUpdate`
 //!    messages via [`ChatHandle`]: [`/new`], [`/list`], [`/sessions`],
@@ -51,7 +52,8 @@ pub fn handle(text: &str, app: &mut AppState, chat_handle: &mut ChatHandle) {
         // -- Daemon passthrough (send as UserInput) --------------
         visp_command::Command::Init { .. }
         | visp_command::Command::InitAgent { .. }
-        | visp_command::Command::InitSkill { .. } => {
+        | visp_command::Command::InitSkill { .. }
+        | visp_command::Command::Compact => {
             app.current_request_usage = (0, 0, 0, 0);
             app.add_message(LineType::User, text.to_string());
             app.set_generating(true);
