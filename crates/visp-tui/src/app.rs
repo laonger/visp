@@ -684,11 +684,26 @@ impl TabEntry {
                 }
                 Some(server_message::Payload::ToolCall(tc)) => {
                     self.flush_streaming();
-                    self.push_chat_line(
-                        LineType::ToolCall { name: tc.tool_name },
-                        tc.arguments,
-                        Some(tc.call_id),
-                    );
+                    // 历史回放帧携带 sub_session_id：说明该 tool_call 是 agent 委派，
+                    // 直接渲染为 AgentCall（带可跳转按钮），无需等待实时升级。
+                    let sub_session_id =
+                        (!tc.sub_session_id.is_empty()).then_some(tc.sub_session_id);
+                    let line_type = if sub_session_id.is_some() {
+                        LineType::AgentCall {
+                            name: tc.tool_name.clone(),
+                        }
+                    } else {
+                        LineType::ToolCall {
+                            name: tc.tool_name.clone(),
+                        }
+                    };
+                    self.push_chat_line(line_type, tc.arguments, Some(tc.call_id));
+                    if let Some(sid) = sub_session_id
+                        && let Some(msg) = self.messages.last_mut()
+                    {
+                        msg.sub_session_id = Some(sid);
+                        msg.version += 1;
+                    }
                 }
                 Some(server_message::Payload::ToolResult(tr)) => {
                     self.flush_streaming();

@@ -111,7 +111,7 @@ fn migrate_v7_to_v8() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, crate::schema::Migrator::VERSION);
 
     let table_count: i64 = conn
         .query_row(
@@ -145,7 +145,7 @@ fn migrate_idempotent() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, crate::schema::Migrator::VERSION);
 
     // Existing checkpoint rows survive a re-run.
     let rows: i64 = conn
@@ -335,6 +335,7 @@ fn session(id: &str) -> visp_core::session::Session {
         approved_tools: std::collections::HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     }
 }

@@ -5,7 +5,7 @@ pub struct Migrator;
 
 impl Migrator {
     /// Current schema version (incremented on each migration).
-    pub const VERSION: i64 = 8;
+    pub const VERSION: i64 = 9;
 
     /// SQL to create the session table.
     const CREATE_SESSION: &'static str = r#"
@@ -20,6 +20,7 @@ impl Migrator {
             approved_tools    TEXT NOT NULL DEFAULT '[]',
             agent_name        TEXT NOT NULL DEFAULT 'default',
             parent_id         TEXT,
+            parent_tool_call_id TEXT,
             permission_json   TEXT NOT NULL DEFAULT '[]',
             created_at        INTEGER NOT NULL,
             updated_at        INTEGER NOT NULL
@@ -223,6 +224,20 @@ impl Migrator {
                 .unwrap_or(false);
             if !has_column {
                 conn.execute_batch("ALTER TABLE message ADD COLUMN images_json TEXT;")?;
+            }
+        }
+
+        // v8→v9: session.parent_tool_call_id（父消息 tool_call_id → 子 session 绑定）
+        {
+            let has_column: bool = conn
+                .prepare(
+                    "SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='parent_tool_call_id'",
+                )
+                .and_then(|mut s| s.query_row([], |row| row.get::<_, i64>(0)))
+                .map(|c| c > 0)
+                .unwrap_or(false);
+            if !has_column {
+                conn.execute_batch("ALTER TABLE session ADD COLUMN parent_tool_call_id TEXT;")?;
             }
         }
 

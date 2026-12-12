@@ -25,6 +25,7 @@ fn insert_session(conn: &Connection, id: &str) {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     };
     SessionRepo::insert(conn, &session).unwrap();

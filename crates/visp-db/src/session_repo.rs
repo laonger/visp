@@ -26,8 +26,8 @@ impl SessionRepo {
         };
 
         conn.execute(
-            "INSERT INTO session (id, project_path, title, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, permission_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO session (id, project_path, title, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, parent_tool_call_id, permission_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 session.id,
                 session.project_path.to_string_lossy().as_ref(),
@@ -39,6 +39,7 @@ impl SessionRepo {
                 approved_json,
                 session.agent_name,
                 session.parent_id,
+                session.parent_tool_call_id,
                 permission_json,
                 created_at_unix,
                 updated_at,
@@ -51,7 +52,7 @@ impl SessionRepo {
     /// The returned session has `history` empty.
     pub fn get(conn: &Connection, session_id: &str) -> Result<Option<Session>> {
         let mut stmt = conn.prepare(
-            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, permission_json, created_at, updated_at
+            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, parent_tool_call_id, permission_json, created_at, updated_at
              FROM session WHERE id = ?1",
         )?;
 
@@ -68,7 +69,7 @@ impl SessionRepo {
     /// List all sessions. Returns sessions with empty history.
     pub fn list(conn: &Connection) -> Result<Vec<Session>> {
         let mut stmt = conn.prepare(
-            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, permission_json, created_at
+            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, parent_tool_call_id, permission_json, created_at
              FROM session ORDER BY created_at DESC",
         )?;
 
@@ -87,7 +88,7 @@ impl SessionRepo {
     /// List sessions filtered by project path.
     pub fn list_by_project(conn: &Connection, project_path: &str) -> Result<Vec<Session>> {
         let mut stmt = conn.prepare(
-            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, permission_json, created_at
+            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, parent_tool_call_id, permission_json, created_at
              FROM session WHERE project_path = ?1 ORDER BY created_at DESC",
         )?;
 
@@ -106,7 +107,7 @@ impl SessionRepo {
     /// List child sessions by parent_id.
     pub fn list_child_sessions(conn: &Connection, parent_id: &str) -> Result<Vec<Session>> {
         let mut stmt = conn.prepare(
-            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, permission_json, created_at
+            "SELECT id, project_path, status, model, system_prompt_template, config_json, approved_tools, agent_name, parent_id, parent_tool_call_id, permission_json, created_at
              FROM session WHERE parent_id = ?1 AND id != ?1 ORDER BY created_at ASC",
         )?;
 
@@ -137,7 +138,7 @@ impl SessionRepo {
         };
 
         conn.execute(
-            "UPDATE session SET project_path = ?1, status = ?2, model = ?3, system_prompt_template = ?4, config_json = ?5, approved_tools = ?6, agent_name = ?7, parent_id = ?8, permission_json = ?9, updated_at = ?10 WHERE id = ?11",
+            "UPDATE session SET project_path = ?1, status = ?2, model = ?3, system_prompt_template = ?4, config_json = ?5, approved_tools = ?6, agent_name = ?7, parent_id = ?8, parent_tool_call_id = ?9, permission_json = ?10, updated_at = ?11 WHERE id = ?12",
             params![
                 session.project_path.to_string_lossy().as_ref(),
                 status,
@@ -147,6 +148,7 @@ impl SessionRepo {
                 approved_json,
                 session.agent_name,
                 session.parent_id,
+                session.parent_tool_call_id,
                 permission_json,
                 now,
                 session.id,
@@ -177,8 +179,9 @@ impl SessionRepo {
         let approved_json: String = row.get(6)?;
         let agent_name: String = row.get(7)?;
         let parent_id: Option<String> = row.get(8)?;
-        let permission_json: String = row.get(9)?;
-        let created_at_unix: i64 = row.get(10)?;
+        let parent_tool_call_id: Option<String> = row.get(9)?;
+        let permission_json: String = row.get(10)?;
+        let created_at_unix: i64 = row.get(11)?;
 
         let status = match status_str.as_str() {
             "running" => SessionStatus::Running,
@@ -205,6 +208,7 @@ impl SessionRepo {
             approved_tools: approved_tools.into_iter().collect(),
             agent_name,
             parent_id,
+            parent_tool_call_id,
             permission,
         })
     }

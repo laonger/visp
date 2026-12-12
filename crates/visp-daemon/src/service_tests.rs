@@ -186,6 +186,7 @@ async fn test_get_session_prefix_unique() {
             approved_tools: HashSet::new(),
             agent_name: "default".into(),
             parent_id: None,
+            parent_tool_call_id: None,
             permission: vec![],
         })
         .unwrap();
@@ -230,6 +231,7 @@ async fn test_get_session_prefix_multiple() {
             approved_tools: HashSet::new(),
             agent_name: "default".into(),
             parent_id: None,
+            parent_tool_call_id: None,
             permission: vec![],
         })
         .unwrap();
@@ -247,6 +249,7 @@ async fn test_get_session_prefix_multiple() {
             approved_tools: HashSet::new(),
             agent_name: "default".into(),
             parent_id: None,
+            parent_tool_call_id: None,
             permission: vec![],
         })
         .unwrap();
@@ -680,6 +683,7 @@ fn test_session_to_proto_idle() {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     };
 
@@ -706,6 +710,7 @@ fn test_session_to_proto_status_mapping() {
             approved_tools: HashSet::new(),
             agent_name: "default".into(),
             parent_id: None,
+            parent_tool_call_id: None,
             permission: vec![],
         }
     };
@@ -926,6 +931,7 @@ fn make_session(
         approved_tools: HashSet::new(),
         agent_name: agent_name.to_string(),
         parent_id: parent_id.map(|s| s.to_string()),
+        parent_tool_call_id: None,
         permission: vec![],
     }
 }
@@ -950,6 +956,7 @@ fn make_session_at(
         approved_tools: HashSet::new(),
         agent_name: agent_name.to_string(),
         parent_id: parent_id.map(|s| s.to_string()),
+        parent_tool_call_id: None,
         permission: vec![],
     }
 }
@@ -1421,6 +1428,7 @@ async fn simulate_join_session(
                                         arguments: tc.arguments.clone(),
                                         session_id: session_id.to_string(),
                                         agent_name: String::new(),
+                                        sub_session_id: String::new(),
                                     },
                                 )),
                             };
@@ -5020,4 +5028,60 @@ async fn compact_transient_line_not_persisted() {
     );
 
     server.abort();
+}
+
+/// 历史回放：父消息的 agent tool_call 依据子 session 的 parent_tool_call_id
+/// 填充 `sub_session_id`，前端据此还原 AgentCall 按钮。
+#[tokio::test]
+async fn replay_fills_sub_session_id_for_agent_calls() {
+    let mut assistant = Message::assistant("delegating");
+    assistant.tool_calls = Some(vec![ToolCallRequest {
+        id: "call-agent-1".into(),
+        name: "explorer".into(),
+        arguments: r#"{"prompt":"find"}"#.into(),
+    }]);
+    let mut store = InMemorySessionStore::new();
+    store
+        .create(make_session(
+            "root",
+            None,
+            "default",
+            vec![assistant],
+            SessionStatus::Idle,
+        ))
+        .unwrap();
+    let mut child = make_session(
+        "child-1",
+        Some("root"),
+        "explorer",
+        vec![],
+        SessionStatus::Idle,
+    );
+    child.parent_tool_call_id = Some("call-agent-1".into());
+    store.create(child).unwrap();
+
+    let mgr = SessionManager::new(store);
+    let bindings = child_session_bindings(&mgr, "root");
+    assert_eq!(
+        bindings.get("call-agent-1").map(String::as_str),
+        Some("child-1")
+    );
+
+    let session = mgr.get("root").unwrap();
+    let (tx, mut rx) = mpsc::channel(16);
+    replay_session_history_with_bindings(&tx, &session, &bindings)
+        .await
+        .unwrap();
+
+    let mut found = None;
+    while let Some(Ok(frame)) = rx.recv().await {
+        if let Some(proto::server_message::Payload::ToolCall(tc)) = frame.payload {
+            found = Some(tc);
+            break;
+        }
+    }
+    let tc = found.expect("replay should emit ToolCall");
+    assert_eq!(tc.call_id, "call-agent-1");
+    assert_eq!(tc.tool_name, "explorer");
+    assert_eq!(tc.sub_session_id, "child-1");
 }

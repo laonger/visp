@@ -365,10 +365,18 @@ impl crate::tool::Tool for AgentTool {
             })
         });
 
+        // 优先复用当前 tool call id：它作为 SpawnRequest 的 call_id，
+        // orchestrator 会把它落成子 session 的 parent_tool_call_id，
+        // 使父消息与子 session 精确绑定（重放可还原 AgentCall）。
+        // 非工具循环路径拿不到时退回新 UUID（绑定无对应 tool_call，安全降级）。
+        let call_id = crate::tool::current_tool_call_id()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
         let envelope = Envelope {
             session_id: context.session_id.clone().unwrap_or_default(),
             message: AgentMessage::SpawnRequest {
-                call_id: uuid::Uuid::new_v4().to_string(),
+                call_id,
                 subagent_type: self.agent_name.clone(),
                 description: self.agent_description.clone(),
                 prompt,

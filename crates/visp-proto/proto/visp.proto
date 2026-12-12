@@ -277,6 +277,9 @@ message ToolCall {
     string session_id = 4;
     // 来源 agent 名称（如 "explorer"），空字符串表示主 agent。
     string agent_name = 5;
+    // 子 agent 绑定：仅历史回放时携带（父 tool_call_id 对应的子 session id），
+    // 实时帧留空。前端据此把该 ToolCall 直接渲染为可跳转的 AgentCall。
+    string sub_session_id = 6;
 }
 
 // 工具执行结果，对应 AgentEvent::ToolCallResult。

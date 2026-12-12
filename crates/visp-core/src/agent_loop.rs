@@ -1673,10 +1673,13 @@ async fn execute_tool_calls(
                 };
 
                 let start = std::time::Instant::now();
-                let result = registry
-                    .execute(&tc.name, args, &tool_ctx)
-                    .await
-                    .unwrap_or_else(|| ToolResult::error("Tool not found in registry"));
+                // 在 tool call id 作用域内执行：AgentTool 据此把子 session
+                // 绑定到父消息的 tool_call_id（重放时还原 AgentCall）。
+                let result = crate::tool::with_tool_call_id(tc.id.clone(), async {
+                    registry.execute(&tc.name, args, &tool_ctx).await
+                })
+                .await
+                .unwrap_or_else(|| ToolResult::error("Tool not found in registry"));
                 let elapsed_ms = start.elapsed().as_millis() as u64;
 
                 // Record tool execution fields on the visp.tool.execute span

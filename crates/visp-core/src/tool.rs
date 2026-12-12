@@ -37,6 +37,25 @@ pub struct ToolContext {
     pub iter_span_w3c_id: Option<String>,
 }
 
+tokio::task_local! {
+    /// 当前正在执行的 tool call id（LLM 生成的 `tc.id`）。
+    ///
+    /// 由 agent loop 在调用 `ToolRegistry::execute` 时设置作用域；
+    /// AgentTool 读取它作为 SpawnRequest.call_id 与子 session 的
+    /// `parent_tool_call_id`。非工具循环路径读不到 → None（安全降级）。
+    static CURRENT_TOOL_CALL_ID: String;
+}
+
+/// 读取当前工具执行作用域内的 tool call id（无作用域时为 None）。
+pub fn current_tool_call_id() -> Option<String> {
+    CURRENT_TOOL_CALL_ID.try_with(|id| id.clone()).ok()
+}
+
+/// 在指定 tool call id 的作用域内执行 future。
+pub async fn with_tool_call_id<F: std::future::Future>(id: String, fut: F) -> F::Output {
+    CURRENT_TOOL_CALL_ID.scope(id, fut).await
+}
+
 /// 工具执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {

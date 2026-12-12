@@ -706,6 +706,7 @@ fn tool_call(name: &str, call_id: &str, args: &str) -> visp_proto::visp::ServerM
                 arguments: args.into(),
                 session_id: String::new(),
                 agent_name: String::new(),
+                sub_session_id: String::new(),
             },
         )),
     }
@@ -809,6 +810,41 @@ fn test_render_pending_tool_result_finds_tool_name_within_tab() {
         }
     );
     assert_eq!(tab.messages[0].tool_result.as_deref(), Some("ok"));
+}
+
+#[test]
+fn test_render_pending_replay_agent_call_with_sub_session() {
+    let mut tab = TabEntry::new("sid", "agent");
+    tab.frames.push(visp_proto::visp::ServerMessage {
+        payload: Some(visp_proto::visp::server_message::Payload::ToolCall(
+            visp_proto::visp::ToolCall {
+                tool_name: "explorer".into(),
+                call_id: "c-agent".into(),
+                arguments: r#"{"prompt":"find"}"#.into(),
+                session_id: String::new(),
+                agent_name: String::new(),
+                sub_session_id: "child-1".into(),
+            },
+        )),
+    });
+    tab.render_pending();
+
+    // 回放帧带 sub_session_id → 直接还原为 AgentCall（按钮可渲染）
+    assert_eq!(tab.messages.len(), 1);
+    assert_eq!(
+        tab.messages[0].line_type,
+        LineType::AgentCall {
+            name: "explorer".into()
+        }
+    );
+    assert_eq!(tab.messages[0].sub_session_id.as_deref(), Some("child-1"));
+    assert!(tab.messages[0].version > 0, "绑定写入后应使缓存失效");
+
+    // 随后的 ToolResult 仍按 call_id 合并到同一块
+    tab.frames.push(tool_result("c-agent", "", "done", false));
+    tab.render_pending();
+    assert_eq!(tab.messages.len(), 1);
+    assert_eq!(tab.messages[0].tool_result.as_deref(), Some("done"));
 }
 
 #[test]
@@ -1244,6 +1280,7 @@ fn make_tool_call_frame(
                 arguments: args.into(),
                 session_id: sid.into(),
                 agent_name: agent_name.into(),
+                sub_session_id: String::new(),
             },
         )),
     }

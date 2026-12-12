@@ -813,6 +813,8 @@ impl CoderDaemon for CoderDaemonService {
                         }
 
                         // ── Step 2: Replay full conversation history ──
+                        // 父 tool_call_id → 子 session id：把历史 agent 调用还原为 AgentCall。
+                        let child_bindings = child_session_bindings(&session_mgr, &session_id);
                         if let Ok(session) = session_mgr.get(&session_id) {
                             for msg in &session.history {
                                 match msg.role {
@@ -846,6 +848,10 @@ impl CoderDaemon for CoderDaemonService {
                                                                 arguments: tc.arguments.clone(),
                                                                 session_id: session_id.clone(),
                                                                 agent_name: String::new(),
+                                                                sub_session_id: child_bindings
+                                                                    .get(&tc.id)
+                                                                    .cloned()
+                                                                    .unwrap_or_default(),
                                                             },
                                                         ),
                                                     ),
@@ -989,9 +995,15 @@ impl CoderDaemon for CoderDaemonService {
                                 let _ = response_tx_inbound.send(Ok(warn_msg)).await;
                             }
                             for child_session in limited {
-                                if replay_session_history(&response_tx_inbound, child_session)
-                                    .await
-                                    .is_err()
+                                let child_bindings =
+                                    child_session_bindings(&session_mgr, &child_session.id);
+                                if replay_session_history_with_bindings(
+                                    &response_tx_inbound,
+                                    child_session,
+                                    &child_bindings,
+                                )
+                                .await
+                                .is_err()
                                 {
                                     break;
                                 }
@@ -1623,7 +1635,8 @@ async fn replay_target_session(
         .lock()
         .unwrap()
         .note_replayed(&session_id, upto, Instant::now());
-    if replay_session_history_from(response_tx, &session, from)
+    let bindings = child_session_bindings(session_mgr, &session_id);
+    if replay_session_history_from(response_tx, &session, from, &bindings)
         .await
         .is_err()
     {
@@ -2056,13 +2069,39 @@ fn collect_descendants(
     result
 }
 
-/// 回放单个 session 的历史作为只读帧。
-/// 发送：StatusUpdate(view_only=true) → 消息帧 → Done
+/// 构建「父 tool_call_id → 子 session id」映射（用于历史回放还原 AgentCall）。
+///
+/// 只查直接子 session；重放某个 session 历史时只关心它自己 spawn 出的子 agent。
+/// 查询失败退化为空映射（历史照常回放，agent 块降级为普通 ToolCall）。
+fn child_session_bindings(
+    session_mgr: &SessionManager,
+    parent_session_id: &str,
+) -> HashMap<String, String> {
+    session_mgr
+        .list_child_sessions(parent_session_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| s.parent_tool_call_id.map(|call_id| (call_id, s.id)))
+        .collect()
+}
+
+/// 回放单个 session 的历史（无子 session 绑定映射，agent 块降级为 ToolCall）。
+#[cfg(test)]
 async fn replay_session_history(
     response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
     session: &visp_core::session::Session,
 ) -> Result<(), ()> {
-    replay_session_history_from(response_tx, session, 0).await
+    replay_session_history_with_bindings(response_tx, session, &HashMap::new()).await
+}
+
+/// 回放单个 session 的历史作为只读帧，并携带子 session 绑定映射。
+/// 发送：StatusUpdate(view_only=true) → 消息帧 → Done
+async fn replay_session_history_with_bindings(
+    response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
+    session: &visp_core::session::Session,
+    bindings: &HashMap<String, String>,
+) -> Result<(), ()> {
+    replay_session_history_from(response_tx, session, 0, bindings).await
 }
 
 /// 从 `from` 下标起回放 session 历史的尾部（增量回放，避免重复已收帧）。
@@ -2071,6 +2110,7 @@ async fn replay_session_history_from(
     response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
     session: &visp_core::session::Session,
     from: usize,
+    bindings: &HashMap<String, String>,
 ) -> Result<(), ()> {
     let session_id = session.id.clone();
     let agent_name = session.agent_name.clone();
@@ -2131,6 +2171,10 @@ async fn replay_session_history_from(
                                     arguments: tc.arguments.clone(),
                                     session_id: session_id.clone(),
                                     agent_name: agent_name.clone(),
+                                    sub_session_id: bindings
+                                        .get(&tc.id)
+                                        .cloned()
+                                        .unwrap_or_default(),
                                 },
                             )),
                         };
@@ -2242,6 +2286,9 @@ fn agent_event_to_server_message(
                 arguments,
                 session_id: sid,
                 agent_name: aname,
+                // 实时帧不携带子 session 绑定：由 orchestrator 的 SessionStart
+                // 帧驱动 TUI 升级为 AgentCall（重放路径才填此字段）。
+                sub_session_id: String::new(),
             })),
         }),
         AgentEvent::ToolCallResult {

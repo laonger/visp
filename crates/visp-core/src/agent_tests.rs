@@ -1999,6 +1999,47 @@ async fn test_agent_tool_execute_sends_spawn_request_and_returns_response() {
 }
 
 #[tokio::test]
+async fn test_agent_tool_reuses_current_tool_call_id() {
+    let tool = AgentTool::new("explorer".to_string(), "Search codebase".to_string());
+    let (tx, mut rx) = mpsc::channel::<Envelope>(8);
+
+    let ctx = ToolContext {
+        working_dir: PathBuf::from("/tmp"),
+        session_id: Some("test-session".to_string()),
+        permission_rules: None,
+        global_tx: Some(tx),
+        visp_trace_id: None,
+        iter_span_w3c_id: None,
+    };
+
+    let handle = tokio::spawn(async move {
+        let env = rx.recv().await.expect("should receive envelope");
+        match env.message {
+            AgentMessage::SpawnRequest {
+                call_id,
+                response_tx,
+                ..
+            } => {
+                if let Some(tx) = response_tx {
+                    let _ = tx.send("done".to_string());
+                }
+                call_id
+            }
+            _ => panic!("expected SpawnRequest"),
+        }
+    });
+
+    // agent loop 在 tool call id 作用域内执行工具，SpawnRequest.call_id 应复用之
+    let result = crate::tool::with_tool_call_id("call-parent-1".to_string(), async {
+        tool.execute(serde_json::json!({"prompt": "find"}), &ctx)
+            .await
+    })
+    .await;
+    assert!(!result.is_error);
+    assert_eq!(handle.await.unwrap(), "call-parent-1");
+}
+
+#[tokio::test]
 async fn test_agent_tool_execute_error_without_global_tx() {
     let tool = AgentTool::new("fixer".to_string(), "Fix things".to_string());
 

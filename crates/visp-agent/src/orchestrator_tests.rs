@@ -199,6 +199,7 @@ async fn test_create_sub_with_parent_reference() {
     let child = session_mgr
         .create_sub(SubSessionParams {
             parent_id: Some(parent.id.clone()),
+            parent_tool_call_id: None,
             agent_name: "code-review".to_string(),
             session_id: None,
             project_path: std::path::PathBuf::from("/tmp"),
@@ -247,6 +248,7 @@ async fn test_max_depth_exceeded() {
     let child = session_mgr
         .create_sub(SubSessionParams {
             parent_id: Some(parent.id.clone()),
+            parent_tool_call_id: None,
             agent_name: "child".to_string(),
             session_id: None,
             project_path: std::path::PathBuf::from("/tmp"),
@@ -278,6 +280,7 @@ async fn test_subagent_permission_inheritance() {
     let child = session_mgr
         .create_sub(SubSessionParams {
             parent_id: Some(parent.id.clone()),
+            parent_tool_call_id: None,
             agent_name: "reviewer".to_string(),
             session_id: None,
             project_path: std::path::PathBuf::from("/tmp"),
@@ -399,6 +402,13 @@ async fn test_subagent_applies_agent_model_override() {
         .iter()
         .find(|s| s.agent_name == "explorer" && s.parent_id == Some(parent_id.clone()))
         .expect("sub-session should exist");
+
+    // 子 session 应把 spawn 的 call_id 落为 parent_tool_call_id（重放绑定依据）
+    assert_eq!(
+        sub_session.parent_tool_call_id.as_deref(),
+        Some("call-model-test"),
+        "子 session 的 parent_tool_call_id 应等于父 tool call id"
+    );
 
     // Model should be overridden from parent's "claude-3-7-sonnet-20250219" to "deepseek-v4-flash"
     assert_eq!(
@@ -3200,6 +3210,7 @@ fn create_parent_session(
     orch.session_mgr
         .create_sub(SubSessionParams {
             parent_id: None,
+            parent_tool_call_id: None,
             agent_name: agent_name.to_string(),
             permission,
             session_id: None,
@@ -4286,6 +4297,7 @@ async fn test_user_prompt_submit_not_emitted_for_rejected_or_sub_session() {
         .session_mgr
         .create_sub(SubSessionParams {
             parent_id: Some(sid.clone()),
+            parent_tool_call_id: None,
             agent_name: "default".to_string(),
             session_id: None,
             project_path: PathBuf::from("/tmp"),
@@ -4540,6 +4552,7 @@ async fn test_sub_agent_completion_emits_no_session_level_hook() {
             .session_mgr
             .create_sub(SubSessionParams {
                 parent_id: Some(parent_id.clone()),
+                parent_tool_call_id: None,
                 agent_name: "default".to_string(),
                 session_id: None,
                 project_path: PathBuf::from("/tmp"),
@@ -4893,6 +4906,7 @@ async fn test_sub_session_error_is_not_treated_as_stale() {
         .session_mgr
         .create_sub(SubSessionParams {
             parent_id: Some(parent_id.clone()),
+            parent_tool_call_id: None,
             agent_name: "default".to_string(),
             session_id: None,
             project_path: PathBuf::from("/tmp"),

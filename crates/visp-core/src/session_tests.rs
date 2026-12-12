@@ -84,6 +84,7 @@ fn mock_store_list_child_sessions_returns_sessions() {
         approved_tools: HashSet::new(),
         agent_name: "sub-agent".into(),
         parent_id: Some("parent-1".into()),
+        parent_tool_call_id: Some("call-parent-1".into()),
         permission: vec![],
     };
     let store = MockSessionStore {
@@ -114,6 +115,7 @@ fn test_session_created_at_unix_default_none() {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     };
     let id = session.id.clone();
@@ -138,6 +140,7 @@ fn test_session_created_at_unix_read_write() {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     };
     let id = session.id.clone();
@@ -184,6 +187,7 @@ fn test_in_memory_store_crud() {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     };
 
@@ -509,6 +513,7 @@ fn test_has_inflight_loop_counts_sub_session() {
         .unwrap();
     let sub = manager
         .create_sub(SubSessionParams {
+            parent_tool_call_id: None,
             parent_id: Some(parent.id.clone()),
             agent_name: "fixer".into(),
             permission: vec![],

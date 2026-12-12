@@ -49,6 +49,9 @@ pub struct Session {
     pub agent_name: String,
     /// 父 Session ID（子 Session 用）
     pub parent_id: Option<String>,
+    /// 父消息中触发本子 session 的 tool_call_id（无则 None）。
+    /// 重放历史时据此把父 session 的 ToolCall 还原为 AgentCall。
+    pub parent_tool_call_id: Option<String>,
     /// 运行时权限规则集
     pub permission: Vec<PermissionRule>,
 }
@@ -253,6 +256,8 @@ pub struct SubSessionParams {
     pub config: LlmConfig,
     /// 从父会话继承的已审批工具集合（Always Allow），使子 agent 无需重复审批
     pub approved_tools: HashSet<String>,
+    /// 父消息中的 tool_call_id（触发本次 spawn 的调用），用于重放时还原 AgentCall。
+    pub parent_tool_call_id: Option<String>,
 }
 
 /// 会话管理器
@@ -287,6 +292,7 @@ impl SessionManager {
             approved_tools: HashSet::new(),
             agent_name: "default".to_string(),
             parent_id: None,
+            parent_tool_call_id: None,
             permission: Vec::new(),
         };
 
@@ -330,6 +336,7 @@ impl SessionManager {
             approved_tools: params.approved_tools,
             agent_name: params.agent_name,
             parent_id: params.parent_id,
+            parent_tool_call_id: params.parent_tool_call_id,
             permission: params.permission,
         };
 

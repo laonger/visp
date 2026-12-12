@@ -892,6 +892,9 @@ impl Orchestrator {
             project_path: parent_session.project_path.clone(),
             config: parent_session.config.clone(),
             approved_tools: parent_session.approved_tools.clone(),
+            // call_id 在 AgentTool 路径下即父消息的 tool_call_id；
+            // 非工具循环路径是随机 UUID（无对应 tool_call，重放时自然不命中）。
+            parent_tool_call_id: (!call_id.is_empty()).then(|| call_id.to_string()),
         }) {
             Ok(s) => s,
             Err(e) => {

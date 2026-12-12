@@ -279,6 +279,7 @@ mod tests {
             arguments: r#"{"path":"a.rs"}"#.into(),
             session_id: sid.into(),
             agent_name: agent.into(),
+            sub_session_id: String::new(),
         }))
     }
 

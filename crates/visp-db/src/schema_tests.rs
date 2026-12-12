@@ -102,7 +102,7 @@ fn test_migrate_version() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn test_migrate_v1_to_v2() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 
     // Verify tool_calls_json column exists
     let has_column: bool = conn
@@ -265,7 +265,7 @@ fn test_migrate_v2_to_v3() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 
     // Verify skip_context column exists
     let has_column: bool = conn
@@ -311,7 +311,7 @@ fn test_migrate_v3_to_v4() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 
     // Verify new columns exist
     for col in &["agent_name", "parent_id", "permission_json"] {
@@ -548,7 +548,7 @@ fn migration_creates_prompt_snapshot() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 }
 
 #[test]
@@ -584,7 +584,7 @@ fn migration_creates_session_checkpoint() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 }
 
 #[test]
@@ -651,7 +651,7 @@ fn migration_preserves_v6_data() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, Migrator::VERSION);
 }
 
 #[test]
@@ -663,6 +663,60 @@ fn migration_idempotent() {
     let count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='prompt_snapshot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn migration_v9_adds_parent_tool_call_id_column() {
+    let conn = setup_db();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='parent_tool_call_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "v9 应新增 session.parent_tool_call_id 列");
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, Migrator::VERSION);
+}
+
+#[test]
+fn migration_v8_database_upgrades_to_v9() {
+    // 模拟 v8 旧库：建表后去掉新列，user_version 置 8，再跑迁移应补齐。
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session (
+            id TEXT PRIMARY KEY,
+            project_path TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'idle',
+            model TEXT NOT NULL DEFAULT '',
+            system_prompt_template TEXT NOT NULL DEFAULT 'default',
+            config_json TEXT NOT NULL DEFAULT '{}',
+            approved_tools TEXT NOT NULL DEFAULT '[]',
+            agent_name TEXT NOT NULL DEFAULT 'default',
+            parent_id TEXT,
+            permission_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 8;",
+    )
+    .unwrap();
+
+    Migrator::run(&conn).unwrap();
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='parent_tool_call_id'",
             [],
             |row| row.get(0),
         )

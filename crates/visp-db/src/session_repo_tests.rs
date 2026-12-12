@@ -22,6 +22,7 @@ fn sample_session(id: &str) -> Session {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     }
 }
@@ -286,6 +287,25 @@ fn test_list_child_sessions_does_not_return_other_parents_children() {
     let children = SessionRepo::list_child_sessions(&conn, "p1").unwrap();
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].id, "c1");
+}
+
+#[test]
+fn test_parent_tool_call_id_roundtrip() {
+    let conn = setup();
+    let mut session = sample_session("ses-ptc");
+    session.parent_id = Some("root".into());
+    session.parent_tool_call_id = Some("call-agent-1".into());
+    SessionRepo::insert(&conn, &session).unwrap();
+
+    let got = SessionRepo::get(&conn, "ses-ptc").unwrap().unwrap();
+    assert_eq!(got.parent_tool_call_id.as_deref(), Some("call-agent-1"));
+
+    let children = SessionRepo::list_child_sessions(&conn, "root").unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        children[0].parent_tool_call_id.as_deref(),
+        Some("call-agent-1")
+    );
 }
 
 #[test]

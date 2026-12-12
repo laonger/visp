@@ -22,6 +22,7 @@ fn sample_session(id: &str) -> Session {
         approved_tools: HashSet::new(),
         agent_name: "default".into(),
         parent_id: None,
+        parent_tool_call_id: None,
         permission: vec![],
     }
 }
