@@ -929,6 +929,9 @@ pub struct CompactionSection {
     /// `0` = 不限制（手动 `/compact` 不计入）。
     #[serde(default = "default_compaction_max_consecutive_compactions")]
     pub max_consecutive_compactions: u32,
+    /// 回合内压缩配置（`[compaction.in_turn]` 子段，设计 §3.4）。
+    #[serde(default = "default_in_turn_section")]
+    pub in_turn: InTurnSection,
     /// 摘要模型 provider；缺省跟随会话 provider。
     #[serde(default)]
     pub summary_provider: Option<String>,
@@ -955,12 +958,97 @@ impl Default for CompactionSection {
             timeout_secs: default_compaction_timeout_secs(),
             failure_cooldown_turns: default_compaction_failure_cooldown_turns(),
             max_consecutive_compactions: default_compaction_max_consecutive_compactions(),
+            in_turn: default_in_turn_section(),
             summary_provider: None,
             summary_model: None,
             summary_max_context_tokens: 0,
             summary_template_path: None,
         }
     }
+}
+
+/// 回合内上下文压缩配置（`[compaction.in_turn]` 子段，设计 §3.4）。
+///
+/// 回合进行中（agent loop iteration 循环内）越过触发线时临时折叠本回合早前的
+/// 消息；不落 DB、不写 checkpoint，回合结束后自然消失。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InTurnSection {
+    /// 回合内压缩总开关：关闭后行为与现状完全一致。
+    #[serde(default = "default_in_turn_enabled")]
+    pub enabled: bool,
+    /// 子 agent 回合（task 工具）是否同样生效。
+    #[serde(default = "default_in_turn_apply_to_sub_agents")]
+    pub apply_to_sub_agents: bool,
+    /// 触发阈值：占用超过 `available × trigger_ratio` 时触发；
+    /// 须满足 `0 < trigger_ratio < 1.0`，越界在加载期报错。
+    #[serde(default = "default_in_turn_trigger_ratio")]
+    pub trigger_ratio: f32,
+    /// iteration 号小于该值不触发（回合刚起步时增量小，收益低）。
+    #[serde(default = "default_in_turn_min_iteration")]
+    pub min_iteration: u32,
+    /// 至少保留最近 N 个 iteration 的完整消息不折叠。
+    #[serde(default = "default_in_turn_keep_recent_iterations")]
+    pub keep_recent_iterations: u32,
+    /// 每回合最多执行次数；达上限后本回合不再触发。
+    #[serde(default = "default_in_turn_max_per_turn")]
+    pub max_per_turn: u32,
+    /// 回合内摘要正文的 token 上限。
+    #[serde(default = "default_in_turn_max_summary_tokens")]
+    pub max_summary_tokens: u32,
+    /// 失败后跳过的 iteration 数。
+    #[serde(default = "default_in_turn_failure_cooldown_iterations")]
+    pub failure_cooldown_iterations: u32,
+}
+
+impl Default for InTurnSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_in_turn_enabled(),
+            apply_to_sub_agents: default_in_turn_apply_to_sub_agents(),
+            trigger_ratio: default_in_turn_trigger_ratio(),
+            min_iteration: default_in_turn_min_iteration(),
+            keep_recent_iterations: default_in_turn_keep_recent_iterations(),
+            max_per_turn: default_in_turn_max_per_turn(),
+            max_summary_tokens: default_in_turn_max_summary_tokens(),
+            failure_cooldown_iterations: default_in_turn_failure_cooldown_iterations(),
+        }
+    }
+}
+
+fn default_in_turn_section() -> InTurnSection {
+    InTurnSection::default()
+}
+
+fn default_in_turn_enabled() -> bool {
+    true
+}
+
+fn default_in_turn_apply_to_sub_agents() -> bool {
+    true
+}
+
+fn default_in_turn_trigger_ratio() -> f32 {
+    0.80
+}
+
+fn default_in_turn_min_iteration() -> u32 {
+    3
+}
+
+fn default_in_turn_keep_recent_iterations() -> u32 {
+    2
+}
+
+fn default_in_turn_max_per_turn() -> u32 {
+    2
+}
+
+fn default_in_turn_max_summary_tokens() -> u32 {
+    1500
+}
+
+fn default_in_turn_failure_cooldown_iterations() -> u32 {
+    5
 }
 
 fn default_compaction_enabled() -> bool {
@@ -1018,6 +1106,14 @@ pub fn validate_compaction_section(section: &CompactionSection) -> Result<Vec<St
             "invalid [compaction] ratios: require 0 < target_ratio < trigger_ratio <= 1.0, \
              got target_ratio={}, trigger_ratio={}",
             section.target_ratio, section.trigger_ratio
+        ));
+    }
+
+    if !(section.in_turn.trigger_ratio > 0.0 && section.in_turn.trigger_ratio < 1.0) {
+        return Err(format!(
+            "invalid [compaction.in_turn] trigger_ratio: require 0 < trigger_ratio < 1.0, \
+             got {}",
+            section.in_turn.trigger_ratio
         ));
     }
 
@@ -5933,5 +6029,93 @@ mod tests_compaction {
 
         // 示例中 [compaction] 全为注释 → 默认值
         assert_eq!(config.compaction, CompactionSection::default());
+    }
+
+    #[test]
+    fn in_turn_section_defaults() {
+        // 完全缺省 → 设计 §3.4 的全部默认值
+        let config: DaemonConfig = toml::from_str("").unwrap();
+        let in_turn = &config.compaction.in_turn;
+        assert!(in_turn.enabled);
+        assert!(in_turn.apply_to_sub_agents);
+        assert_eq!(in_turn.trigger_ratio, 0.80);
+        assert_eq!(in_turn.min_iteration, 3);
+        assert_eq!(in_turn.keep_recent_iterations, 2);
+        assert_eq!(in_turn.max_per_turn, 2);
+        assert_eq!(in_turn.max_summary_tokens, 1500);
+        assert_eq!(in_turn.failure_cooldown_iterations, 5);
+
+        // Default 实现与 serde 缺省保持一致
+        assert_eq!(InTurnSection::default(), *in_turn);
+        assert_eq!(
+            CompactionSection::default().in_turn,
+            config.compaction.in_turn
+        );
+    }
+
+    #[test]
+    fn in_turn_section_absent_takes_defaults() {
+        // [compaction] 存在但无 in_turn 子段 → 子段取默认值
+        let config: DaemonConfig = toml::from_str("[compaction]\nenabled = true\n").unwrap();
+        assert_eq!(config.compaction.in_turn, InTurnSection::default());
+    }
+
+    #[test]
+    fn in_turn_invalid_ratio_rejected() {
+        // trigger_ratio 越出 (0, 1) → 加载期报错（不静默回退）
+        for ratio in ["1.5", "0", "-0.2", "1.0"] {
+            let mut config: DaemonConfig =
+                toml::from_str(&format!("[compaction.in_turn]\ntrigger_ratio = {ratio}\n"))
+                    .unwrap();
+            let err = validate_and_warn_compaction(&mut config.compaction)
+                .expect_err(&format!("trigger_ratio = {ratio} 应被拒绝"));
+            assert!(
+                err.contains("compaction.in_turn") && err.contains("trigger_ratio"),
+                "错误信息应指明 [compaction.in_turn] trigger_ratio：{err}"
+            );
+        }
+
+        // 边界内的合法值不报错
+        for ratio in ["0.0001", "0.80", "0.9999"] {
+            let section: CompactionSection =
+                toml::from_str(&format!("[in_turn]\ntrigger_ratio = {ratio}\n")).unwrap();
+            assert!(validate_compaction_section(&section).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn in_turn_section_roundtrip() {
+        // serde 序列化 → 反序列化字段无损（含嵌套段名 in_turn）
+        let section = CompactionSection {
+            in_turn: InTurnSection {
+                enabled: false,
+                apply_to_sub_agents: false,
+                trigger_ratio: 0.65,
+                min_iteration: 7,
+                keep_recent_iterations: 4,
+                max_per_turn: 6,
+                max_summary_tokens: 900,
+                failure_cooldown_iterations: 11,
+            },
+            ..CompactionSection::default()
+        };
+        let serialized = toml::to_string(&section).unwrap();
+        assert!(
+            serialized.contains("[in_turn]"),
+            "嵌套段应序列化为 [in_turn]：{serialized}"
+        );
+        let parsed: CompactionSection = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed.in_turn, section.in_turn);
+        assert_eq!(parsed, section);
+    }
+
+    #[test]
+    fn in_turn_disabled_passthrough() {
+        // enabled = false 显式透传，其余字段仍取默认值
+        let config: DaemonConfig =
+            toml::from_str("[compaction.in_turn]\nenabled = false\n").unwrap();
+        assert!(!config.compaction.in_turn.enabled);
+        assert!(config.compaction.in_turn.apply_to_sub_agents);
+        assert_eq!(config.compaction.in_turn.min_iteration, 3);
     }
 }

@@ -286,6 +286,38 @@ max_context_tokens = 128000
 # 摘要模板覆盖文件（相对项目根）；缺失或不可读时回退内置模板并 warning
 # summary_template_path = ".visp/compaction-summary.md"
 
+# ----- 回合内压缩子段 -----
+# 回合进行中越过触发线时，把本回合较早 iteration 的消息临时折叠为一份摘要，
+# 仅影响本回合后续请求的发送视图；不落 DB、不写 checkpoint，回合结束即消失。
+# 所有字段均可省略，缺省取下列默认值。
+[compaction.in_turn]
+
+# 回合内压缩总开关：false 时行为与现状完全一致
+# enabled = true
+
+# 子 agent 回合（task 工具）是否同样生效；
+# 子 agent 无回合起点压缩，这是其唯一摘要保护
+# apply_to_sub_agents = true
+
+# 触发阈值：占用超过 available × trigger_ratio 时触发
+# 须满足 0 < trigger_ratio < 1.0，越界时加载报错（不静默回退）
+# trigger_ratio = 0.80
+
+# iteration 号小于该值不触发（回合刚起步时增量小，摘要收益低）
+# min_iteration = 3
+
+# 至少保留最近 N 个 iteration 的完整消息不折叠
+# keep_recent_iterations = 2
+
+# 每回合最多执行次数；达上限后本回合不再触发
+# max_per_turn = 2
+
+# 回合内摘要正文的 token 上限（小于回合起点压缩的 2000）
+# max_summary_tokens = 1500
+
+# 摘要失败后跳过的 iteration 数
+# failure_cooldown_iterations = 5
+
 # ---------------------------------------------------------------------------
 # [notification] — 终端桌面通知
 # ---------------------------------------------------------------------------

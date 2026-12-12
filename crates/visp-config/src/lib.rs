@@ -9,8 +9,8 @@ pub mod trust;
 
 pub use config::{
     AgentSection, BuiltinAgentConfig, CompactionSection, DaemonConfig, DaemonSection,
-    LangfuseCaptureConfig, LangfuseConfig, LlmConfig, LlmModelConfig, LlmSection, McpConfig,
-    McpServerConfig, McpTransport, ModelInfo, NotificationProtocol, NotificationSection,
+    InTurnSection, LangfuseCaptureConfig, LangfuseConfig, LlmConfig, LlmModelConfig, LlmSection,
+    McpConfig, McpServerConfig, McpTransport, ModelInfo, NotificationProtocol, NotificationSection,
     ObservabilityConfig, OtlpConfig, PruningSection, StorageSection, ToolsSection, Wire,
     apply_config_update, apply_model_override, build_llm_config_from_model, default_wire,
     init_config, load_config, merge_session_config, model_config_to_info,
