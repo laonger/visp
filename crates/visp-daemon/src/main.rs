@@ -564,7 +564,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         agent_config.clone(),
         context_trimmer.clone(),
         Arc::new(config.clone()),
-        providers,
+        providers.clone(),
         bus.clone(),
     );
     tokio::spawn(async move {
@@ -622,6 +622,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         shutdown_notify.clone(),
         hook_drain,
         hook_stats,
+        providers.clone(),
     )
     .inspect_err(|error| {
         // The desktop launcher redirects release stdout/stderr to a log file.

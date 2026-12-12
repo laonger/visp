@@ -523,3 +523,71 @@ fn test_has_inflight_loop_counts_sub_session() {
     let _ctx = manager.start_loop(&sub.id, &trimmer, None, None).unwrap();
     assert!(manager.has_inflight_loop(&sub.id));
 }
+
+// ── checkpoint_store 透传（`Box<dyn SessionStore>`） ──────────────────
+
+/// 同时具备 session 与 checkpoint 能力的最小 store。
+struct CheckpointCapableStore;
+
+impl crate::compaction::CheckpointStore for CheckpointCapableStore {
+    fn latest_checkpoint(
+        &self,
+        _session_id: &str,
+    ) -> Result<Option<crate::compaction::CompactionCheckpoint>, SessionError> {
+        Ok(None)
+    }
+    fn insert_checkpoint(
+        &self,
+        _cp: &crate::compaction::CompactionCheckpoint,
+    ) -> Result<(), SessionError> {
+        Ok(())
+    }
+    fn list_checkpoints(
+        &self,
+        _session_id: &str,
+    ) -> Result<Vec<crate::compaction::CompactionCheckpoint>, SessionError> {
+        Ok(Vec::new())
+    }
+}
+
+impl SessionStore for CheckpointCapableStore {
+    fn create(&mut self, _session: Session) -> Result<(), SessionError> {
+        Ok(())
+    }
+    fn get(&self, _session_id: &str) -> Result<Session, SessionError> {
+        unimplemented!()
+    }
+    fn list(&self) -> Result<Vec<Session>, SessionError> {
+        unimplemented!()
+    }
+    fn delete(&mut self, _session_id: &str) -> Result<(), SessionError> {
+        Ok(())
+    }
+    fn update(&mut self, _session: Session) -> Result<(), SessionError> {
+        Ok(())
+    }
+    fn get_messages(&self, _session_id: &str) -> Result<Vec<Message>, SessionError> {
+        unimplemented!()
+    }
+    fn get_system_prompt(&self, _session_id: &str) -> Result<String, SessionError> {
+        Ok(String::new())
+    }
+    fn append_message(&mut self, _session_id: &str, _message: Message) -> Result<(), SessionError> {
+        Ok(())
+    }
+    fn list_by_project(&self, _project_path: &str) -> Result<Vec<Session>, SessionError> {
+        unimplemented!()
+    }
+    fn list_child_sessions(&self, _parent_id: &str) -> Result<Vec<Session>, SessionError> {
+        Ok(Vec::new())
+    }
+    fn checkpoint_store(&self) -> Option<&dyn crate::compaction::CheckpointStore> {
+        Some(self)
+    }
+}
+
+#[test]
+fn boxed_session_store_forwards_checkpoint_store() {
+    let store: Box<dyn SessionStore> = Box::new(CheckpointCapableStore);
+    assert!(store.checkpoint_store().is_some());
+}

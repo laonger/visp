@@ -54,6 +54,7 @@ fn make_service_with_core(
         provider: Arc::new(StdRwLock::new(
             Arc::new(MockProvider::new(vec![])) as Arc<dyn LlmProvider>
         )),
+        providers: HashMap::new(),
         tool_registry: Arc::new(ToolRegistry::new()),
         rule_engine,
         reload_core,
@@ -397,6 +398,7 @@ async fn test_create_session_max_context_tokens_default() {
         provider: Arc::new(StdRwLock::new(
             Arc::new(MockProvider::new(vec![])) as Arc<dyn LlmProvider>
         )),
+        providers: HashMap::new(),
         tool_registry: Arc::new(ToolRegistry::new()),
         rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
         reload_core: tmp_reload_core(),
@@ -452,6 +454,7 @@ async fn test_create_session_max_context_tokens_override() {
         provider: Arc::new(StdRwLock::new(
             Arc::new(MockProvider::new(vec![])) as Arc<dyn LlmProvider>
         )),
+        providers: HashMap::new(),
         tool_registry: Arc::new(ToolRegistry::new()),
         rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
         reload_core: tmp_reload_core(),
@@ -527,6 +530,7 @@ async fn test_create_session_model_config_fields_override() {
         provider: Arc::new(StdRwLock::new(
             Arc::new(MockProvider::new(vec![])) as Arc<dyn LlmProvider>
         )),
+        providers: HashMap::new(),
         tool_registry: Arc::new(ToolRegistry::new()),
         rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
         reload_core: tmp_reload_core(),
@@ -606,6 +610,7 @@ async fn test_create_session_model_config_partial_override() {
         provider: Arc::new(StdRwLock::new(
             Arc::new(MockProvider::new(vec![])) as Arc<dyn LlmProvider>
         )),
+        providers: HashMap::new(),
         tool_registry: Arc::new(ToolRegistry::new()),
         rule_engine: Arc::new(RuleEngine::new(Path::new("/tmp")).unwrap()),
         reload_core: tmp_reload_core(),

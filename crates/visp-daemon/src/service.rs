@@ -124,6 +124,9 @@ struct PendingQuery {
 pub struct CoderDaemonService {
     #[allow(dead_code)]
     provider: Arc<StdRwLock<Arc<dyn LlmProvider>>>,
+    /// 全部模型 provider（key 为 `{provider}/{model}` 及其别名），
+    /// 供手动 `/compact` 按会话 model 精确取 provider。
+    providers: HashMap<String, Arc<dyn LlmProvider>>,
     tool_registry: Arc<ToolRegistry>,
     rule_engine: Arc<RuleEngine>,
     /// 共享 reload 核心（显式 `/reload` 入口；自动监听路径复用同一实例）。
@@ -195,6 +198,7 @@ impl CoderDaemonService {
         shutdown_notify: Arc<Notify>,
         hook_drain: Arc<dyn HookDrainHost>,
         hook_stats: Arc<dyn HookStatsSource>,
+        providers: HashMap<String, Arc<dyn LlmProvider>>,
     ) -> Result<Self, String> {
         // 查找默认模型（匹配 {provider}/{name} 或 {provider}/{model} 格式）
         let default_idx = if let Some(ref default_key) = daemon_config.llm.default {
@@ -257,6 +261,7 @@ impl CoderDaemonService {
         let model_config_keys: Vec<String> = model_configs.iter().map(|mc| mc.key()).collect();
         Ok(Self {
             provider: Arc::new(StdRwLock::new(initial_provider)),
+            providers,
             tool_registry,
             rule_engine,
             reload_core,
@@ -536,6 +541,8 @@ impl CoderDaemon for CoderDaemonService {
         let daemon_config = self.daemon_config.clone();
         // 手动 `/compact` 在 inbound 任务内执行：共享 provider 与压缩互斥。
         let provider_handle = self.provider.clone();
+        // 按会话 model key 精确取 provider（手动 `/compact` 使用）。
+        let providers_handle = self.providers.clone();
         let compaction_guard = compaction_guard().clone();
         // ConfigUpdate 成功后的旁路快照捕获（见 `SnapshotCapture`）。
         let snapshot_capture = Arc::new(SnapshotCapture {
@@ -593,6 +600,7 @@ impl CoderDaemon for CoderDaemonService {
                                 handle_compact_command(
                                     &session_mgr,
                                     &provider_handle,
+                                    &providers_handle,
                                     &compaction_guard,
                                     &daemon_config,
                                     &response_tx_inbound,
@@ -1711,6 +1719,7 @@ fn session_error_msg(code: &str, message: &str, session_id: &str) -> proto::Serv
 async fn handle_compact_command(
     session_mgr: &Arc<SessionManager>,
     provider: &Arc<StdRwLock<Arc<dyn LlmProvider>>>,
+    providers: &HashMap<String, Arc<dyn LlmProvider>>,
     compaction_guard: &Arc<CompactionGuard>,
     daemon_config: &Arc<DaemonConfig>,
     response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
@@ -1786,7 +1795,16 @@ async fn handle_compact_command(
         .map(|checkpoint| checkpoint.up_to_index)
         .unwrap_or(0);
 
-    let provider = provider.read().unwrap().clone();
+    // 会话自己的 model 可能对应另一个 endpoint：按会话配置解析 model key，
+    // 命中 providers 时用对应 provider，否则退回全局 current provider。
+    let key = visp_config::resolve_model_key(None, &session.config, daemon_config);
+    let provider = providers.get(&key).cloned().unwrap_or_else(|| {
+        tracing::warn!(
+            model_key = %key,
+            "compact: no provider for resolved model key, falling back to current provider"
+        );
+        provider.read().unwrap().clone()
+    });
     let cancel = CancellationToken::new();
     let job = CompactionJob {
         session_id,

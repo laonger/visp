@@ -237,6 +237,9 @@ impl SessionStore for Box<dyn SessionStore> {
     fn list_child_sessions(&self, parent_id: &str) -> Result<Vec<Session>, SessionError> {
         (**self).list_child_sessions(parent_id)
     }
+    fn checkpoint_store(&self) -> Option<&dyn crate::compaction::CheckpointStore> {
+        (**self).checkpoint_store()
+    }
 }
 
 /// 参数：创建子会话
