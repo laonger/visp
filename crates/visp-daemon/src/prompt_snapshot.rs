@@ -86,15 +86,7 @@ fn build_record(deps: &SnapshotDeps, llm: &LlmConfig) -> PromptSnapshotRecord {
         deps.trimmer.as_ref(),
     );
 
-    // 直接串联：`system_content` 已含 tool guide（工具名/分类），
-    // `tools_json` 是随请求发送的完整工具定义；两者拼接后整体做 hash，
-    // 保证工具定义（描述/参数）变化也能触发快照更新。
-    let prompt_text = if snapshot.tools_json.is_empty() {
-        snapshot.system_content
-    } else {
-        format!("{}{}", snapshot.system_content, snapshot.tools_json)
-    };
-
+    let prompt_text = assemble_prompt_text(&snapshot.system_content, &snapshot.tools_json);
     let hash = sha256_hex(&prompt_text);
 
     // cwd 使用与真实请求一致的项目目录字符串表示。
@@ -110,6 +102,18 @@ fn build_record(deps: &SnapshotDeps, llm: &LlmConfig) -> PromptSnapshotRecord {
         hash,
         None,
     )
+}
+
+/// 把 system prompt 与 tool 列表拼接成一次请求实际发送的完整文本。
+///
+/// `system_content` 已含 tool guide（工具名/分类），`tools_json` 是随请求发送的
+/// 完整工具定义；两者直接串联后整体做 hash，工具描述/参数变化同样会触发更新。
+pub fn assemble_prompt_text(system_content: &str, tools_json: &str) -> String {
+    if tools_json.is_empty() {
+        system_content.to_string()
+    } else {
+        format!("{system_content}{tools_json}")
+    }
 }
 
 /// 快照 key 的 provider 口径：`LlmConfig.provider` 未配置时落为 `"default"`
@@ -140,10 +144,20 @@ pub async fn capture_and_upsert(
         .store
         .get_prompt_snapshot(&record.provider, &record.model, &record.cwd)
         .context("load existing prompt snapshot")?;
-    if let Some(existing) = existing
-        && existing.hash == record.hash
-    {
-        return Ok(UpsertOutcome::Unchanged);
+    if let Some(existing) = &existing {
+        if existing.hash == record.hash {
+            return Ok(UpsertOutcome::Unchanged);
+        }
+        // hash 变化时输出局部 diff（截断），方便定位是哪一段 prompt 变了。
+        if !existing.prompt_text.is_empty() {
+            tracing::warn!(
+                provider = %record.provider,
+                model = %record.model,
+                cwd = %record.cwd,
+                "prompt snapshot changed:\n{}",
+                prompt_diff(&existing.prompt_text, &record.prompt_text)
+            );
+        }
     }
 
     if let Some(provider) = &deps.provider {
@@ -160,6 +174,65 @@ pub async fn capture_and_upsert(
     deps.store
         .upsert_prompt_snapshot(&record)
         .context("upsert prompt snapshot")
+}
+
+/// 单次日志 diff 的行数 / 字符上限（避免刷屏）。
+const DIFF_MAX_LINES: usize = 120;
+const DIFF_MAX_CHARS: usize = 8_000;
+
+/// 生成两份快照文本的局部 diff：裁掉公共前缀/后缀行，只展示变化区间。
+///
+/// 输出为 `- 旧行` / `+ 新行` 行列表，超出行数或字符上限时截断并标注。
+fn prompt_diff(old: &str, new: &str) -> String {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+
+    let mut prefix = 0;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old_lines.len() - prefix
+        && suffix < new_lines.len() - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "@@ -{},{old_mid_count} +{},{new_mid_count} @@",
+        prefix + 1,
+        prefix + 1,
+        old_mid_count = old_mid.len(),
+        new_mid_count = new_mid.len(),
+    );
+
+    let total = old_mid.len() + new_mid.len();
+    let mut truncated = total > DIFF_MAX_LINES;
+    for line in old_mid
+        .iter()
+        .map(|l| ('-', *l))
+        .chain(new_mid.iter().map(|l| ('+', *l)))
+        .take(DIFF_MAX_LINES)
+    {
+        if out.len() >= DIFF_MAX_CHARS {
+            truncated = true;
+            break;
+        }
+        let _ = writeln!(out, "{} {}", line.0, line.1);
+    }
+    if truncated {
+        let _ = writeln!(out, "... (diff truncated)");
+    }
+    out
 }
 
 /// 探针请求的用户消息（固定最小输入，只关心 usage 中的 input_tokens）。
@@ -236,6 +309,25 @@ pub fn resolve_snapshot_provider(
             None
         }
     }
+}
+
+/// 按 `(provider, model, cwd)` 从 prompt 快照表读取 system 段真实 token 数。
+///
+/// 压缩触发与 `AgentLoopContext::system_tokens_override` 注入都使用该值；
+/// 行缺失、`tokens` 为 NULL 或负值时返回 `None`（调用方回退估算）。
+pub fn snapshot_estimated_tokens(
+    store: &SqliteSessionStore,
+    llm: &LlmConfig,
+    working_dir: &Path,
+) -> Option<u64> {
+    let provider = provider_key(llm);
+    let cwd = working_dir.to_string_lossy();
+    store
+        .get_prompt_snapshot(&provider, &llm.model, &cwd)
+        .ok()
+        .flatten()
+        .and_then(|record| record.tokens)
+        .and_then(|tokens| u64::try_from(tokens).ok())
 }
 
 /// 依据 `model_key` 或 provider+model 找到 daemon 模型配置。

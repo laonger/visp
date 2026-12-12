@@ -143,3 +143,18 @@ fn store_roundtrip() {
             .is_none()
     );
 }
+
+#[test]
+fn upsert_refreshes_prompt_text_on_hash_change() {
+    let conn = setup();
+    PromptSnapshotRepo::upsert(&conn, &record("h1", "prompt one")).unwrap();
+
+    assert_eq!(
+        PromptSnapshotRepo::upsert(&conn, &record("h2", "prompt two")).unwrap(),
+        UpsertOutcome::Updated
+    );
+    let got = PromptSnapshotRepo::get_by_key(&conn, "anthropic", "claude-sonnet", "/proj/a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.prompt_text, "prompt two");
+}

@@ -10,6 +10,7 @@ pub struct PromptSnapshotRecord {
     pub provider: String,
     pub model: String,
     pub cwd: String,
+    /// 一次请求实际发送的 system 部分：`system_content` + tools JSON 拼接文本。
     pub prompt_text: String,
     pub hash: String,
     pub tokens: Option<i64>,
@@ -85,8 +86,8 @@ impl PromptSnapshotRepo {
     /// the stored hash already matches.
     ///
     /// On insert `created_at` and `updated_at` are set to the current time.
-    /// On update `prompt_text` / `hash` / `tokens` / `updated_at` are refreshed
-    /// while `created_at` is preserved.
+    /// On update `prompt_text` / `hash` / `tokens` / `updated_at` are
+    /// refreshed while `created_at` is preserved.
     pub fn upsert(conn: &Connection, record: &PromptSnapshotRecord) -> Result<UpsertOutcome> {
         if let Some(existing) =
             Self::get_by_key(conn, &record.provider, &record.model, &record.cwd)?
@@ -97,7 +98,13 @@ impl PromptSnapshotRepo {
             let now = chrono::Utc::now().timestamp_millis();
             conn.execute(
                 "UPDATE prompt_snapshot SET prompt_text = ?1, hash = ?2, tokens = ?3, updated_at = ?4 WHERE id = ?5",
-                params![record.prompt_text, record.hash, record.tokens, now, existing.id],
+                params![
+                    record.prompt_text,
+                    record.hash,
+                    record.tokens,
+                    now,
+                    existing.id
+                ],
             )?;
             return Ok(UpsertOutcome::Updated);
         }

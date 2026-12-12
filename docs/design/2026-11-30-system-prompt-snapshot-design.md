@@ -99,6 +99,20 @@
 - **sub-agent spawn 路径**：不注入委派指南（子 agent 可见工具受 `allowed_sub_agents` 过滤，全量指南有误导性），保持原行为
 - **tokens**：捕获写入 DB（Inserted/Updated）时向该 key 的 LLM 发探测请求 `[system(prompt_text), user("1+1=?")]`，取 `usage.input_tokens` 写入 tokens 列（含问题本身约几个 token 开销）；LLM 失败/超时 30s → tokens 保持 NULL，快照照常写入；Unchanged 不发请求
 
+## 5.2 增补（2026-12-12）：拼接方法抽离 + 变化 diff 观测
+
+- **拼接方法独立成函数**：`visp-daemon` 的 `prompt_snapshot::assemble_prompt_text(system_content, tools_json)`
+  是"一次请求实际发送的 system 部分"的唯一拼接入口（`tools_json` 为空时仅 `system_content`），
+  hash 与入库文本都由它产出，避免两处拼接口径漂移。
+- **`snapshot_text` 列不引入**（migration v9 已撤销，`Migrator::VERSION` 保持 8）：原设计意图是给
+  "实际发给 LLM 的文本"与"面向展示的文本"预留分叉位（展示层脱敏/截断时二者才会不同），因此首版做成
+  与 `prompt_text` 双写同一份文本、hash 仍只算 `prompt_text`。复核后确认当前没有分叉需求，双写状态下
+  该列不承载任何独立功能，撤销无功能损失；表结构仍为单列 `prompt_text` 承载全部拼接内容。若某库已残留
+  该列，缺省值 `''` 不影响既有读写（`migration_tolerates_leftover_snapshot_text_column` 覆盖）。
+- **hash 变化时输出 diff**：`capture_and_upsert` 发现同 key 的 hash 变化且旧 `prompt_text` 非空时，
+  以 `tracing::warn!` 输出"裁掉公共前后缀行"的局部 diff（`-`/`+` 行，上限 120 行 / 8000 字符，
+  超出标注 `(diff truncated)`），便于直接定位是模板、rules 还是工具定义变化导致快照更新。
+
 ## 6. 不做什么
 
 - 不改变真实发送路径的任何行为（快照是旁路观测）

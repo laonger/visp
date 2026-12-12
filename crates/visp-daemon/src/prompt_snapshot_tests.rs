@@ -1076,3 +1076,51 @@ async fn concurrent_captures_serialized() {
     assert_eq!(got.tokens, Some(42));
     assert_eq!(tracker.iter().len(), 1, "同 key 只登记一条配置");
 }
+
+#[test]
+fn assemble_prompt_text_appends_tools_json() {
+    assert_eq!(assemble_prompt_text("sys", ""), "sys");
+    assert_eq!(
+        assemble_prompt_text("sys", r#"[{"name":"read_file"}]"#),
+        "sys[{\"name\":\"read_file\"}]"
+    );
+}
+
+#[test]
+fn prompt_diff_shows_only_changed_region() {
+    let diff = prompt_diff("a\nb\nc\nd\ne", "a\nB\nC\nd\ne");
+    assert!(diff.contains("@@ -2,2 +2,2 @@"), "{diff}");
+    assert!(diff.contains("- b"), "{diff}");
+    assert!(diff.contains("+ B"), "{diff}");
+    assert!(!diff.contains("- a"), "{diff}");
+    assert!(!diff.contains("+ e"), "{diff}");
+}
+
+#[test]
+fn prompt_diff_truncates_large_change() {
+    let old: String = (0..500).map(|i| format!("old line {i}\n")).collect();
+    let new: String = (0..500).map(|i| format!("new line {i}\n")).collect();
+    let diff = prompt_diff(&old, &new);
+    assert!(diff.contains("(diff truncated)"), "应标注截断");
+    assert!(diff.len() < 20_000, "diff 输出需受字符上限约束");
+}
+
+#[test]
+#[serial]
+fn build_record_prompt_text_is_the_hashed_request_text() {
+    let env = TestEnv::new();
+    env.write_system_prompt("You are a test agent.");
+    let store = Arc::new(SqliteSessionStore::open_in_memory().unwrap());
+    let deps = make_deps(&env, registry_with_tools(), store);
+    let llm = test_llm();
+
+    let record = build_record(&deps, &llm);
+    assert!(record.prompt_text.contains("You are a test agent."));
+    // tool 定义参与拼接，改名/改参数都会改变 hash。
+    assert!(
+        record.prompt_text.contains("read_file"),
+        "prompt_text 应包含 tools JSON: {}",
+        record.prompt_text
+    );
+    assert_eq!(record.hash, expected_hash(&record.prompt_text));
+}

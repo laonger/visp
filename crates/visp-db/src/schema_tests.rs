@@ -588,6 +588,48 @@ fn migration_creates_session_checkpoint() {
 }
 
 #[test]
+fn migration_tolerates_leftover_snapshot_text_column() {
+    // 曾短暂引入 v9 的 `snapshot_text` 列；库里残留该列不应妨碍读写，
+    // 版本号回落到当前 VERSION，旧行内容保持不变。
+    let conn = setup_db();
+    conn.execute_batch(
+        "ALTER TABLE prompt_snapshot ADD COLUMN snapshot_text TEXT NOT NULL DEFAULT '';
+         PRAGMA user_version = 9;",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO prompt_snapshot (provider, model, cwd, prompt_text, hash, created_at, updated_at)
+         VALUES ('anthropic', 'claude', '/proj', 'old prompt', 'h1', 1, 1)",
+        [],
+    )
+    .unwrap();
+
+    Migrator::run(&conn).unwrap();
+
+    conn.execute(
+        "INSERT INTO prompt_snapshot (provider, model, cwd, prompt_text, hash, created_at, updated_at)
+         VALUES ('anthropic', 'claude-2', '/proj', 'new prompt', 'h2', 2, 2)",
+        [],
+    )
+    .unwrap();
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, Migrator::VERSION);
+
+    let (prompt_text, defaulted): (String, String) = conn
+        .query_row(
+            "SELECT prompt_text, snapshot_text FROM prompt_snapshot WHERE model = 'claude'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(prompt_text, "old prompt");
+    assert_eq!(defaulted, "");
+}
+
+#[test]
 fn migration_preserves_v6_data() {
     let conn = create_v6_db();
     Migrator::run(&conn).unwrap();
