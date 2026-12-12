@@ -1327,6 +1327,110 @@ async fn replay_single_session_emits_assistant_and_tool_frames() {
     }
 }
 
+/// 回放顺序：UserQuery notice 紧跟 assistant 文本；审批 notice 在 ToolResult 之前。
+#[tokio::test]
+async fn replay_emits_user_query_and_approval_notices_in_order() {
+    use visp_core::approval::ApprovalDecision;
+
+    let mut ask = Message::assistant("Which option?");
+    ask.user_query = Some(visp_core::message::UserQueryInfo {
+        message: "Pick one".into(),
+        options: vec!["A".into(), "B".into()],
+        allow_other: true,
+    });
+    let mut assistant_tool = Message::assistant("checking files...");
+    assistant_tool.tool_calls = Some(vec![ToolCallRequest {
+        id: "call-1".into(),
+        name: "bash".into(),
+        arguments: "{}".into(),
+    }]);
+    let tool_result = Message::tool("ok", "call-1");
+
+    let history = vec![ask, Message::user("A"), assistant_tool, tool_result];
+    let session = make_session("s1", None, "main", history, SessionStatus::Idle);
+
+    let mut approvals = HashMap::new();
+    approvals.insert(
+        "call-1".to_string(),
+        ApprovalRecord {
+            session_id: "s1".into(),
+            tool_call_id: Some("call-1".into()),
+            tool_name: "bash".into(),
+            decision: ApprovalDecision::Deny,
+            detail: Some("timeout_or_cancel".into()),
+            created_at: 1,
+        },
+    );
+
+    let (tx, mut rx) = mpsc::channel(32);
+    replay_session_history_with_bindings(&tx, &session, &HashMap::new(), &approvals)
+        .await
+        .unwrap();
+
+    // StatusUpdate
+    let _ = rx.recv().await.unwrap().unwrap();
+    // TextDelta: Which option?
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::TextDelta(td)) => {
+            assert_eq!(td.delta, "Which option?");
+        }
+        _ => panic!("expected TextDelta"),
+    }
+    // UserQueryNotice 紧跟文本
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::UserQueryNotice(n)) => {
+            assert_eq!(n.message, "Pick one");
+            assert_eq!(n.options, vec!["A".to_string(), "B".to_string()]);
+            assert!(n.allow_other);
+        }
+        _ => panic!("expected UserQueryNotice"),
+    }
+    // UserMessage: A
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::UserMessage(um)) => {
+            assert_eq!(um.content, "A");
+        }
+        _ => panic!("expected UserMessage"),
+    }
+    // TextDelta: checking files...
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::TextDelta(td)) => {
+            assert_eq!(td.delta, "checking files...");
+        }
+        _ => panic!("expected TextDelta"),
+    }
+    // ToolCall
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::ToolCall(tc)) => {
+            assert_eq!(tc.call_id, "call-1");
+        }
+        _ => panic!("expected ToolCall"),
+    }
+    // ApprovalDecisionNotice 在 ToolResult 之前
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::ApprovalDecision(n)) => {
+            assert_eq!(n.tool_call_id, "call-1");
+            assert_eq!(n.tool_name, "bash");
+            assert_eq!(n.decision, "deny");
+            assert_eq!(n.detail, "timeout_or_cancel");
+        }
+        _ => panic!("expected ApprovalDecisionNotice before ToolResult"),
+    }
+    // ToolResult
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::ToolResult(tr)) => {
+            assert_eq!(tr.call_id, "call-1");
+        }
+        _ => panic!("expected ToolResult"),
+    }
+    // Done
+    match rx.recv().await.unwrap().unwrap().payload {
+        Some(proto::server_message::Payload::Done(_)) => {}
+        _ => panic!("expected Done"),
+    }
+    assert!(rx.try_recv().is_err(), "no extra frames after Done");
+}
+
 #[tokio::test]
 async fn replay_single_session_emits_done_at_end() {
     let history = vec![Message::assistant("hello")];
@@ -5069,7 +5173,7 @@ async fn replay_fills_sub_session_id_for_agent_calls() {
 
     let session = mgr.get("root").unwrap();
     let (tx, mut rx) = mpsc::channel(16);
-    replay_session_history_with_bindings(&tx, &session, &bindings)
+    replay_session_history_with_bindings(&tx, &session, &bindings, &HashMap::new())
         .await
         .unwrap();
 

@@ -1535,6 +1535,9 @@ fn extract_session_and_agent(msg: &ServerMessage) -> (String, String) {
         Some(server_message::Payload::ImageError(d)) => {
             (d.session_id.clone(), d.agent_name.clone())
         }
+        // 回放 notice：只读展示帧，归属按 session_id 路由，无 agent_name。
+        Some(server_message::Payload::UserQueryNotice(d)) => (d.session_id.clone(), String::new()),
+        Some(server_message::Payload::ApprovalDecision(d)) => (d.session_id.clone(), String::new()),
         None => (String::new(), String::new()),
     }
 }

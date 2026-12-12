@@ -570,6 +570,34 @@ impl SessionManager {
             )),
         }
     }
+
+    /// 读取某会话的全部审批决策（按写入顺序）。
+    ///
+    /// 底层 `SessionStore` 不支持审批存储，或读取失败时返回空 `Vec` 并记 WARN，
+    /// 而非向上报错——回放能正常继续，仅缺少审批展示帧。
+    pub fn list_approvals(&self, session_id: &str) -> Vec<crate::approval::ApprovalRecord> {
+        let store = self.store.lock().unwrap();
+        match store.approval_store() {
+            Some(approval_store) => match approval_store.list_approvals(session_id) {
+                Ok(records) => records,
+                Err(e) => {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        error = %e,
+                        "failed to list approval decisions; replay continues without them"
+                    );
+                    Vec::new()
+                }
+            },
+            None => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    "session store does not support approval decisions; replay continues without them"
+                );
+                Vec::new()
+            }
+        }
+    }
 }
 
 /// `SessionManager` 直接作为 [`crate::compaction::CheckpointStore`] 使用。

@@ -11,9 +11,12 @@ use crate::agent::{
     render_tool_guide, strip_user_query_marker,
 };
 use crate::agent_definition::{PermissionDecision, check_permission};
+use crate::approval::{ApprovalDecision, ApprovalRecord};
 use crate::error::AgentErrorCode;
 use crate::error::LlmError;
-use crate::message::{Message, Role, ToolCallRequest, ToolDefinition, estimate_message_tokens};
+use crate::message::{
+    Message, Role, ToolCallRequest, ToolDefinition, UserQueryInfo, estimate_message_tokens,
+};
 use crate::prompt::PromptBuilder;
 use crate::provider::ChatEvent;
 use crate::provider::LlmConfig;
@@ -886,6 +889,51 @@ fn format_blocked_user_query(clean_text: &str, marker: &UserQueryMarker) -> Stri
     text
 }
 
+/// 把审批弹窗的 `selected_index` 映射为审计决策与 detail。
+///
+/// 0 → Approve；2 → AlwaysAllow；1 → Deny（显式拒绝）；
+/// 其他（含 cancel/超时得到的 -1）→ Deny + `timeout_or_cancel`。
+fn approval_decision_for(selected_index: i32) -> (ApprovalDecision, Option<&'static str>) {
+    match selected_index {
+        0 => (ApprovalDecision::Approve, None),
+        1 => (ApprovalDecision::Deny, None),
+        2 => (ApprovalDecision::AlwaysAllow, None),
+        _ => (ApprovalDecision::Deny, Some("timeout_or_cancel")),
+    }
+}
+
+/// 把一次工具审批决策写入独立审计表。
+///
+/// 失败只记 WARN，绝不影响审批结果，也不应中断 agent loop。
+/// `created_at = 0` 表示交由 repo 填当前时间（与 approval_repo 的约定一致）。
+fn record_approval_decision(
+    sm: &SessionManager,
+    session_id: &str,
+    tc: &ToolCallRequest,
+    decision: ApprovalDecision,
+    detail: Option<&str>,
+) {
+    let rec = ApprovalRecord {
+        session_id: session_id.to_string(),
+        tool_call_id: Some(tc.id.clone()),
+        tool_name: tc.name.clone(),
+        decision,
+        detail: detail.map(str::to_string),
+        created_at: 0,
+    };
+    if let Err(e) = sm.record_approval(rec) {
+        tracing::warn!(
+            target: "visp.agent",
+            session_id = %session_id,
+            tool_name = %tc.name,
+            call_id = %tc.id,
+            decision = %decision.as_str(),
+            error = %e,
+            "failed to record approval decision"
+        );
+    }
+}
+
 /// Drain pending sub-agent spawns into error ToolExecResults.
 /// Used on cancel/inbox-close paths to prevent orphan tool_uses.
 /// f. Handle stream result: check [USER_QUERY] marker or return Done/Continue
@@ -992,7 +1040,7 @@ async fn handle_stream_result(
 
             // Save text message if present
             if !clean_text.is_empty() {
-                let text_msg = Message::assistant_with_usage(
+                let mut text_msg = Message::assistant_with_usage(
                     clean_text,
                     provider_metadata.clone(),
                     thinking_blocks.clone(),
@@ -1001,7 +1049,22 @@ async fn handle_stream_result(
                     cache_read_input_tokens,
                     cache_creation_input_tokens,
                 );
+                // 把 UserQuery 载荷挂到 assistant 消息上，随消息持久化以便回放展示。
+                text_msg.user_query = Some(UserQueryInfo {
+                    message: marker.message.clone(),
+                    options: marker.options.clone(),
+                    allow_other: marker.allow_other,
+                });
                 commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
+            } else {
+                // 正文为空时不提交 assistant 消息，问题文本无处附着；
+                // 保持现有行为（不为它造空 content 消息），仅记录调试信息。
+                tracing::debug!(
+                    target: "visp.agent",
+                    session_id = %sid,
+                    question = %marker.message,
+                    "UserQuery marker emitted with empty clean text; no assistant message to carry user_query"
+                );
             }
 
             // Send UserQuery event
@@ -1560,11 +1623,30 @@ async fn execute_tool_calls(
                         r = resp_rx.recv() => r.unwrap_or_default(),
                     };
                     match result.selected_index {
-                        0 => {}
+                        0 => {
+                            record_approval_decision(
+                                &sm,
+                                &session_id,
+                                &tc,
+                                ApprovalDecision::Approve,
+                                None,
+                            );
+                        }
                         2 => {
                             let _ = sm.add_approved_tool(&session_id, &tc.name);
+                            record_approval_decision(
+                                &sm,
+                                &session_id,
+                                &tc,
+                                ApprovalDecision::AlwaysAllow,
+                                None,
+                            );
                         }
-                        _ => {
+                        selected_index => {
+                            // idx 1 是显式拒绝；其余（含 cancel/超时得到的 -1）同样判拒，
+                            // 但用 detail 区分来源，便于审计排查。
+                            let (decision, detail) = approval_decision_for(selected_index);
+                            record_approval_decision(&sm, &session_id, &tc, decision, detail);
                             let result = ToolResult::error("User denied");
                             let outcome = ToolOutcome::Denied;
                             forward_global!(AgentMessage::ToolCallResult {

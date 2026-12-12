@@ -931,6 +931,70 @@ async fn test_user_query_always_allow() {
     );
 }
 
+/// UserQuery 分支：提交的 assistant 消息应携带 user_query 载荷（供回放展示）。
+#[tokio::test]
+async fn test_user_query_payload_attached_to_assistant_message() {
+    let marker_text = "Here is my plan.\n[USER_QUERY]\nWhich option?\n- A\n- B[/USER_QUERY]";
+    let provider: StdArc<dyn LlmProvider> = StdArc::new(TestProvider::new(vec![
+        vec![ChatEvent::TextDelta(marker_text.into()), ChatEvent::Done],
+        vec![ChatEvent::TextDelta("done".into()), ChatEvent::Done],
+    ]));
+    let (tx, mut rx) = mpsc::channel(64);
+    let setup = test_setup();
+    let config = AgentConfig {
+        soft_limit: 50,
+        ..Default::default()
+    };
+    let sm = setup.session_mgr.clone();
+    let sid = setup.session_id.clone();
+
+    tokio::spawn(async move {
+        run_agent_loop(
+            provider,
+            StdArc::new(ToolRegistry::new()),
+            setup.rule_engine,
+            setup.session_mgr,
+            setup.ctx,
+            &config,
+            Message::user("go"),
+            tx,
+        )
+        .await;
+    });
+
+    let mut found: Option<Message> = None;
+    while let Some(event) = rx.recv().await {
+        match event {
+            AgentEvent::UserQuery { respond, .. } => {
+                // 收到 UserQuery 时 assistant 消息已落盘，读取带 user_query 的那条。
+                if let Ok(session) = sm.get(&sid) {
+                    found = session
+                        .history
+                        .iter()
+                        .find(|m| m.user_query.is_some())
+                        .cloned();
+                }
+                let _ = respond
+                    .send(UserQueryResult {
+                        selected_index: 0,
+                        text: String::new(),
+                    })
+                    .await;
+            }
+            AgentEvent::Done => break,
+            _ => {}
+        }
+    }
+
+    let msg = found.expect("assistant message with user_query should be persisted");
+    assert_eq!(msg.role, Role::Assistant);
+    assert_eq!(msg.content, "Here is my plan.");
+    let uq = msg.user_query.expect("user_query payload");
+    assert_eq!(uq.message, "Which option?");
+    assert_eq!(uq.options, vec!["A".to_string(), "B".to_string()]);
+    assert!(!uq.allow_other);
+}
+
 /// 9. mpsc 关闭：drop receiver → agent 不 panic
 #[tokio::test]
 async fn test_mpsc_closed() {

@@ -21,6 +21,27 @@ fn test_event_to_msg_pre_tool_use_is_not_forwarded() {
     assert!(event_to_msg(&event).is_none());
 }
 
+/// 审批四路决策映射：0→Approve、1→Deny、2→AlwaysAllow、其他/超时(-1)→Deny+detail。
+#[test]
+fn test_approval_decision_mapping() {
+    use crate::approval::ApprovalDecision;
+    assert_eq!(approval_decision_for(0), (ApprovalDecision::Approve, None));
+    assert_eq!(approval_decision_for(1), (ApprovalDecision::Deny, None));
+    assert_eq!(
+        approval_decision_for(2),
+        (ApprovalDecision::AlwaysAllow, None)
+    );
+    assert_eq!(
+        approval_decision_for(-1),
+        (ApprovalDecision::Deny, Some("timeout_or_cancel"))
+    );
+    // 任何未识别的索引都按超时/取消处理，避免记录成“显式拒绝”。
+    assert_eq!(
+        approval_decision_for(99),
+        (ApprovalDecision::Deny, Some("timeout_or_cancel"))
+    );
+}
+
 /// RateLimit mock: first `fail_attempts` calls return RateLimit, then Ok(Done)
 struct RateLimitProvider {
     call_count: AtomicUsize,

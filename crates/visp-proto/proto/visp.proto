@@ -244,6 +244,8 @@ message ServerMessage {
         ImageBlock image_block = 11;      // LLM 输出的图片
         ImageError image_error = 12;      // 图片处理失败
         UsageDelta usage_delta = 13;      // LLM token 增量（实时速率展示）
+        UserQueryNotice user_query_notice = 14;        // 回放：模型提出过的 UserQuery（只读展示，不弹交互框）
+        ApprovalDecisionNotice approval_decision = 15; // 回放：工具审批决策（只读展示）
     }
 }
 
@@ -358,6 +360,32 @@ message UsageDelta {
     uint32 cache_creation_input_tokens = 3;
     // 本次增量中从缓存读取的 token 数。
     uint32 cache_read_input_tokens = 4;
+    string session_id = 5;
+}
+
+// 回放：模型曾经提出过的 UserQuery（只读展示，不弹交互框）。
+// 实时对话路径不发此帧——实时 UI 已有本地回显；仅在 session 历史回放时发送。
+message UserQueryNotice {
+    // 模型当时的提问文本。
+    string message = 1;
+    // 模型给出的可选项列表（空表示自由输入）。
+    repeated string options = 2;
+    // 是否允许用户输入自定义答案。
+    bool allow_other = 3;
+    string session_id = 4;
+}
+
+// 回放：一次工具审批的最终决策（只读展示）。
+// 实时对话路径不发此帧；仅在 session 历史回放时发送。
+message ApprovalDecisionNotice {
+    // 触发审批的工具名。
+    string tool_name = 1;
+    // 对应的工具调用 ID，用于与回放的 ToolResult 关联。
+    string tool_call_id = 2;
+    // 最终决策：approve | deny | always_allow。
+    string decision = 3;
+    // 补充说明（如 timeout_or_cancel），无则为空。
+    string detail = 4;
     string session_id = 5;
 }
 

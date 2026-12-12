@@ -13,6 +13,7 @@ use tonic::{Request, Response, Status, Streaming};
 use visp_codegraph::CodeGraph;
 use visp_core::{
     agent::{AgentConfig, AgentEvent, UserQueryResult},
+    approval::ApprovalRecord,
     bus::BusEvent,
     context::ContextTrimmer,
     message::{Message, MessageType, Role, estimate_message_tokens},
@@ -815,6 +816,9 @@ impl CoderDaemon for CoderDaemonService {
                         // ── Step 2: Replay full conversation history ──
                         // 父 tool_call_id → 子 session id：把历史 agent 调用还原为 AgentCall。
                         let child_bindings = child_session_bindings(&session_mgr, &session_id);
+                        // 审批决策（按 tool_call_id 索引），回放 ToolResult 前先发 notice。
+                        let approvals = approvals_by_call_id(&session_mgr, &session_id);
+                        let mut matched_approvals = std::collections::HashSet::new();
                         if let Ok(session) = session_mgr.get(&session_id) {
                             for msg in &session.history {
                                 match msg.role {
@@ -835,6 +839,12 @@ impl CoderDaemon for CoderDaemonService {
                                             if response_tx_inbound.send(Ok(td_msg)).await.is_err() {
                                                 break;
                                             }
+                                        }
+                                        // UserQuery 回放：紧跟普通文本之后，只读展示，不弹交互框。
+                                        if let Some(notice) = user_query_notice(msg, &session_id)
+                                            && response_tx_inbound.send(Ok(notice)).await.is_err()
+                                        {
+                                            break;
                                         }
                                         // Send tool calls
                                         if let Some(tool_calls) = &msg.tool_calls {
@@ -922,14 +932,28 @@ impl CoderDaemon for CoderDaemonService {
                                         }
                                     }
                                     Role::Tool => {
+                                        let call_id = msg.tool_call_id.clone().unwrap_or_default();
+                                        // 先发审批 notice，再发 ToolResult。
+                                        if !call_id.is_empty()
+                                            && let Some(rec) = approvals.get(&call_id)
+                                        {
+                                            matched_approvals.insert(call_id.clone());
+                                            if response_tx_inbound
+                                                .send(Ok(approval_decision_notice(
+                                                    rec,
+                                                    &session_id,
+                                                )))
+                                                .await
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
                                         let tr_msg = proto::ServerMessage {
                                             payload: Some(
                                                 proto::server_message::Payload::ToolResult(
                                                     proto::ToolResult {
-                                                        call_id: msg
-                                                            .tool_call_id
-                                                            .clone()
-                                                            .unwrap_or_default(),
+                                                        call_id,
                                                         tool_name: String::new(),
                                                         content: msg.content.clone(),
                                                         is_error: msg
@@ -965,6 +989,28 @@ impl CoderDaemon for CoderDaemonService {
                                 }
                             }
 
+                            // 补发没有匹配到 ToolResult 的审批决策（如工具被取消、结果未落库）。
+                            // 全量回放，按 (created_at, tool_call_id) 排序保证确定性。
+                            let mut leftovers: Vec<&ApprovalRecord> = approvals
+                                .iter()
+                                .filter(|(call_id, _)| !matched_approvals.contains(*call_id))
+                                .map(|(_, rec)| rec)
+                                .collect();
+                            leftovers.sort_by(|a, b| {
+                                a.created_at
+                                    .cmp(&b.created_at)
+                                    .then_with(|| a.tool_call_id.cmp(&b.tool_call_id))
+                            });
+                            for rec in leftovers {
+                                if response_tx_inbound
+                                    .send(Ok(approval_decision_notice(rec, &session_id)))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+
                             // Send Done to flush streaming text
                             let done_msg = proto::ServerMessage {
                                 payload: Some(proto::server_message::Payload::Done(proto::Done {
@@ -997,10 +1043,13 @@ impl CoderDaemon for CoderDaemonService {
                             for child_session in limited {
                                 let child_bindings =
                                     child_session_bindings(&session_mgr, &child_session.id);
+                                let child_approvals =
+                                    approvals_by_call_id(&session_mgr, &child_session.id);
                                 if replay_session_history_with_bindings(
                                     &response_tx_inbound,
                                     child_session,
                                     &child_bindings,
+                                    &child_approvals,
                                 )
                                 .await
                                 .is_err()
@@ -1636,7 +1685,8 @@ async fn replay_target_session(
         .unwrap()
         .note_replayed(&session_id, upto, Instant::now());
     let bindings = child_session_bindings(session_mgr, &session_id);
-    if replay_session_history_from(response_tx, &session, from, &bindings)
+    let approvals = approvals_by_call_id(session_mgr, &session_id);
+    if replay_session_history_from(response_tx, &session, from, &bindings, &approvals)
         .await
         .is_err()
     {
@@ -2085,32 +2135,85 @@ fn child_session_bindings(
         .collect()
 }
 
+/// 读取某 session 的审批决策并按 `tool_call_id` 建索引（用于回放时关联 ToolResult）。
+///
+/// 没有 `tool_call_id` 的记录无法关联到具体工具帧，直接弃用（回放时不展示）；
+/// 同一 `tool_call_id` 出现多条时后者覆盖前者（正常路径每个调用只记录一次）。
+fn approvals_by_call_id(
+    session_mgr: &SessionManager,
+    session_id: &str,
+) -> HashMap<String, ApprovalRecord> {
+    let mut map = HashMap::new();
+    for rec in session_mgr.list_approvals(session_id) {
+        if let Some(call_id) = rec.tool_call_id.clone() {
+            map.insert(call_id, rec);
+        }
+    }
+    map
+}
+
+/// 构造一条回放用的审批决策 notice。
+fn approval_decision_notice(rec: &ApprovalRecord, session_id: &str) -> proto::ServerMessage {
+    proto::ServerMessage {
+        payload: Some(proto::server_message::Payload::ApprovalDecision(
+            proto::ApprovalDecisionNotice {
+                tool_name: rec.tool_name.clone(),
+                tool_call_id: rec.tool_call_id.clone().unwrap_or_default(),
+                decision: rec.decision.as_str().to_string(),
+                detail: rec.detail.clone().unwrap_or_default(),
+                session_id: session_id.to_string(),
+            },
+        )),
+    }
+}
+
+/// 构造一条回放用的 UserQuery notice（只读展示，不弹交互框）。
+fn user_query_notice(msg: &Message, session_id: &str) -> Option<proto::ServerMessage> {
+    let info = msg.user_query.as_ref()?;
+    Some(proto::ServerMessage {
+        payload: Some(proto::server_message::Payload::UserQueryNotice(
+            proto::UserQueryNotice {
+                message: info.message.clone(),
+                options: info.options.clone(),
+                allow_other: info.allow_other,
+                session_id: session_id.to_string(),
+            },
+        )),
+    })
+}
+
 /// 回放单个 session 的历史（无子 session 绑定映射，agent 块降级为 ToolCall）。
 #[cfg(test)]
 async fn replay_session_history(
     response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
     session: &visp_core::session::Session,
 ) -> Result<(), ()> {
-    replay_session_history_with_bindings(response_tx, session, &HashMap::new()).await
+    replay_session_history_with_bindings(response_tx, session, &HashMap::new(), &HashMap::new())
+        .await
 }
 
-/// 回放单个 session 的历史作为只读帧，并携带子 session 绑定映射。
-/// 发送：StatusUpdate(view_only=true) → 消息帧 → Done
+/// 回放单个 session 的历史作为只读帧，并携带子 session 绑定映射与审批决策。
+/// 发送：StatusUpdate(view_only=true) → 消息帧（含 notice）→ Done
 async fn replay_session_history_with_bindings(
     response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
     session: &visp_core::session::Session,
     bindings: &HashMap<String, String>,
+    approvals: &HashMap<String, ApprovalRecord>,
 ) -> Result<(), ()> {
-    replay_session_history_from(response_tx, session, 0, bindings).await
+    replay_session_history_from(response_tx, session, 0, bindings, approvals).await
 }
 
 /// 从 `from` 下标起回放 session 历史的尾部（增量回放，避免重复已收帧）。
 /// 始终先发 StatusUpdate(view_only=true)，末尾发 Done；`from` 之前的消息跳过。
+///
+/// `approvals` 以 `tool_call_id` 为键：回放 ToolResult 前先发对应的
+/// `ApprovalDecisionNotice`；没有对应 ToolResult 的决策在末尾补发（见函数尾部）。
 async fn replay_session_history_from(
     response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
     session: &visp_core::session::Session,
     from: usize,
     bindings: &HashMap<String, String>,
+    approvals: &HashMap<String, ApprovalRecord>,
 ) -> Result<(), ()> {
     let session_id = session.id.clone();
     let agent_name = session.agent_name.clone();
@@ -2141,7 +2244,27 @@ async fn replay_session_history_from(
         }
     }
 
-    // 回放历史：Assistant→TextDelta(+ToolCall)，Tool→ToolResult，User→跳过
+    // 本回放窗口内出现过的 tool_call_id（用于判断末尾补发的审批是否属于窗口）。
+    let window_call_ids: std::collections::HashSet<String> = session
+        .history
+        .iter()
+        .skip(from)
+        .flat_map(|m| {
+            let mut ids: Vec<String> = Vec::new();
+            if let Some(id) = &m.tool_call_id {
+                ids.push(id.clone());
+            }
+            if let Some(tcs) = &m.tool_calls {
+                ids.extend(tcs.iter().map(|tc| tc.id.clone()));
+            }
+            ids
+        })
+        .collect();
+
+    // 已随 ToolResult 发出的审批，避免末尾重复补发。
+    let mut matched_approvals: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 回放历史：Assistant→TextDelta(+UserQueryNotice+ToolCall)，Tool→ToolResult，User→跳过
     for msg in session.history.iter().skip(from) {
         match msg.role {
             Role::Assistant => {
@@ -2159,6 +2282,12 @@ async fn replay_session_history_from(
                     if response_tx.send(Ok(td_msg)).await.is_err() {
                         return Err(());
                     }
+                }
+                // UserQuery 回放：紧跟普通文本之后，只读展示，不弹交互框。
+                if let Some(notice) = user_query_notice(msg, &session_id)
+                    && response_tx.send(Ok(notice)).await.is_err()
+                {
+                    return Err(());
                 }
                 // Tool calls
                 if let Some(tool_calls) = &msg.tool_calls {
@@ -2204,10 +2333,24 @@ async fn replay_session_history_from(
                 }
             }
             Role::Tool => {
+                let call_id = msg.tool_call_id.clone().unwrap_or_default();
+                // 先发审批 notice，再发 ToolResult，保证展示上“决策 → 结果”的顺序。
+                if !call_id.is_empty()
+                    && let Some(rec) = approvals.get(&call_id)
+                {
+                    matched_approvals.insert(call_id.clone());
+                    if response_tx
+                        .send(Ok(approval_decision_notice(rec, &session_id)))
+                        .await
+                        .is_err()
+                    {
+                        return Err(());
+                    }
+                }
                 let tr_msg = proto::ServerMessage {
                     payload: Some(proto::server_message::Payload::ToolResult(
                         proto::ToolResult {
-                            call_id: msg.tool_call_id.clone().unwrap_or_default(),
+                            call_id,
                             tool_name: String::new(),
                             content: msg.content.clone(),
                             is_error: msg
@@ -2236,6 +2379,30 @@ async fn replay_session_history_from(
                 }
             }
             _ => {}
+        }
+    }
+
+    // 补发没有匹配到 ToolResult 的审批决策（如 tool 执行被取消、结果未落库）。
+    // 全量回放（from == 0）补发全部未匹配项；增量回放只补发属于本窗口的，
+    // 避免把已回放过的旧 notice 再发一遍。按 (created_at, tool_call_id) 排序保证确定性。
+    let mut leftovers: Vec<&ApprovalRecord> = approvals
+        .iter()
+        .filter(|(call_id, _)| !matched_approvals.contains(*call_id))
+        .filter(|(call_id, _)| from == 0 || window_call_ids.contains(*call_id))
+        .map(|(_, rec)| rec)
+        .collect();
+    leftovers.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.tool_call_id.cmp(&b.tool_call_id))
+    });
+    for rec in leftovers {
+        if response_tx
+            .send(Ok(approval_decision_notice(rec, &session_id)))
+            .await
+            .is_err()
+        {
+            return Err(());
         }
     }
 
