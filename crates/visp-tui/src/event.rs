@@ -811,6 +811,11 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                                 let q = app.confirm.take().unwrap();
                                 let text = app.textarea.lines().join("\n");
                                 app.textarea = AppState::new_textarea();
+                                // 在发送前回显自定义指令（与普通提问一致），
+                                // 保证用户块排在助手后续输出之前；空白内容不渲染。
+                                if !text.trim().is_empty() {
+                                    app.add_message(LineType::User, text.clone());
+                                }
                                 chat_handle.send_response(&q.query_id, -1, &text);
                             } else if !confirm.options.is_empty() {
                                 let opts_len = confirm.options.len();

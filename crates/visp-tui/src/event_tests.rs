@@ -997,3 +997,60 @@ async fn error_after_compact_resets_generating() {
         "错误帧后 generating 必须复位，否则门禁卡死"
     );
 }
+
+// ── UserQuery 选择 Other 后回显自定义指令 ───────────────────────
+
+/// 构造一个处于 Other 输入态的确认框（与 event.rs 中的分支一致）。
+fn make_other_confirm(query_id: &str) -> crate::app::ConfirmState {
+    crate::app::ConfirmState {
+        query_id: query_id.into(),
+        message: "请选择".into(),
+        options: vec!["A".into(), "B".into()],
+        selected_index: 2, // 指向 Other
+        other_active: true,
+    }
+}
+
+/// Other 提交非空文本后，应以 User 块回显该内容。
+#[tokio::test]
+async fn test_other_response_echoes_user_message() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.confirm = Some(make_other_confirm("q-1"));
+    let before = app.messages().len();
+
+    app.textarea = AppState::new_textarea();
+    app.textarea.insert_str("custom instruction");
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "提交后确认框应关闭");
+    let messages = app.messages();
+    let last = messages.last().expect("应新增用户块");
+    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(last.content, "custom instruction");
+    assert_eq!(messages.len(), before + 1, "只新增一个用户块");
+}
+
+/// Other 提交空白文本后，不应渲染空的 User 块。
+#[tokio::test]
+async fn test_other_response_blank_not_echoed() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.confirm = Some(make_other_confirm("q-2"));
+    let before = app.messages().len();
+
+    app.textarea = AppState::new_textarea();
+    app.textarea.insert_str("   ");
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "提交后确认框应关闭");
+    assert_eq!(app.messages().len(), before, "空白内容不应新增 User 块");
+}
