@@ -29,6 +29,8 @@ pub struct CompactionPolicy {
     pub target_ratio: f32,
     /// 保留的最近轮次（不被摘要覆盖）
     pub keep_recent_turns: usize,
+    /// 自动压缩的最小历史条数门槛（不含 `skip_context` 消息；`0` = 不设门槛）
+    pub min_messages: usize,
     /// 摘要输出 token 上限
     pub max_summary_tokens: u32,
     /// 摘要 LLM 调用超时（秒）
@@ -53,6 +55,7 @@ impl Default for CompactionPolicy {
             trigger_ratio: 0.75,
             target_ratio: 0.30,
             keep_recent_turns: 3,
+            min_messages: 6,
             max_summary_tokens: 2000,
             timeout_secs: 60,
             failure_cooldown_turns: 3,

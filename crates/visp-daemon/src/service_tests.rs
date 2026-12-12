@@ -4938,6 +4938,18 @@ fn status_text(frames: &[proto::ServerMessage]) -> Option<String> {
     })
 }
 
+fn status_texts(frames: &[proto::ServerMessage]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|frame| match &frame.payload {
+            Some(proto::server_message::Payload::StatusUpdate(status)) => {
+                Some(status.message.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn compact_idle_success_status_line() {
     let mgr = sqlite_manager();
@@ -4959,8 +4971,14 @@ async fn compact_idle_success_status_line() {
         .latest_checkpoint(&sid)
         .unwrap()
         .expect("checkpoint should be written");
+    let statuses = status_texts(&frames);
     assert_eq!(
-        status_text(&frames),
+        statuses.first().map(String::as_str),
+        Some("正在压缩上下文…"),
+        "a progress line must arrive before the summary request starts"
+    );
+    assert_eq!(
+        statuses.last().cloned(),
         Some(format!("已压缩 {} 条消息", checkpoint.up_to_index)),
         "transient status must report the covered message count"
     );
@@ -4989,8 +5007,13 @@ async fn compact_nothing_to_do() {
     tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
     let frames = collect_compact_frames(&mut inbound).await;
 
+    let statuses = status_texts(&frames);
     assert_eq!(
-        status_text(&frames),
+        statuses.first().map(String::as_str),
+        Some("正在压缩上下文…")
+    );
+    assert_eq!(
+        statuses.last().cloned(),
         Some("没有可压缩的历史".to_string()),
         "force compaction still reports the short-history path"
     );

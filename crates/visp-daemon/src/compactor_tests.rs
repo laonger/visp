@@ -167,6 +167,7 @@ fn policy() -> CompactionPolicy {
         trigger_ratio: 0.5,
         target_ratio: 0.3,
         keep_recent_turns: 2,
+        min_messages: 0,
         max_summary_tokens: 200,
         timeout_secs: 1,
         failure_cooldown_turns: 3,

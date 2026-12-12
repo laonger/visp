@@ -65,10 +65,16 @@ pub trait CompactionEcho: Send + Sync {
     }
     /// 已回显的三段文本快照（system/user 原文 + assistant 拼接正文）。
     fn transcript(&self) -> EchoTranscript;
+    /// 一行 transient 状态（如「正在自动压缩…」）。
+    ///
+    /// 默认不做事：手动 `/compact` 等路径已有自己的状态行。
+    async fn status(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// 发送失败只记 debug，不影响压缩主流程。
-fn log_echo_error(label: &str, result: Result<(), String>) {
+pub(crate) fn log_echo_error(label: &str, result: Result<(), String>) {
     if let Err(error) = result {
         tracing::debug!(label, %error, "compaction echo send failed");
     }
@@ -156,6 +162,7 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
         trigger_ratio: section.trigger_ratio,
         target_ratio: section.target_ratio,
         keep_recent_turns: section.keep_recent_turns,
+        min_messages: section.min_messages,
         max_summary_tokens: section.max_summary_tokens,
         timeout_secs: section.timeout_secs,
         failure_cooldown_turns: section.failure_cooldown_turns,

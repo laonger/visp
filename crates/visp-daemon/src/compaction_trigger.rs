@@ -28,7 +28,7 @@ use visp_core::session::SessionManager;
 
 use crate::compactor::{
     CompactionEcho, CompactionError, CompactionGuard, CompactionJob, EchoTranscript,
-    SUMMARY_LANGUAGE, run_compaction_with_echo,
+    SUMMARY_LANGUAGE, log_echo_error, run_compaction_with_echo,
 };
 
 /// 一次触发判定的量化结果（同时用于日志字段与测试断言）。
@@ -43,7 +43,14 @@ pub struct TriggerMeasurement {
     pub ratio: f32,
     /// 是否越过 `trigger_ratio` 触发线。
     pub over_trigger: bool,
+    /// 参与上下文的历史消息条数（不含 `skip_context`）。
+    pub messages: usize,
 }
+
+/// 自动压缩开始时的 transient 状态行（不落库、不进历史）。
+pub const STATUS_COMPACTING: &str = "上下文占用超过阈值，正在自动压缩…";
+/// 自动压缩失败时的 transient 状态行。
+pub const STATUS_FAILED: &str = "上下文自动压缩失败，本轮继续使用全量历史";
 
 /// 自动触发结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +59,8 @@ pub enum TriggerOutcome {
     Disabled,
     /// 未超过触发线。
     BelowTrigger,
+    /// 历史条数未达到 `min_messages` 门槛（会话太短，不压缩）。
+    TooFewMessages,
     /// 失败冷却窗口内，直接跳过。
     Cooldown,
     /// 会话级压缩互斥已被占用，跳过（不排队）。
@@ -108,6 +117,12 @@ pub fn measure_trigger(ctx: &AgentLoopContext, system_tokens: u64) -> TriggerMea
             .sum(),
     };
 
+    let messages = ctx
+        .history
+        .iter()
+        .filter(|message| !message.skip_context)
+        .count();
+
     let ratio = if available == 0 {
         if occupied > 0 { 1.0 } else { 0.0 }
     } else {
@@ -120,6 +135,7 @@ pub fn measure_trigger(ctx: &AgentLoopContext, system_tokens: u64) -> TriggerMea
         available,
         ratio,
         over_trigger,
+        messages,
     }
 }
 
@@ -198,6 +214,19 @@ pub async fn maybe_compact_at_turn_start_with_echo(
         return TriggerOutcome::BelowTrigger;
     }
 
+    // 会话太短时不值得压缩：即使 token 口径越线也跳过
+    // （`min_messages = 0` 表示不设门槛）。不进入冷却，也不计连续次数。
+    if measurement.messages < ctx.compaction.min_messages {
+        guard.record_below_trigger(&ctx.session_id);
+        tracing::debug!(
+            session_id = %measurement.session_id,
+            messages = measurement.messages,
+            min_messages = ctx.compaction.min_messages,
+            "compaction skipped: history below min_messages"
+        );
+        return TriggerOutcome::TooFewMessages;
+    }
+
     let turn = guard.begin_turn(&ctx.session_id, ctx.compaction.failure_cooldown_turns);
     if turn.cooldown_active {
         tracing::warn!(
@@ -241,6 +270,10 @@ pub async fn maybe_compact_at_turn_start_with_echo(
         cancel: &ctx.cancel_token,
         force: false,
     };
+    // 摘要调用可能耗时数十秒：先给用户一行进度提示（transient，不落库）。
+    if let Some(echo) = echo {
+        log_echo_error("status", echo.status(STATUS_COMPACTING).await);
+    }
     let result = run_compaction_with_echo(job, provider, store, echo).await;
 
     match result {
@@ -266,6 +299,10 @@ pub async fn maybe_compact_at_turn_start_with_echo(
                 output_tokens = checkpoint.output_tokens,
                 "compaction completed at turn start"
             );
+            if let Some(echo) = echo {
+                let status = format!("上下文已自动压缩：折叠 {covered} 条历史消息");
+                log_echo_error("status", echo.status(&status).await);
+            }
             if capped {
                 tracing::warn!(
                     session_id = %ctx.session_id,
@@ -293,6 +330,9 @@ pub async fn maybe_compact_at_turn_start_with_echo(
                 error = %error,
                 "compaction failed at turn start"
             );
+            if let Some(echo) = echo {
+                log_echo_error("status", echo.status(STATUS_FAILED).await);
+            }
             TriggerOutcome::Failed(error)
         }
     }

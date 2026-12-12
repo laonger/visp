@@ -158,6 +158,7 @@ fn policy() -> CompactionPolicy {
         trigger_ratio: 0.5,
         target_ratio: 0.3,
         keep_recent_turns: 2,
+        min_messages: 0,
         max_summary_tokens: 200,
         timeout_secs: 1,
         failure_cooldown_turns: 3,
@@ -630,6 +631,7 @@ async fn end_to_end_model_switch_recomputes_budget_keeps_checkpoint() {
     // 局部策略：keep_recent_turns=1，保证切回小窗口、history 增长后仍有切割点。
     let small_policy = CompactionPolicy {
         keep_recent_turns: 1,
+        min_messages: 0,
         ..policy()
     };
 

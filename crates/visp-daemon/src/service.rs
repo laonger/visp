@@ -2026,6 +2026,8 @@ async fn handle_compact_command(
         session_id,
         transcript: Mutex::new(EchoTranscript::default()),
     };
+    // 摘要调用可能耗时数十秒：先给一行进度提示（transient，不落库）。
+    send_compact_status(response_tx, session_id, "正在压缩上下文…".to_string()).await;
     let result = run_compaction_with_echo(
         job,
         provider.as_ref(),

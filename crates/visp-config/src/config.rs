@@ -668,6 +668,9 @@ fn merge_compaction_section(global: &mut CompactionSection, project: &Compaction
     if let Some(keep_recent_turns) = project.keep_recent_turns {
         global.keep_recent_turns = keep_recent_turns;
     }
+    if let Some(min_messages) = project.min_messages {
+        global.min_messages = min_messages;
+    }
     if let Some(max_summary_tokens) = project.max_summary_tokens {
         global.max_summary_tokens = max_summary_tokens;
     }
@@ -705,6 +708,7 @@ struct CompactionOverrides {
     target_ratio: Option<f32>,
     #[serde(default)]
     keep_recent_turns: Option<usize>,
+    min_messages: Option<usize>,
     #[serde(default)]
     max_summary_tokens: Option<u32>,
     #[serde(default)]
@@ -906,6 +910,11 @@ pub struct CompactionSection {
     /// 至少保留最近 N 个完整回合的原文。
     #[serde(default = "default_compaction_keep_recent_turns")]
     pub keep_recent_turns: usize,
+    /// 自动压缩的最小历史条数门槛（不含 `skip_context` 消息）：
+    /// 历史条数不足时即使超过触发线也不压缩，避免极短会话反复压缩。
+    /// `0` = 不设门槛。
+    #[serde(default = "default_compaction_min_messages")]
+    pub min_messages: usize,
     /// 摘要正文 token 上限；超限视为输出不合格。
     #[serde(default = "default_compaction_max_summary_tokens")]
     pub max_summary_tokens: u32,
@@ -940,6 +949,7 @@ impl Default for CompactionSection {
             trigger_ratio: default_compaction_trigger_ratio(),
             target_ratio: default_compaction_target_ratio(),
             keep_recent_turns: default_compaction_keep_recent_turns(),
+            min_messages: default_compaction_min_messages(),
             max_summary_tokens: default_compaction_max_summary_tokens(),
             timeout_secs: default_compaction_timeout_secs(),
             failure_cooldown_turns: default_compaction_failure_cooldown_turns(),
@@ -966,6 +976,10 @@ fn default_compaction_target_ratio() -> f32 {
 
 fn default_compaction_keep_recent_turns() -> usize {
     3
+}
+
+fn default_compaction_min_messages() -> usize {
+    6
 }
 
 fn default_compaction_max_summary_tokens() -> u32 {
@@ -5649,6 +5663,7 @@ mod tests_compaction {
         assert_eq!(config.compaction.trigger_ratio, 0.75);
         assert_eq!(config.compaction.target_ratio, 0.30);
         assert_eq!(config.compaction.keep_recent_turns, 3);
+        assert_eq!(config.compaction.min_messages, 6);
         assert_eq!(config.compaction.max_summary_tokens, 2000);
         assert_eq!(config.compaction.timeout_secs, 60);
         assert_eq!(config.compaction.failure_cooldown_turns, 3);
@@ -5716,6 +5731,20 @@ mod tests_compaction {
             global.failure_cooldown_turns,
             CompactionSection::default().failure_cooldown_turns
         );
+    }
+
+    #[test]
+    fn project_overrides_min_messages() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "[compaction]\nmin_messages = 0").unwrap();
+
+        let mut global = CompactionSection::default();
+        let overrides = compaction_overrides(file.path()).expect("project declares [compaction]");
+        merge_compaction_section(&mut global, &overrides);
+
+        assert_eq!(global.min_messages, 0, "0 表示不设门槛，必须生效");
+        // 未声明字段保持默认
+        assert_eq!(global.keep_recent_turns, 3);
     }
 
     #[test]

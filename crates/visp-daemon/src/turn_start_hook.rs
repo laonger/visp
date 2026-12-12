@@ -85,6 +85,11 @@ impl CompactionEcho for BusEcho {
     fn transcript(&self) -> EchoTranscript {
         self.transcript.lock().unwrap().clone()
     }
+
+    async fn status(&self, text: &str) -> Result<(), String> {
+        self.publish(AgentEvent::StatusUpdate(text.to_string()));
+        Ok(())
+    }
 }
 
 /// daemon 侧的回合起点钩子。
@@ -172,7 +177,9 @@ impl TurnStartHook for DaemonTurnStartHook {
         .await;
 
         match &outcome {
-            TriggerOutcome::BelowTrigger | TriggerOutcome::Disabled => {
+            TriggerOutcome::BelowTrigger
+            | TriggerOutcome::Disabled
+            | TriggerOutcome::TooFewMessages => {
                 tracing::debug!(
                     session_id = %ctx.session_id,
                     ?outcome,
@@ -247,6 +254,7 @@ mod tests {
             trigger_ratio: 0.42,
             target_ratio: 0.13,
             keep_recent_turns: 7,
+            min_messages: 0,
             max_summary_tokens: 123,
             timeout_secs: 9,
             failure_cooldown_turns: 5,

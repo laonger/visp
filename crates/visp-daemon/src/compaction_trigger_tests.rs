@@ -164,6 +164,7 @@ fn policy() -> CompactionPolicy {
         trigger_ratio: 0.5,
         target_ratio: 0.3,
         keep_recent_turns: 2,
+        min_messages: 0,
         max_summary_tokens: 200,
         timeout_secs: 1,
         failure_cooldown_turns: 3,
@@ -223,6 +224,43 @@ async fn below_trigger_skips() {
     assert_eq!(provider.calls(), 0, "below trigger must not call provider");
     assert!(ctx.checkpoint.is_none());
     assert!(store.list_checkpoints("sess-trigger").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn min_messages_gate_skips_short_history() {
+    let mut ctx = test_ctx(turn_history(6), config(), policy());
+    // token 口径已越线，但 12 条消息 < 20 → 会话太短，不压缩。
+    let mut gate = policy();
+    gate.min_messages = 20;
+    ctx.compaction = gate;
+
+    let provider = RecordingProvider::new(vec![]);
+    let store = MemoryStore::default();
+    let guard = CompactionGuard::new();
+
+    let outcome =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &store, &template(), Some(0), &guard)
+            .await;
+
+    assert_eq!(outcome, TriggerOutcome::TooFewMessages);
+    assert_eq!(
+        provider.calls(),
+        0,
+        "min_messages gate must not call provider"
+    );
+    assert!(ctx.checkpoint.is_none());
+    assert!(store.list_checkpoints("sess-trigger").unwrap().is_empty());
+
+    // 门槛不进入冷却/计数：调低门槛后同一会话立即可以压缩。
+    ctx.compaction.min_messages = 0;
+    let provider = RecordingProvider::new(vec![summary_script("short history compacted")]);
+    let outcome =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &store, &template(), Some(0), &guard)
+            .await;
+    assert!(
+        matches!(outcome, TriggerOutcome::Compacted { .. }),
+        "gate must not leave cooldown behind, got {outcome:?}"
+    );
 }
 
 #[tokio::test]

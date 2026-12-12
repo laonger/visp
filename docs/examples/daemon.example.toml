@@ -248,6 +248,10 @@ max_context_tokens = 128000
 # 须 >= 1，越界回退默认值 3
 # keep_recent_turns = 3
 
+# 会话短于 N 条消息时不做自动压缩（当前历史条数，含折叠后的按条计）
+# 0 = 不设门槛；默认 6 避免刚开聊就把几句对话折叠成摘要
+# min_messages = 6
+
 # 摘要正文 token 上限，按 provider 上报的输出 usage 校验；超限视为不合格
 # （provider 未上报 usage 时不校验，直接接受）
 # max_summary_tokens = 2000
