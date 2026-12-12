@@ -167,6 +167,7 @@ fn policy() -> CompactionPolicy {
         max_summary_tokens: 200,
         timeout_secs: 1,
         failure_cooldown_turns: 3,
+        max_consecutive_compactions: 3,
         summary_provider: None,
         summary_model: None,
         summary_max_context_tokens: 0,
@@ -422,4 +423,42 @@ async fn chained_compaction_includes_prev() {
         prompts[1].contains("FIRST-SUMMARY"),
         "second summary input must include the previous summary"
     );
+}
+
+/// 连续自动压缩达上限后，即使压缩完仍越触发线，下一回合起点也进入冷却，
+/// 不会每回合重复调用摘要模型。
+#[tokio::test]
+async fn consecutive_cap_prevents_repeated_compaction() {
+    // 每条消息 200 字符（51 token）：压缩到 keep_recent_turns 下限后
+    // 折叠视图（摘要 + 2 条原文 ≈ 114 token）仍高于触发线（available=150 → 75）。
+    let mut history = Vec::new();
+    for _ in 0..6 {
+        history.push(Message::user("u".repeat(200)));
+        history.push(Message::assistant("a".repeat(200)));
+    }
+    let capped_policy = CompactionPolicy {
+        max_consecutive_compactions: 1,
+        ..policy()
+    };
+    let mut ctx = test_ctx(history, config(), capped_policy);
+    let provider = RecordingProvider::new(vec![summary_script("compacted summary")]);
+    let store = MemoryStore::default();
+    let guard = CompactionGuard::new();
+    let template = template();
+
+    let first =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &store, &template, Some(0), &guard).await;
+    assert!(
+        matches!(first, TriggerOutcome::Compacted { .. }),
+        "expected Compacted, got {first:?}"
+    );
+    assert!(
+        measure_trigger(&ctx, 0).over_trigger,
+        "压缩后仍应高于触发线（用例前提）"
+    );
+
+    let second =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &store, &template, Some(0), &guard).await;
+    assert_eq!(second, TriggerOutcome::Cooldown);
+    assert_eq!(provider.calls(), 1, "冷却期内不得再次调用摘要模型");
 }

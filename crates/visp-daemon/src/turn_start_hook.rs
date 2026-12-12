@@ -250,6 +250,7 @@ mod tests {
             max_summary_tokens: 123,
             timeout_secs: 9,
             failure_cooldown_turns: 5,
+            max_consecutive_compactions: 3,
             summary_provider: None,
             summary_model: None,
             summary_max_context_tokens: 0,

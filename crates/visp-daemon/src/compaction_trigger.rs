@@ -9,6 +9,10 @@
 //! 阈值——剪裁在 `projected > available` 时动作，压缩在
 //! `projected > available × trigger_ratio` 时动作。
 //!
+//! 切割目标与触发线同基准（`available × target_ratio`）：压完必然落在触发线
+//! 之下。此外连续自动压缩次数受 `max_consecutive_compactions` 限制，达上限后
+//! 强制退避一个冷却周期，防止「压完仍越线 → 每回合重复压缩」的烧钱循环。
+//!
 //! 失败/冷却/互斥占用只记录 `tracing::warn!`，绝不阻断回合；无论成败都释放
 //! 会话级互斥锁。
 
@@ -55,6 +59,9 @@ pub enum TriggerOutcome {
     /// 超过触发线但没有可用切割点。
     NoCutPoint,
     /// 已成功压缩并更新 ctx。
+    ///
+    /// 达到 `max_consecutive_compactions` 连续上限时本次仍算成功（确实压过），
+    /// 但已置入冷却：下一次 `begin_turn` 会返回 `Cooldown`。
     Compacted {
         checkpoint: CompactionCheckpoint,
         /// 本次覆盖的消息条数（`up_to_index - 前序 up_to_index`）。
@@ -168,12 +175,14 @@ pub async fn maybe_compact_at_turn_start_with_echo(
     if let Some(tokens) = system_tokens {
         ctx.system_tokens_override = Some(tokens);
     }
+    // 触发判定与压切目标共用同一份 system 真值（同源 available）。
+    let effective_system_tokens = ctx.system_tokens_override.unwrap_or(0);
 
     if !ctx.compaction.enabled {
         return TriggerOutcome::Disabled;
     }
 
-    let measurement = measure_trigger(ctx, system_tokens.unwrap_or(0));
+    let measurement = measure_trigger(ctx, effective_system_tokens);
     tracing::debug!(
         session_id = %measurement.session_id,
         occupied = measurement.occupied,
@@ -184,6 +193,8 @@ pub async fn maybe_compact_at_turn_start_with_echo(
     );
 
     if !measurement.over_trigger {
+        // 未越线说明占用已回落：连续自动压缩计数从零开始。
+        guard.record_below_trigger(&ctx.session_id);
         return TriggerOutcome::BelowTrigger;
     }
 
@@ -223,6 +234,7 @@ pub async fn maybe_compact_at_turn_start_with_echo(
         session_id: &ctx.session_id,
         history: &ctx.history,
         session_config: &ctx.config,
+        system_tokens: effective_system_tokens,
         policy: &ctx.compaction,
         template,
         language: SUMMARY_LANGUAGE,
@@ -241,7 +253,11 @@ pub async fn maybe_compact_at_turn_start_with_echo(
             if let Some(echo) = echo {
                 persist_echo_messages(ctx, sessions, echo.transcript());
             }
-            guard.record_success(&ctx.session_id);
+            let capped = guard.record_auto_success(
+                &ctx.session_id,
+                turn.turn,
+                ctx.compaction.max_consecutive_compactions,
+            );
             tracing::info!(
                 session_id = %ctx.session_id,
                 up_to_index = checkpoint.up_to_index,
@@ -250,6 +266,16 @@ pub async fn maybe_compact_at_turn_start_with_echo(
                 output_tokens = checkpoint.output_tokens,
                 "compaction completed at turn start"
             );
+            if capped {
+                tracing::warn!(
+                    session_id = %ctx.session_id,
+                    up_to_index = checkpoint.up_to_index,
+                    covered,
+                    input_tokens = checkpoint.input_tokens,
+                    output_tokens = checkpoint.output_tokens,
+                    "compaction consecutive cap reached; entering cooldown"
+                );
+            }
             TriggerOutcome::Compacted {
                 checkpoint,
                 covered,

@@ -257,6 +257,10 @@ max_context_tokens = 128000
 # 连续失败后跳过的回合数（退避）
 # failure_cooldown_turns = 3
 
+# 连续自动压缩次数上限：达上限后退避一个 failure_cooldown_turns 周期；0 = 不限制
+# （手动 /compact 不计入）
+# max_consecutive_compactions = 3
+
 # 摘要不合格（超 max_summary_tokens 或空/异常输出）会重试 1 次，
 # 仍不合格则放弃本次压缩，并进入 failure_cooldown_turns 退避。
 # 压缩产物写入 session_checkpoint 表；DB 与内存历史始终保留全量原文，

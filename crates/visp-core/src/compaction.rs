@@ -35,6 +35,9 @@ pub struct CompactionPolicy {
     pub timeout_secs: u64,
     /// 压缩失败后的冷却轮次
     pub failure_cooldown_turns: u32,
+    /// 连续自动压缩次数上限：连续成功达该次数后退避一个
+    /// `failure_cooldown_turns` 周期（`0` = 不限制；手动 `/compact` 不计入）
+    pub max_consecutive_compactions: u32,
     /// 摘要专用 provider（`None` = 沿用会话 provider）
     pub summary_provider: Option<String>,
     /// 摘要专用模型（`None` = 沿用会话模型）
@@ -53,6 +56,7 @@ impl Default for CompactionPolicy {
             max_summary_tokens: 2000,
             timeout_secs: 60,
             failure_cooldown_turns: 3,
+            max_consecutive_compactions: 3,
             summary_provider: None,
             summary_model: None,
             summary_max_context_tokens: 0,

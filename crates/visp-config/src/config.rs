@@ -677,6 +677,9 @@ fn merge_compaction_section(global: &mut CompactionSection, project: &Compaction
     if let Some(failure_cooldown_turns) = project.failure_cooldown_turns {
         global.failure_cooldown_turns = failure_cooldown_turns;
     }
+    if let Some(max_consecutive_compactions) = project.max_consecutive_compactions {
+        global.max_consecutive_compactions = max_consecutive_compactions;
+    }
     if let Some(ref summary_provider) = project.summary_provider {
         global.summary_provider = Some(summary_provider.clone());
     }
@@ -708,6 +711,8 @@ struct CompactionOverrides {
     timeout_secs: Option<u64>,
     #[serde(default)]
     failure_cooldown_turns: Option<u32>,
+    #[serde(default)]
+    max_consecutive_compactions: Option<u32>,
     #[serde(default)]
     summary_provider: Option<String>,
     #[serde(default)]
@@ -910,6 +915,10 @@ pub struct CompactionSection {
     /// 连续失败后跳过的回合数（退避）。
     #[serde(default = "default_compaction_failure_cooldown_turns")]
     pub failure_cooldown_turns: u32,
+    /// 连续自动压缩次数上限，达上限后退避一个 `failure_cooldown_turns` 周期；
+    /// `0` = 不限制（手动 `/compact` 不计入）。
+    #[serde(default = "default_compaction_max_consecutive_compactions")]
+    pub max_consecutive_compactions: u32,
     /// 摘要模型 provider；缺省跟随会话 provider。
     #[serde(default)]
     pub summary_provider: Option<String>,
@@ -934,6 +943,7 @@ impl Default for CompactionSection {
             max_summary_tokens: default_compaction_max_summary_tokens(),
             timeout_secs: default_compaction_timeout_secs(),
             failure_cooldown_turns: default_compaction_failure_cooldown_turns(),
+            max_consecutive_compactions: default_compaction_max_consecutive_compactions(),
             summary_provider: None,
             summary_model: None,
             summary_max_context_tokens: 0,
@@ -967,6 +977,10 @@ fn default_compaction_timeout_secs() -> u64 {
 }
 
 fn default_compaction_failure_cooldown_turns() -> u32 {
+    3
+}
+
+fn default_compaction_max_consecutive_compactions() -> u32 {
     3
 }
 
@@ -5587,6 +5601,7 @@ mod tests_compaction {
         assert_eq!(config.compaction.max_summary_tokens, 2000);
         assert_eq!(config.compaction.timeout_secs, 60);
         assert_eq!(config.compaction.failure_cooldown_turns, 3);
+        assert_eq!(config.compaction.max_consecutive_compactions, 3);
         assert_eq!(config.compaction.summary_max_context_tokens, 0);
 
         // Default 实现与 serde 缺省保持一致
@@ -5633,6 +5648,37 @@ mod tests_compaction {
             CompactionSection::default().target_ratio
         );
         assert!(global.enabled);
+    }
+
+    #[test]
+    fn project_overrides_max_consecutive_compactions() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "[compaction]\nmax_consecutive_compactions = 7").unwrap();
+
+        let mut global = CompactionSection::default();
+        let overrides = compaction_overrides(file.path()).expect("project declares [compaction]");
+        merge_compaction_section(&mut global, &overrides);
+
+        assert_eq!(global.max_consecutive_compactions, 7);
+        // 其余字段仍保留默认值
+        assert_eq!(
+            global.failure_cooldown_turns,
+            CompactionSection::default().failure_cooldown_turns
+        );
+    }
+
+    #[test]
+    fn zero_max_consecutive_compactions_is_valid() {
+        // 0 = 不限制：合法且不产生 warning
+        let section: CompactionSection = toml::from_str("max_consecutive_compactions = 0").unwrap();
+        assert_eq!(section.max_consecutive_compactions, 0);
+        assert!(validate_compaction_section(&section).unwrap().is_empty());
+
+        let unlimited = CompactionSection {
+            max_consecutive_compactions: 0,
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&unlimited).unwrap().is_empty());
     }
 
     #[test]

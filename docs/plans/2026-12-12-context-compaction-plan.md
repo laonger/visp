@@ -672,7 +672,7 @@ test(daemon): add context compaction acceptance coverage
 | # | 验收项 | 覆盖用例 |
 |---|---|---|
 | 1 | 200 条消息触发自动压缩，发送内容 = 摘要 + 尾部 | `end_to_end_two_hundred_messages_trigger_and_shrink`（100 turn = 200 条，occupied 2200 / available 2400 → `Compacted`，折叠视图首条为 `SUMMARY_PREFIX`） |
-| 2 | 压缩后 occupied 显著低于 target 线 | 同上：2200 → 896（target 线 900；折叠视图 = 摘要 + 80 条尾部） |
+| 2 | 压缩后 occupied 落在 target 线内 | 同上：2200 → 720（target 线 = available×0.3 = 720；折叠视图 = 摘要 + 64 条尾部，Wave 8 起与触发线同基准） |
 | 3 | 重启 resume 仍为折叠视图，TUI 回放全量 | `end_to_end_compaction_persists_and_restores_next_turn`（重开 `SqliteSessionStore` 后 `ctx.checkpoint` 恢复、`history.len()` 不变） |
 | 4 | `/compact` 成功/忙碌/无内容/失败四条路径与门禁复位 | `service_tests`：`compact_idle_success_status_line` / `compact_busy_rejected` / `compact_double_rejected` / `compact_nothing_to_do` / `compact_failure_error_frame` / `compact_transient_line_not_persisted` |
 | 5 | 切割点永不拆 tool 配对 | `visp-context::compaction::cut_tests`：`never_splits_tool_pair` + 确定性 LCG 随机历史（`cut_tests.rs:56`，自实现 LCG 避免新增 proptest 依赖）+ `cut_on_turn_boundary` / `respects_prev_up_to` / `expands_when_insufficient` |
@@ -684,12 +684,19 @@ test(daemon): add context compaction acceptance coverage
 
 实测偏差（按实现行为记录，未放宽断言）：
 
-- 折叠视图条数不是固定 5 条：`select_cut_point` 的 `target_tokens = max_context_tokens × target_ratio`（3000×0.3=900），取最早满足「尾部 ≤ 900」的回合边界 → `up_to_index=120`，折叠视图 81 条。`keep_recent_turns=2` 是最少保留量，不是压缩终止条件。
-- 压缩后占用 = 896（尾部 880 + 摘要伪消息 16），并非 `available × target_ratio`（720）；见下方基准不一致待办。
+- 折叠视图条数不是固定 5 条：`select_cut_point` 的 `target_tokens = available × target_ratio`（2400×0.3=720），取最早满足「尾部 ≤ 720」的回合边界 → `up_to_index=136`，折叠视图 65 条。`keep_recent_turns=2` 是最少保留量，不是压缩终止条件。（Wave 8 之前按窗口基准 900 → `up_to_index=120`、81 条。）
+- 压缩后占用 = 720（尾部 704 + 摘要伪消息 16），恰为 `available × target_ratio`（Wave 8 起与触发线同基准）。
 - 验收 7 切回小窗口后**需新增回合**才会再次越阈（压缩后占用 60 < 触发线 75），测试追加 3 个回合模拟真实续聊。
 - 链式摘要证据用「摘要输入含前序摘要正文」而非 `SUMMARY_PREFIX`：`render_summary_prompt` 通过 `{prev_summary}` 渲染正文，前缀只在折叠视图拼接。
 
+### ✅ Wave 8（2026-12-12：target 基准对齐 available + 连续压缩上限）
+
+- **target 基准对齐 available**：`CompactionJob` 新增 `system_tokens`（system prompt 真值），`run_compaction_with_echo` 的切割目标改为 `available × target_ratio`（`available = max_context - max_output - system_tokens`），与自动触发线同基准；`available == 0` 时退回窗口基准。自动触发路径与触发判定共用同一份 system 真值；手动 `/compact` 传 `system_tokens = 0`（拿不到快照真值，目标是偏大的保守值）。
+- **新增 `max_consecutive_compactions`**（默认 3，`0` = 不限制）：`CompactionSection` / `CompactionOverrides` / `CompactionPolicy` 全链路接通；`CompactionGuard::record_auto_success` 累计连续自动压缩成功次数，达上限置入一个 `failure_cooldown_turns` 冷却并清零；`record_below_trigger` 在未越线时清零计数。手动 `/compact` 不计入。
+- **新增防重复压缩回归测试**：`compaction_trigger_tests::consecutive_cap_prevents_repeated_compaction`（max=1，压缩后仍越线 → 第二次 `Cooldown`）；`compactor_tests::target_basis_aligns_with_available`、`consecutive_cap_enters_cooldown_and_below_trigger_resets`、`consecutive_cap_zero_means_unlimited`；`config.rs` 默认值/项目级覆盖/`0` 合法性用例。
+- 受 target 基准影响：`end_to_end_two_hundred_messages_trigger_and_shrink` 的切割点与折叠占用随之变化（old window target 900 → new available target 720），断言按新行为更新。
+
 **已知待办（设计稿有、代码未落）**
 
-1. `min_messages`（历史条数门槛）与 `max_consecutive_compactions`（连续压缩退避）未实现：`[compaction]` 与 `CompactionPolicy` 均无对应字段。前者目前由触发阈值 + `select_cut_point` 返回 `None`（无可压缩量）间接规避；后者缺失意味着「压缩 → 仍越阈 → 再压缩」的成功路径没有次数退避，仅 `CompactionGuard` 的失败冷却兜底。
-2. target 基准不一致：`crates/visp-daemon/src/compactor.rs:228` 用 `max_context_tokens × target_ratio`，`compaction_trigger` 用 `available × trigger_ratio`（`available` 已扣 output/system）。system prompt 较大时 target 线可能高于触发线，理论上会每回合重复压缩。建议统一为 `available × target_ratio`。
+1. `min_messages`（历史条数门槛）未实现：目前由触发阈值 + `select_cut_point` 返回 `None`（无可压缩量）间接规避。（`max_consecutive_compactions` 已于 Wave 8 实现。）
+2. ~~target 基准不一致~~：已于 Wave 8 统一为 `available × target_ratio`。

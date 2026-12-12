@@ -10,9 +10,10 @@ use futures::stream;
 use tokio_util::sync::CancellationToken;
 
 use visp_config::{LlmConfig, SummaryTemplate};
+use visp_context::compaction::{CutPolicy, fold_history, select_cut_point};
 use visp_core::compaction::{CheckpointStore, CompactionCheckpoint, CompactionPolicy};
 use visp_core::error::{LlmError, SessionError};
-use visp_core::message::{Message, ToolDefinition};
+use visp_core::message::{Message, ToolDefinition, estimate_message_tokens};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 use super::*;
@@ -169,6 +170,7 @@ fn policy() -> CompactionPolicy {
         max_summary_tokens: 200,
         timeout_secs: 1,
         failure_cooldown_turns: 3,
+        max_consecutive_compactions: 3,
         summary_provider: None,
         summary_model: None,
         summary_max_context_tokens: 0,
@@ -177,8 +179,13 @@ fn policy() -> CompactionPolicy {
 
 /// 6 个完整回合（user/assistant 各 40 字符），足以产生切割点。
 fn turn_history() -> Vec<Message> {
+    turns(6)
+}
+
+/// N 个完整回合（user/assistant 各 40 字符 → 每条 11 token）。
+fn turns(count: usize) -> Vec<Message> {
     let mut history = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..count {
         history.push(Message::user("u".repeat(40)));
         history.push(Message::assistant("a".repeat(40)));
     }
@@ -224,6 +231,7 @@ async fn run(
             session_id: "sess-1",
             history,
             session_config: config,
+            system_tokens: 1000,
             policy,
             template: &template(),
             language: SUMMARY_LANGUAGE,
@@ -342,6 +350,7 @@ async fn run_with_echo(
             session_id: "sess-1",
             history,
             session_config: &session_config(),
+            system_tokens: 1000,
             policy: &policy(),
             template: &template(),
             language: SUMMARY_LANGUAGE,
@@ -665,4 +674,124 @@ async fn explicit_summary_model_overrides() {
     let requests = provider.requests();
     assert_eq!(requests[0].model, "summary-model");
     assert_eq!(requests[0].provider.as_deref(), Some("summary-provider"));
+}
+
+/// 连续自动压缩达上限：本次返回 `true` 并置入冷却；未越线时计数清零。
+#[test]
+fn consecutive_cap_enters_cooldown_and_below_trigger_resets() {
+    let guard = CompactionGuard::new();
+    let session = "sess-cap";
+    let max = 3;
+
+    let first = guard.begin_turn(session, 2);
+    assert!(!first.cooldown_active);
+    assert!(!guard.record_auto_success(session, first.turn, max));
+    let second = guard.begin_turn(session, 2);
+    assert!(!guard.record_auto_success(session, second.turn, max));
+    assert_eq!(guard.consecutive_successes(session), 2);
+
+    let third = guard.begin_turn(session, 2);
+    assert!(
+        guard.record_auto_success(session, third.turn, max),
+        "第三次连续成功应触发上限"
+    );
+    assert_eq!(guard.consecutive_successes(session), 0, "达上限后计数清零");
+    assert!(
+        guard.begin_turn(session, 2).cooldown_active,
+        "达上限后用本次回合号进入冷却"
+    );
+
+    // 冷却期间未越线：计数保持 0。
+    guard.record_below_trigger(session);
+    assert_eq!(guard.consecutive_successes(session), 0);
+}
+
+/// `max_consecutive_compactions = 0` 表示不限制。
+#[test]
+fn consecutive_cap_zero_means_unlimited() {
+    let guard = CompactionGuard::new();
+    let mut turn = guard.begin_turn("sess-unlimited", 3);
+    for _ in 0..5 {
+        assert!(!guard.record_auto_success("sess-unlimited", turn.turn, 0));
+        turn = guard.begin_turn("sess-unlimited", 3);
+    }
+    assert!(!turn.cooldown_active);
+}
+
+/// 压缩目标线以 `available × target_ratio` 为基准，而非 `max_context × target_ratio`：
+/// 折叠更彻底，且折叠后占用落在 available 基准目标内。
+#[tokio::test]
+async fn target_basis_aligns_with_available() {
+    let config = LlmConfig {
+        model: "session-model".into(),
+        provider: Some("session-provider".into()),
+        max_context_tokens: 4000,
+        max_output_tokens: 600,
+        ..Default::default()
+    };
+    // available = 4000 - 600 - 1000 = 2400；target = 2400 × 0.3 = 720。
+    let system_tokens = 1000u64;
+    let available = 2400u64;
+    let history = turns(100); // 200 条 × 11 token = 2200
+    let provider = ScriptProvider::new(vec![summary_events("s")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let checkpoint = run_compaction(
+        CompactionJob {
+            session_id: "sess-1",
+            history: &history,
+            session_config: &config,
+            system_tokens,
+            policy: &policy(),
+            template: &template(),
+            language: SUMMARY_LANGUAGE,
+            cancel: &cancel,
+            force: false,
+        },
+        &provider,
+        &store,
+    )
+    .await
+    .expect("compaction succeeds")
+    .expect("cut point exists");
+
+    let target = (available as f64 * f64::from(policy().target_ratio)).round() as u64;
+    assert_eq!(target, 720);
+
+    // 旧窗口基准（4000 × 0.3 = 1200）会切得更少；新基准必须折得更彻底。
+    let current_tokens: u64 = history
+        .iter()
+        .map(|message| u64::from(message.estimated_tokens))
+        .sum();
+    let old_cut = select_cut_point(
+        &history,
+        0,
+        &CutPolicy {
+            keep_recent_turns: policy().keep_recent_turns,
+            target_tokens: (f64::from(config.max_context_tokens) * f64::from(policy().target_ratio))
+                .round() as u64,
+            current_tokens,
+            force: false,
+        },
+    )
+    .expect("old window basis also yields a cut");
+    assert!(
+        checkpoint.up_to_index > old_cut,
+        "available 基准应比窗口基准折叠更多：new={} old={}",
+        checkpoint.up_to_index,
+        old_cut
+    );
+
+    // 折叠后占用 = 摘要伪消息 + 尾部原文，须落在 available × target_ratio 内。
+    let folded = fold_history(&history, Some(&checkpoint));
+    let folded_tokens: u64 = folded
+        .messages
+        .iter()
+        .map(|message| u64::from(estimate_message_tokens(message)))
+        .sum();
+    assert!(
+        folded_tokens <= target,
+        "折叠后占用 {folded_tokens} 须 ≤ available×target_ratio（{target}）"
+    );
 }

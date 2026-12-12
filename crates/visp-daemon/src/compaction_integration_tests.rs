@@ -161,6 +161,7 @@ fn policy() -> CompactionPolicy {
         max_summary_tokens: 200,
         timeout_secs: 1,
         failure_cooldown_turns: 3,
+        max_consecutive_compactions: 3,
         summary_provider: None,
         summary_model: None,
         summary_max_context_tokens: 0,
@@ -577,10 +578,10 @@ async fn end_to_end_two_hundred_messages_trigger_and_shrink() {
     // 发送视图 = 摘要伪消息 + 尾部原文。
     //
     // 本 harness 不跑真实首请求，`fold_history` 的结果就是该请求的 history。
-    // 切割点由 `select_cut_point` 决定：target = max_context × target_ratio
-    // = 3000 × 0.3 = 900；它取「最早使尾部 ≤ 900」的回合边界，
-    // 即 200 - cut 条 × 11 ≤ 900 → cut = 120，尾部 80 条。
-    // 故折叠视图 = 1 条摘要 + 80 条尾部原文 = 81 条（计划的 5 条仅在 target
+    // 切割点由 `select_cut_point` 决定：target = available × target_ratio
+    // = 2400 × 0.3 = 720（与触发线同基准）；它取「最早使尾部 ≤ 720」的回合
+    // 边界，即 (200 - cut) × 11 ≤ 720 → cut = 136，尾部 64 条。
+    // 故折叠视图 = 1 条摘要 + 64 条尾部原文 = 65 条（计划的 5 条仅在 target
     // 收紧到 ≈44~65 token 时出现，本窗口下不成立）。
     let folded = fold_history(&ctx.history, ctx.checkpoint.as_ref());
     let first = folded.messages.first().expect("folded view non-empty");
@@ -589,27 +590,21 @@ async fn end_to_end_two_hundred_messages_trigger_and_shrink() {
         "首条应为摘要伪消息：{}",
         first.content
     );
-    assert_eq!(checkpoint.up_to_index, 120);
+    assert_eq!(checkpoint.up_to_index, 136);
     assert_eq!(folded.messages.len(), 1 + (200 - checkpoint.up_to_index));
-    assert!(folded.messages.len() == 81);
+    assert!(folded.messages.len() == 65);
     assert!(
         folded.messages.len() * 2 < ctx.history.len(),
         "折叠视图须远小于 200 条全量：{}",
         folded.messages.len()
     );
 
-    // 压缩后：available 不变，占用 ≈ 尾部 880 + 摘要伪消息 16 = 896。
-    // 注意：实现里 target 线按 `max_context × target_ratio`（900）判定，
-    // 而不是 `available × 0.3`（720），故这里以 900 为基准断言。
+    // 压缩后：available 不变，占用 = 尾部 704 + 摘要伪消息 16 = 720，
+    // 恰好落在 target 线（available × 0.3 = 720）上，低于触发线（1200）。
     let after = measure_trigger(&ctx, 100);
     assert_eq!(after.available, before.available);
     assert!(!after.over_trigger, "折叠后应低于触发线");
-    assert_eq!(after.occupied, 896);
-    assert!(
-        after.occupied <= 900 + 64,
-        "占用应贴近 target 线（900）加上摘要开销：{}",
-        after.occupied
-    );
+    assert_eq!(after.occupied, 720, "折叠后占用 = available × target_ratio");
     assert!(
         after.occupied * 2 < before.occupied,
         "量级下降：{} → {}",

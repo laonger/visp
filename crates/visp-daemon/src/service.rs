@@ -1989,6 +1989,9 @@ async fn handle_compact_command(
         session_id,
         history: &session.history,
         session_config: &session.config,
+        // 手动压缩拿不到 system prompt 快照真值：不扣 system 预算，目标是保守值
+        // （偏大），不会因「压完仍越线」引发重复压缩。
+        system_tokens: 0,
         policy: &policy,
         template: &template,
         language: SUMMARY_LANGUAGE,

@@ -134,6 +134,9 @@ pub struct CompactionJob<'a> {
     pub history: &'a [Message],
     /// 会话 LLM 配置（提供默认 model / 上下文窗口）。
     pub session_config: &'a LlmConfig,
+    /// system prompt 真值 token 数；压缩目标基准与触发线同源，均相对
+    /// `available`（`max_context - max_output - system_tokens`）。
+    pub system_tokens: u64,
     /// 压缩策略。
     pub policy: &'a CompactionPolicy,
     /// 摘要模板。
@@ -156,9 +159,32 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
         max_summary_tokens: section.max_summary_tokens,
         timeout_secs: section.timeout_secs,
         failure_cooldown_turns: section.failure_cooldown_turns,
+        max_consecutive_compactions: section.max_consecutive_compactions,
         summary_provider: section.summary_provider.clone(),
         summary_model: section.summary_model.clone(),
         summary_max_context_tokens: section.summary_max_context_tokens,
+    }
+}
+
+/// 压缩目标线（token）：与自动触发线同基准，取 `available × target_ratio`。
+///
+/// `available` 已扣除 output 预留与 system prompt 真值，故压缩后的目标占用低于
+/// 触发线（`available × trigger_ratio`），不会出现「压完仍越线 → 下一回合立刻
+/// 再压」的重复摘要调用。
+fn target_tokens_from_available(
+    session_config: &LlmConfig,
+    policy: &CompactionPolicy,
+    system_tokens: u64,
+) -> u64 {
+    let available = u64::from(session_config.max_context_tokens)
+        .saturating_sub(u64::from(session_config.max_output_tokens))
+        .saturating_sub(system_tokens);
+    if available == 0 {
+        // 预算耗尽（异常配置）：退回窗口基准，避免 target=0 导致切到最前面。
+        (f64::from(session_config.max_context_tokens) * f64::from(policy.target_ratio)).round()
+            as u64
+    } else {
+        (available as f64 * f64::from(policy.target_ratio)).round() as u64
     }
 }
 
@@ -191,6 +217,7 @@ pub async fn run_compaction_with_echo(
         session_id,
         history,
         session_config,
+        system_tokens,
         policy,
         template,
         language,
@@ -225,9 +252,7 @@ pub async fn run_compaction_with_echo(
         .filter(|message| !message.skip_context)
         .map(|message| u64::from(message.estimated_tokens))
         .sum();
-    let target_tokens = (f64::from(session_config.max_context_tokens)
-        * f64::from(policy.target_ratio))
-    .round() as u64;
+    let target_tokens = target_tokens_from_available(session_config, policy, system_tokens);
 
     let cut = match select_cut_point(
         history,
@@ -472,6 +497,8 @@ struct TurnState {
     current_turn: u64,
     last_failure_turn: Option<u64>,
     consecutive_failures: u32,
+    /// 连续自动压缩成功次数（达上限即置入冷却并清零）。
+    consecutive_successes: u32,
 }
 
 /// 已持有的会话压缩锁（`drop` 即释放）。
@@ -552,6 +579,43 @@ impl CompactionGuard {
             state.last_failure_turn = None;
             state.consecutive_failures = 0;
         }
+    }
+
+    /// 记录一次自动压缩成功；返回是否触发连续次数上限（`true` 时本次已置入冷却）。
+    ///
+    /// `max_consecutive == 0` 表示不限制，只累计计数。达到上限时用本次回合号作为
+    /// `last_failure_turn`，复用 [`Self::begin_turn`] 的失败冷却窗口，并把连续计数
+    /// 清零——冷却结束后的成功会重新从 1 开始累计。
+    pub fn record_auto_success(&self, session_id: &str, turn: u64, max_consecutive: u32) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let state = inner.turns.entry(session_id.to_string()).or_default();
+        state.last_failure_turn = None;
+        state.consecutive_successes = state.consecutive_successes.saturating_add(1);
+        if max_consecutive > 0 && state.consecutive_successes >= max_consecutive {
+            state.last_failure_turn = Some(turn);
+            state.consecutive_successes = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 本回合占用未越过触发线：连续成功计数清零（不触碰失败冷却状态）。
+    pub fn record_below_trigger(&self, session_id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(state) = inner.turns.get_mut(session_id) {
+            state.consecutive_successes = 0;
+        }
+    }
+
+    /// 连续成功次数（观测用）。
+    pub fn consecutive_successes(&self, session_id: &str) -> u32 {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .turns
+            .get(session_id)
+            .map(|state| state.consecutive_successes)
+            .unwrap_or(0)
     }
 
     /// 连续失败次数（观测用）。

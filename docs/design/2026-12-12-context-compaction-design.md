@@ -110,7 +110,7 @@ visp-daemon      （中改）手动压缩拦截与执行（复用 core 压缩例
 |---|---|---|
 | `enabled` | true | 总开关（关闭后 `/compact` 也不可用） |
 | `trigger_ratio` | 0.75 | 占用率超过 `available × trigger_ratio` 触发自动压缩 |
-| `target_ratio` | 0.30 | 压缩后期望占用率上限（切割点选择的校验目标；基准见 §3.2 待办） |
+| `target_ratio` | 0.30 | 压缩后期望占用率上限，基准为 `available × target_ratio`（与触发线同基准） |
 | `keep_recent_turns` | 3 | 至少保留最近 N 个完整回合原文（最少保留量，不是压缩终止条件） |
 | `min_messages` | 6（**未实现**） | 少于该条数不做自动压缩（避免小会话反复触发）；当前改由「触发阈值 + 切割点返回 `None`（无可压缩量）」间接规避 |
 | `max_summary_tokens` | 2000 | 摘要正文上限；超限视为输出不合格 |
@@ -118,7 +118,7 @@ visp-daemon      （中改）手动压缩拦截与执行（复用 core 压缩例
 | `summary_model` | 空（跟随会话 model） | 摘要模型；显式填写才覆盖（如换更便宜的模型） |
 | `timeout_secs` | 60 | 摘要 LLM 调用超时 |
 | `failure_cooldown_turns` | 3 | 连续失败后跳过的回合数（退避） |
-| `max_consecutive_compactions` | 3（**未实现**） | 连续自动压缩次数上限，达上限强制退避一个 cooldown 周期（防「压缩→仍超阈→再压缩」烧钱循环）；当前仅失败冷却，成功路径无次数退避 |
+| `max_consecutive_compactions` | 3 | 连续自动压缩次数上限，达上限强制退避一个 `failure_cooldown_turns` 周期（防「压缩→仍越线→再压缩」烧钱循环）；`0` = 不限制，手动 `/compact` 不计入 |
 | `summary_max_context_tokens` | 0（跟随会话模型） | 摘要模型的上下文窗口；`summary_model` 指向另一模型时必须显式配置，用于计算摘要输入上限；为 0 且显式指定了 `summary_model` 时回退为跟随会话模型窗口并 warning |
 
 配置加载校验（实现现状）：仅 `0 < target_ratio < trigger_ratio ≤ 1` 为硬校验，违反则拒绝启动；`summary_model` 有值而 `summary_max_context_tokens == 0` 记 warning 并回退跟随会话窗口；其余字段暂不做范围校验。
@@ -129,6 +129,7 @@ visp-daemon      （中改）手动压缩拦截与执行（复用 core 压缩例
 available = max_context_tokens − max_output_tokens − system_tokens
 occupied  = 锚点(真实 usage) + pending(追加量)；无锚点时 = 全量估算
 触发条件  = occupied > available × trigger_ratio
+压缩目标  = occupied' ≤ available × target_ratio
            （设计稿原含「历史条数 ≥ min_messages」门槛，当前实现未落该字段）
 ```
 
@@ -144,7 +145,9 @@ occupied  = 锚点(真实 usage) + pending(追加量)；无锚点时 = 全量估
 | `summary_model` 有值且 `summary_max_context_tokens == 0` | warning + 回退跟随会话窗口 | ✅ 同上 |
 | `keep_recent_turns >= 1` / `max_summary_tokens >= 256` / `timeout_secs > 0` / `failure_cooldown_turns <= 100` | 设计稿要求回退默认值 + warning | ❌ 未实现（按用户填写值直接使用） |
 
-**待办：target 基准不一致**。`select_cut_point` 以 `max_context_tokens × target_ratio` 为目标（窗口基准，`compactor.rs`），触发判定以 `available × trigger_ratio` 为基准（`available` 已扣 output/system token）。system prompt 较大时目标线可能高于触发线，理论上会导致每回合重复压缩；建议统一为 `available × target_ratio`。
+**target 基准（已统一）**：`select_cut_point` 的目标线取 `available × target_ratio`，与触发线 `available × trigger_ratio` 同基准（`available` 已扣 output/system token）。这样压缩后的占用必然低于触发线，不会出现「压完仍越线 → 下一回合立刻再压」的重复摘要调用。`available == 0`（异常配置：output + system 吃掉整个窗口）时退回窗口基准 `max_context_tokens × target_ratio`，避免 target=0 导致切到最前面。
+
+**连续自动压缩上限（已实现）**：`CompactionGuard` 按会话累计连续自动压缩成功次数，达到 `max_consecutive_compactions` 时用本次回合号置入一个 `failure_cooldown_turns` 长度的冷却并把计数清零；未越触发线的回合（`BelowTrigger`）同样把计数清零。手动 `/compact` 走 `record_success`，不计入该上限。
 
 **system_tokens 真值注入接口（实现契约）**：`TrimContext.system_tokens` 目前是 `PromptBuilder::build_with_ledger` 内部估算值（`prompt.rs:129`），调用方无法覆盖。本设计新增：
 
