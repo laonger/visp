@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 use std::path::Path;
+use visp_core::approval::ApprovalDecision;
 use visp_core::provider::LlmConfig;
 use visp_core::session::{Session, SessionStatus};
 
@@ -202,4 +203,28 @@ fn test_store_list_child_sessions() {
     let c2 = children.iter().find(|s| s.id == "schild2").unwrap();
     assert_eq!(c2.history.len(), 1);
     assert_eq!(c2.history[0].content, "response from child2");
+}
+
+#[test]
+fn test_store_approval_store_roundtrip() {
+    let mut store = setup();
+    store.create(sample_session("ap1")).unwrap();
+
+    let approval_store = store
+        .approval_store()
+        .expect("SqliteSessionStore 应支持审批审计");
+    approval_store
+        .insert_approval(&ApprovalRecord {
+            session_id: "ap1".to_string(),
+            tool_call_id: Some("call_1".to_string()),
+            tool_name: "bash".to_string(),
+            decision: ApprovalDecision::AlwaysAllow,
+            detail: None,
+            created_at: 0,
+        })
+        .unwrap();
+
+    let records = approval_store.list_approvals("ap1").unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].decision, ApprovalDecision::AlwaysAllow);
 }

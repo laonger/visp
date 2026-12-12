@@ -5,7 +5,7 @@ pub struct Migrator;
 
 impl Migrator {
     /// Current schema version (incremented on each migration).
-    pub const VERSION: i64 = 9;
+    pub const VERSION: i64 = 10;
 
     /// SQL to create the session table.
     const CREATE_SESSION: &'static str = r#"
@@ -52,7 +52,23 @@ impl Migrator {
             actual_cost           REAL,
             skip_context          INTEGER NOT NULL DEFAULT 0,
             images_json           TEXT,
+            user_query_json       TEXT,
             created_at            INTEGER NOT NULL
+        );
+    "#;
+
+    /// SQL to create the approval_decision audit table (v10).
+    ///
+    /// 审批决策独立于对话历史：不进入 prompt，也不影响 token 统计。
+    const CREATE_APPROVAL_DECISION: &'static str = r#"
+        CREATE TABLE IF NOT EXISTS approval_decision (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id   TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+            tool_call_id TEXT,
+            tool_name    TEXT NOT NULL,
+            decision     TEXT NOT NULL,          -- approve | deny | always_allow
+            detail       TEXT,                   -- 如 timeout / cancelled / 用户自定义输入
+            created_at   INTEGER NOT NULL
         );
     "#;
 
@@ -104,6 +120,7 @@ impl Migrator {
         "CREATE INDEX IF NOT EXISTS idx_session_updated ON session(updated_at);",
         "CREATE INDEX IF NOT EXISTS idx_session_parent_id ON session(parent_id);",
         "CREATE INDEX IF NOT EXISTS idx_checkpoint_session ON session_checkpoint(session_id, id);",
+        "CREATE INDEX IF NOT EXISTS idx_approval_decision_session ON approval_decision(session_id, id);",
     ];
 
     /// Run all pending migrations.
@@ -130,6 +147,9 @@ impl Migrator {
 
         // v7->v8: compaction checkpoint table
         conn.execute_batch(Self::CREATE_SESSION_CHECKPOINT)?;
+
+        // v9->v10: approval decision audit table
+        conn.execute_batch(Self::CREATE_APPROVAL_DECISION)?;
 
         // Ensure all columns exist (idempotent via pragma_table_info checks).
         // Runs unconditionally — not gated on current_version — to self-heal
@@ -224,6 +244,20 @@ impl Migrator {
                 .unwrap_or(false);
             if !has_column {
                 conn.execute_batch("ALTER TABLE message ADD COLUMN images_json TEXT;")?;
+            }
+        }
+
+        // v9->v10: user_query_json (message table) - 挂载 UserQuery 载荷，仅用于展示/重放
+        {
+            let has_column: bool = conn
+                .prepare(
+                    "SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='user_query_json'",
+                )
+                .and_then(|mut s| s.query_row([], |row| row.get::<_, i64>(0)))
+                .map(|c| c > 0)
+                .unwrap_or(false);
+            if !has_column {
+                conn.execute_batch("ALTER TABLE message ADD COLUMN user_query_json TEXT;")?;
             }
         }
 

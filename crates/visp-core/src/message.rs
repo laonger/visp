@@ -54,6 +54,22 @@ pub struct ImageData {
     pub mime_type: String,
 }
 
+/// UserQuery 弹窗的原始载荷（仅用于展示 / 重放还原）。
+///
+/// 挂载在触发该弹窗的 assistant 消息上，随消息一起持久化；不参与 prompt 组装，
+/// 也不计入 token 估算。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserQueryInfo {
+    /// 模型提出的问题文本
+    pub message: String,
+    /// 可选项列表（为空表示自由输入）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// 是否允许用户输入自定义答案
+    #[serde(default)]
+    pub allow_other: bool,
+}
+
 /// 对话中的一条消息
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Message {
@@ -113,6 +129,11 @@ pub struct Message {
     /// 用户附带的图片（多模态 vision 请求）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageData>,
+    /// 触发该 assistant 消息的 UserQuery 弹窗载荷。
+    ///
+    /// 仅用于展示 / 重放还原，不参与 prompt 组装，也不影响 token 估算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_query: Option<UserQueryInfo>,
 }
 
 impl Message {
@@ -139,6 +160,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         };
         msg.estimated_tokens = estimate_message_tokens(&msg);
         msg
@@ -167,6 +189,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         };
         msg.estimated_tokens = estimate_message_tokens(&msg);
         msg
@@ -206,6 +229,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         };
         msg.estimated_tokens = estimate_message_tokens(&msg);
         msg
@@ -243,6 +267,7 @@ impl Message {
             tool_result_duration_ms: duration_ms,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         };
         msg.estimated_tokens = estimate_message_tokens(&msg);
         msg
@@ -271,6 +296,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         }
     }
 
@@ -297,6 +323,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         }
     }
 
@@ -394,6 +421,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         }
     }
 
@@ -420,6 +448,7 @@ impl Message {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         }
     }
 

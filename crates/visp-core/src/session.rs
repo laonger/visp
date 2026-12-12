@@ -82,6 +82,11 @@ pub trait SessionStore: Send {
     fn checkpoint_store(&self) -> Option<&dyn crate::compaction::CheckpointStore> {
         None
     }
+
+    /// 返回该 store 的审批决策审计能力；不支持时返回 `None`（默认）。
+    fn approval_store(&self) -> Option<&dyn crate::approval::ApprovalDecisionStore> {
+        None
+    }
 }
 
 /// 内存会话存储
@@ -242,6 +247,9 @@ impl SessionStore for Box<dyn SessionStore> {
     }
     fn checkpoint_store(&self) -> Option<&dyn crate::compaction::CheckpointStore> {
         (**self).checkpoint_store()
+    }
+    fn approval_store(&self) -> Option<&dyn crate::approval::ApprovalDecisionStore> {
+        (**self).approval_store()
     }
 }
 
@@ -544,6 +552,23 @@ impl SessionManager {
         let mut session = store.get(session_id)?;
         session.approved_tools.insert(tool_name.to_string());
         store.update(session)
+    }
+
+    /// 记录一次工具审批决策到独立审计表（不进入对话历史）。
+    ///
+    /// 底层 `SessionStore` 若实现 `approval_store()`（如 SQLite），这里转发；
+    /// 不支持时返回明确错误。取锁后先取能力再调用，避免与 store 内部锁重复获取。
+    pub fn record_approval(
+        &self,
+        rec: crate::approval::ApprovalRecord,
+    ) -> Result<(), SessionError> {
+        let store = self.store.lock().unwrap();
+        match store.approval_store() {
+            Some(approval_store) => approval_store.insert_approval(&rec),
+            None => Err(SessionError::Other(
+                "session store does not support approval decisions".to_string(),
+            )),
+        }
     }
 }
 

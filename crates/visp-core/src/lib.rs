@@ -2,6 +2,7 @@ pub mod agent;
 pub mod agent_definition;
 pub mod agent_loop;
 pub mod agent_registry;
+pub mod approval;
 pub mod bus;
 pub mod compaction;
 pub mod context;
@@ -24,13 +25,14 @@ pub mod trace_context;
 mod compaction_tests;
 
 // Re-export 常用类型
+pub use approval::{ApprovalDecision, ApprovalDecisionStore, ApprovalRecord};
 pub use bus::{BusEvent, EventPublisher};
 pub use compaction::{
     CheckpointStore, CompactionCheckpoint, CompactionPolicy, FoldView, SUMMARY_PREFIX,
     boundary_fingerprint, fold_history, summary_pseudo_message,
 };
 pub use error::{CoreError, LlmError, SessionError};
-pub use message::{Message, MessageType, Role, ToolCallRequest, ToolDefinition};
+pub use message::{Message, MessageType, Role, ToolCallRequest, ToolDefinition, UserQueryInfo};
 pub use provider::{ChatEvent, LlmConfig, LlmProvider};
 pub use provider_metadata::ProviderMetadata;
 pub use tool::{Tool, ToolContext, ToolResult};

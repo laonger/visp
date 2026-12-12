@@ -43,6 +43,7 @@ fn test_migrate_creates_indexes() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let expected: Vec<&str> = vec![
+        "idx_approval_decision_session",
         "idx_checkpoint_session",
         "idx_message_session",
         "idx_message_session_role",
@@ -67,7 +68,7 @@ fn test_migrate_idempotent() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(count, 4);
+    assert_eq!(count, 5);
 }
 
 #[test]
@@ -743,4 +744,50 @@ fn unique_key_constraint() {
         }
         other => panic!("expected constraint violation, got {other:?}"),
     }
+}
+
+#[test]
+fn test_migrate_v9_to_v10_adds_user_query_and_approval() {
+    // 模拟 v9 库：尚无 user_query_json 列与 approval_decision 表。
+    let conn = setup_db();
+    conn.execute_batch(
+        "DROP TABLE approval_decision;
+         ALTER TABLE message DROP COLUMN user_query_json;
+         PRAGMA user_version = 9;",
+    )
+    .unwrap();
+
+    let has_column_before: bool = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='user_query_json'")
+        .and_then(|mut s| s.query_row([], |row| row.get::<_, i64>(0)))
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    assert!(!has_column_before, "user_query_json 在迁移前不应存在");
+
+    Migrator::run(&conn).unwrap();
+
+    // 新列与审计表均补齐
+    let has_column_after: bool = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='user_query_json'")
+        .and_then(|mut s| s.query_row([], |row| row.get::<_, i64>(0)))
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    assert!(has_column_after, "迁移后 user_query_json 列应存在");
+
+    let has_table: bool = conn
+        .prepare(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='approval_decision'",
+        )
+        .and_then(|mut s| s.query_row([], |row| row.get::<_, i64>(0)))
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    assert!(has_table, "迁移后 approval_decision 表应存在");
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, Migrator::VERSION);
+
+    // 重复迁移不报错（幂等）
+    Migrator::run(&conn).unwrap();
 }

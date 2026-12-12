@@ -1,11 +1,13 @@
 use std::sync::Mutex;
 
 use rusqlite::OptionalExtension;
+use visp_core::approval::{ApprovalDecisionStore, ApprovalRecord};
 use visp_core::compaction::{CheckpointStore, CompactionCheckpoint};
 use visp_core::error::SessionError;
 use visp_core::message::Message;
 use visp_core::session::{Session, SessionStore};
 
+use crate::approval_repo::ApprovalDecisionRepo;
 use crate::checkpoint_repo::CheckpointRepo;
 use crate::message_repo::MessageRepo;
 use crate::prompt_snapshot_repo::{PromptSnapshotRecord, PromptSnapshotRepo, UpsertOutcome};
@@ -121,6 +123,27 @@ impl CheckpointStore for SqliteSessionStore {
             .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
         CheckpointRepo::list(&conn, session_id)
             .map_err(|e| SessionError::Other(format!("List checkpoints failed: {e}")))
+    }
+}
+
+impl ApprovalDecisionStore for SqliteSessionStore {
+    fn insert_approval(&self, rec: &ApprovalRecord) -> Result<(), SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        ApprovalDecisionRepo::insert(&conn, rec)
+            .map(|_| ())
+            .map_err(|e| SessionError::Other(format!("Insert approval decision failed: {e}")))
+    }
+
+    fn list_approvals(&self, session_id: &str) -> Result<Vec<ApprovalRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        ApprovalDecisionRepo::list_by_session(&conn, session_id)
+            .map_err(|e| SessionError::Other(format!("List approval decisions failed: {e}")))
     }
 }
 
@@ -245,6 +268,11 @@ impl SessionStore for SqliteSessionStore {
 
     fn checkpoint_store(&self) -> Option<&dyn CheckpointStore> {
         // 同一 SQLite 连接同时承载 session 与 checkpoint，恢复时可直接读取。
+        Some(self)
+    }
+
+    fn approval_store(&self) -> Option<&dyn ApprovalDecisionStore> {
+        // 审批审计与 session 共用同一 SQLite 连接。
         Some(self)
     }
 }

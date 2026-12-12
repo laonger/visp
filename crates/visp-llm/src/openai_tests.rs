@@ -178,6 +178,7 @@ fn test_build_messages_with_extra_blocks() {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         },
     ];
     let result = build_openai_messages(&msgs);
@@ -464,6 +465,7 @@ fn test_extra_blocks_does_not_overwrite_reserved_fields() {
             tool_result_duration_ms: None,
             created_at: None,
             images: Vec::new(),
+            user_query: None,
         },
     ];
     let result = build_openai_messages(&msgs);

@@ -178,6 +178,7 @@ fn test_tool_calls_json_roundtrip() {
         tool_result_duration_ms: None,
         created_at: None,
         images: Vec::new(),
+        user_query: None,
     };
 
     MessageRepo::insert(&conn, "ses-tcj-1", &msg).unwrap();
@@ -223,6 +224,7 @@ fn test_tool_calls_json_empty_calls() {
         tool_result_duration_ms: None,
         created_at: None,
         images: Vec::new(),
+        user_query: None,
     };
 
     MessageRepo::insert(&conn, "ses-tcj-2", &msg).unwrap();
@@ -473,4 +475,60 @@ fn test_tool_result_without_tool_name_reads_none() {
     let loaded = MessageRepo::get_by_session(&conn, "ses-tn-2").unwrap();
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].tool_name, None);
+}
+
+#[test]
+fn test_user_query_roundtrip() {
+    let conn = setup();
+    insert_session(&conn, "ses-uq-1");
+
+    let mut msg = Message::assistant("请选择继续方式");
+    msg.user_query = Some(visp_core::message::UserQueryInfo {
+        message: "要执行哪个操作？".to_string(),
+        options: vec!["继续".to_string(), "取消".to_string()],
+        allow_other: true,
+    });
+    MessageRepo::insert(&conn, "ses-uq-1", &msg).unwrap();
+
+    let loaded = MessageRepo::get_by_session(&conn, "ses-uq-1").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].user_query, msg.user_query);
+}
+
+#[test]
+fn test_user_query_absent_reads_none() {
+    let conn = setup();
+    insert_session(&conn, "ses-uq-2");
+
+    MessageRepo::insert(&conn, "ses-uq-2", &Message::assistant("普通回复")).unwrap();
+
+    let loaded = MessageRepo::get_by_session(&conn, "ses-uq-2").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].user_query, None);
+}
+
+#[test]
+fn test_user_query_invalid_json_reads_none() {
+    let conn = setup();
+    insert_session(&conn, "ses-uq-3");
+
+    // 手工写入损坏的 JSON：整行仍能读出，user_query 退化为 None
+    conn.execute(
+        "INSERT INTO message (session_id, role, type, content, user_query_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            "ses-uq-3",
+            "assistant",
+            "text",
+            "damaged",
+            "{not json",
+            1700000000000_i64
+        ],
+    )
+    .unwrap();
+
+    let loaded = MessageRepo::get_by_session(&conn, "ses-uq-3").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].content, "damaged");
+    assert_eq!(loaded[0].user_query, None);
 }

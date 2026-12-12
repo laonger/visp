@@ -64,10 +64,14 @@ impl MessageRepo {
         } else {
             serde_json::to_string(&msg.images).ok()
         };
+        let user_query_json = msg
+            .user_query
+            .as_ref()
+            .and_then(|uq| serde_json::to_string(uq).ok());
 
         conn.execute(
-            "INSERT INTO message (session_id, role, type, content, tool_call_id, tool_name, tool_arguments, tool_calls_json, tool_result_is_error, tool_result_duration_ms, tool_call_count, estimated_tokens, extra_blocks, provider_metadata, actual_tokens_input, actual_tokens_output, actual_cache_read, actual_cache_write, actual_cost, skip_context, images_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            "INSERT INTO message (session_id, role, type, content, tool_call_id, tool_name, tool_arguments, tool_calls_json, tool_result_is_error, tool_result_duration_ms, tool_call_count, estimated_tokens, extra_blocks, provider_metadata, actual_tokens_input, actual_tokens_output, actual_cache_read, actual_cache_write, actual_cost, skip_context, images_json, user_query_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 session_id,
                 role_str,
@@ -90,6 +94,7 @@ impl MessageRepo {
                 msg.actual_cost,
                 msg.skip_context as i64,
                 images_json,
+                user_query_json,
                 now,
             ],
         )?;
@@ -99,7 +104,7 @@ impl MessageRepo {
     /// Get all messages for a session, ordered by id (insertion order).
     pub fn get_by_session(conn: &Connection, session_id: &str) -> Result<Vec<Message>> {
         let mut stmt = conn.prepare(
-            "SELECT id, role, type, content, tool_call_id, tool_name, tool_arguments, tool_calls_json, tool_result_is_error, tool_result_duration_ms, tool_call_count, estimated_tokens, extra_blocks, provider_metadata, actual_tokens_input, actual_tokens_output, actual_cache_read, actual_cache_write, actual_cost, skip_context, images_json, created_at
+            "SELECT id, role, type, content, tool_call_id, tool_name, tool_arguments, tool_calls_json, tool_result_is_error, tool_result_duration_ms, tool_call_count, estimated_tokens, extra_blocks, provider_metadata, actual_tokens_input, actual_tokens_output, actual_cache_read, actual_cache_write, actual_cost, skip_context, images_json, user_query_json, created_at
              FROM message WHERE session_id = ?1 ORDER BY id ASC",
         )?;
 
@@ -126,7 +131,8 @@ impl MessageRepo {
                 let actual_cost: Option<f64> = row.get(18)?;
                 let skip_context_int: i64 = row.get(19)?;
                 let images_json_str: Option<String> = row.get(20)?;
-                let created_at: Option<i64> = row.get(21)?;
+                let user_query_json_str: Option<String> = row.get(21)?;
+                let created_at: Option<i64> = row.get(22)?;
 
                 let role = match role_str.as_str() {
                     "user" => Role::User,
@@ -181,6 +187,21 @@ impl MessageRepo {
                     None
                 };
 
+                // 解析失败只影响展示/重放字段，不能让整行读取失败。
+                let user_query = user_query_json_str.as_deref().and_then(|s| {
+                    match serde_json::from_str::<visp_core::message::UserQueryInfo>(s) {
+                        Ok(info) => Some(info),
+                        Err(e) => {
+                            tracing::warn!(
+                                session_id = %session_id,
+                                error = %e,
+                                "解析 message.user_query_json 失败，按 None 处理"
+                            );
+                            None
+                        }
+                    }
+                });
+
                 Ok(Message {
                     role,
                     kind,
@@ -206,6 +227,7 @@ impl MessageRepo {
                         .as_deref()
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or_default(),
+                    user_query,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;

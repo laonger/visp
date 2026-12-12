@@ -350,6 +350,7 @@ fn test_session_manager_append_message() {
         tool_result_duration_ms: None,
         created_at: None,
         images: Vec::new(),
+        user_query: None,
     };
     manager.append_message(&session.id, msg.clone()).unwrap();
 
