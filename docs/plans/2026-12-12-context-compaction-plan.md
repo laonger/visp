@@ -656,6 +656,14 @@ test(daemon): add context compaction acceptance coverage
 - 8 门禁：`cargo build` / `clippy -D warnings` / `fmt --check` / `test --workspace` 全绿
 - 采纳偏差：`TurnStartHook` trait 已导出但 orchestrator 侧未使用其注册路径，实际触发点为 `compaction_trigger::maybe_compact_at_turn_start` 的显式调用；trait 保留给后续 reractor，文档注释已注明 `/reload` 不重建 Orchestrator（改 `[compaction]` 需重启）
 
+### ✅ Wave 6（2026-12-12：摘要交换回显与落库）
+
+- 手动 `/compact` 与回合起点自动压缩都会把摘要请求的三段内容发到发起回合的 Chat 流：system prompt 与 assistant 摘要增量复用 `TextDelta`（system 首行带 `── 摘要请求 · system ──` 标题），user 摘要输入复用 `UserMessage`；不修改 `.proto`
+- 自动压缩通过 `AgentLoopContext::event_publisher`（daemon 注入的事件总线出口）发布回显帧，`agent_name` 留空，仅进入当前会话流；手动路径直接写 `response_tx`
+- 压缩成功后把三段写成三条 `skip_context = true` 的历史消息（system/user/assistant），落库并与内存 history 保持一致；`skip_context` 保证永不进入后续请求、不参与占用统计与切割点选择，仅通过既有 session 回放路径显示（回放时 system 段补展示标题）
+- 回显失败（sink 关闭 / 发送错误 / 落库失败）只记 `debug!`/`warn!`，绝不阻断对话与压缩
+- 测试：`compactor_tests`（回显顺序、sink 失败不阻断）、`compaction_integration_tests`（自动压缩落库三条且下一次请求不含）、`event_tests`（system TextDelta + UserMessage 渲染为独立两块）
+
 **剩余（可选）**
 
 - 步骤 8 的 1/2/3/7 四条（200 条消息触发、occupied 下降、重启后折叠、切模型重算）目前由各 Wave 单测间接覆盖，尚未落 `crates/visp-daemon/tests/compaction_e2e.rs` 端到端用例。

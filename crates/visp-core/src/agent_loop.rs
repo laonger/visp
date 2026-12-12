@@ -133,6 +133,8 @@ fn event_to_msg(event: &AgentEvent) -> Option<AgentMessage> {
             message_id: *message_id,
         }),
         AgentEvent::UserQuery { .. } => None, // 不转发：AgentMessage::UserQuery 生产不可达
+        // 压缩回显帧仅面向显示域（tx / 总线），不转发给 orchestrator。
+        AgentEvent::UserMessage(_) => None,
         AgentEvent::PreToolUse { .. } => None, // 不产出：仅为 hook 事实，无对应 AgentMessage
         AgentEvent::ImageBlock { .. } | AgentEvent::ImageError { .. } => None,
         AgentEvent::Done => Some(AgentMessage::Done),

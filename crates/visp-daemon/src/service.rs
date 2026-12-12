@@ -15,7 +15,7 @@ use visp_core::{
     agent::{AgentConfig, AgentEvent, UserQueryResult},
     bus::BusEvent,
     context::ContextTrimmer,
-    message::{MessageType, Role},
+    message::{Message, MessageType, Role, estimate_message_tokens},
     provider::{LlmConfig, LlmProvider},
     rules::RuleEngine,
     session::{SessionManager, SessionStatus},
@@ -43,8 +43,8 @@ use tokio_util::sync::CancellationToken;
 use visp_config::SummaryTemplate;
 use visp_core::compaction::CheckpointStore;
 use visp_daemon::compactor::{
-    CompactionGuard, CompactionJob, SUMMARY_LANGUAGE, compaction_guard, policy_from_section,
-    run_compaction,
+    CompactionEcho, CompactionGuard, CompactionJob, EchoTranscript, SUMMARY_LANGUAGE,
+    SUMMARY_SYSTEM_ECHO_TITLE, compaction_guard, policy_from_section, run_compaction_with_echo,
 };
 
 type ResponseStream =
@@ -887,6 +887,34 @@ impl CoderDaemon for CoderDaemonService {
                                             let _ = response_tx_inbound.send(Ok(ui_msg)).await;
                                         }
                                     }
+                                    Role::System => {
+                                        // 压缩回显的 system 段（`skip_context`）以
+                                        // 独立 assistant 块回放，首行补展示标题。
+                                        if !msg.content.is_empty() {
+                                            let delta = if msg.skip_context {
+                                                format!(
+                                                    "{}\n{}",
+                                                    SUMMARY_SYSTEM_ECHO_TITLE, msg.content
+                                                )
+                                            } else {
+                                                msg.content.clone()
+                                            };
+                                            let td_msg = proto::ServerMessage {
+                                                payload: Some(
+                                                    proto::server_message::Payload::TextDelta(
+                                                        proto::TextDelta {
+                                                            delta,
+                                                            session_id: session_id.clone(),
+                                                            agent_name: String::new(),
+                                                        },
+                                                    ),
+                                                ),
+                                            };
+                                            if response_tx_inbound.send(Ok(td_msg)).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
                                     Role::Tool => {
                                         let tr_msg = proto::ServerMessage {
                                             payload: Some(
@@ -928,7 +956,6 @@ impl CoderDaemon for CoderDaemonService {
                                             break;
                                         }
                                     }
-                                    _ => {}
                                 }
                             }
 
@@ -1701,6 +1728,102 @@ fn session_error_msg(code: &str, message: &str, session_id: &str) -> proto::Serv
     }
 }
 
+/// 手动 `/compact` 的摘要回显出口：直接写发起连接的 Chat 流。
+///
+/// system 段与 assistant 增量走 `TextDelta`（system 首行带标题），user 段走
+/// `UserMessage`（TUI 渲染为 User 行）。发送失败只返回错误字符串，由压缩层
+/// 记 debug 日志，不阻断压缩。
+struct CompactChannelEcho<'a> {
+    response_tx: &'a mpsc::Sender<Result<proto::ServerMessage, Status>>,
+    session_id: &'a str,
+    transcript: Mutex<EchoTranscript>,
+}
+
+impl CompactChannelEcho<'_> {
+    async fn send_text_delta(&self, delta: String) -> Result<(), String> {
+        let frame = proto::ServerMessage {
+            payload: Some(proto::server_message::Payload::TextDelta(
+                proto::TextDelta {
+                    delta,
+                    session_id: self.session_id.to_owned(),
+                    agent_name: String::new(),
+                },
+            )),
+        };
+        self.response_tx
+            .send(Ok(frame))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn send_user_message(&self, content: String) -> Result<(), String> {
+        let frame = proto::ServerMessage {
+            payload: Some(proto::server_message::Payload::UserMessage(
+                proto::UserMessage {
+                    content,
+                    session_id: self.session_id.to_owned(),
+                },
+            )),
+        };
+        self.response_tx
+            .send(Ok(frame))
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[async_trait::async_trait]
+impl CompactionEcho for CompactChannelEcho<'_> {
+    async fn system(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().system = text.to_string();
+        self.send_text_delta(format!("{SUMMARY_SYSTEM_ECHO_TITLE}\n{text}"))
+            .await
+    }
+
+    async fn user(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().user = text.to_string();
+        self.send_user_message(text.to_string()).await
+    }
+
+    async fn assistant_delta(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().assistant.push_str(text);
+        self.send_text_delta(text.to_string()).await
+    }
+
+    async fn finish_assistant(&self) -> Result<(), String> {
+        // 空 UserMessage 只作显示边界：TUI 先 flush 当前 assistant 块，
+        // 空内容不会产生任何 ChatLine；不进 DB、不回放。
+        self.send_user_message(String::new()).await
+    }
+
+    fn transcript(&self) -> EchoTranscript {
+        self.transcript.lock().unwrap().clone()
+    }
+}
+
+/// 手动压缩成功后把三段回显内容落库（`skip_context = true`，仅供回放）。
+fn persist_manual_echo(session_mgr: &SessionManager, session_id: &str, transcript: EchoTranscript) {
+    let mut system = Message::system(transcript.system);
+    system.skip_context = true;
+    let mut user = Message::user(transcript.user);
+    user.skip_context = true;
+    let mut assistant = Message::assistant(transcript.assistant);
+    assistant.skip_context = true;
+
+    for mut message in [system, user, assistant] {
+        message.estimated_tokens = estimate_message_tokens(&message);
+        if let Err(error) = session_mgr.append_message(session_id, message) {
+            // 落库失败只告警：回显是旁路能力，不影响压缩结果。
+            tracing::warn!(
+                session_id,
+                %error,
+                "failed to persist manual compaction echo message"
+            );
+            return;
+        }
+    }
+}
+
 /// 手动 `/compact` 执行入口（inbound 任务内调用）。
 ///
 /// 前置条件由调用方保证：会话已受理（主会话、无在途循环）。本函数：
@@ -1810,15 +1933,22 @@ async fn handle_compact_command(
         force: true,
     };
 
-    let result = run_compaction(
+    let echo = CompactChannelEcho {
+        response_tx,
+        session_id,
+        transcript: Mutex::new(EchoTranscript::default()),
+    };
+    let result = run_compaction_with_echo(
         job,
         provider.as_ref(),
         session_mgr.as_ref() as &dyn CheckpointStore,
+        Some(&echo),
     )
     .await;
     match result {
         Ok(Some(checkpoint)) => {
             let covered = checkpoint.up_to_index.saturating_sub(prev_up_to);
+            persist_manual_echo(session_mgr.as_ref(), session_id, echo.transcript());
             send_compact_status(response_tx, session_id, format!("已压缩 {covered} 条消息")).await;
             send_compact_done(response_tx, session_id).await;
             tracing::info!(
@@ -2089,6 +2219,15 @@ fn agent_event_to_server_message(
                     delta,
                     session_id: sid,
                     agent_name: aname,
+                },
+            )),
+        }),
+        // 压缩回显的 user 段：TUI 渲染为 User 行（与历史回放同一帧类型）。
+        AgentEvent::UserMessage(content) => Some(proto::ServerMessage {
+            payload: Some(proto::server_message::Payload::UserMessage(
+                proto::UserMessage {
+                    content,
+                    session_id: sid,
                 },
             )),
         }),

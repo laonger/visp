@@ -18,11 +18,13 @@ use visp_context::engine::compute_deficit;
 use visp_core::agent::AgentLoopContext;
 use visp_core::compaction::{CheckpointStore, CompactionCheckpoint};
 use visp_core::context::TrimContext;
-use visp_core::message::estimate_message_tokens;
+use visp_core::message::{Message, estimate_message_tokens};
 use visp_core::provider::LlmProvider;
+use visp_core::session::SessionManager;
 
 use crate::compactor::{
-    CompactionError, CompactionGuard, CompactionJob, SUMMARY_LANGUAGE, run_compaction,
+    CompactionEcho, CompactionError, CompactionGuard, CompactionJob, EchoTranscript,
+    SUMMARY_LANGUAGE, run_compaction_with_echo,
 };
 
 /// 一次触发判定的量化结果（同时用于日志字段与测试断言）。
@@ -133,6 +135,35 @@ pub async fn maybe_compact_at_turn_start(
     system_tokens: Option<u64>,
     guard: &CompactionGuard,
 ) -> TriggerOutcome {
+    maybe_compact_at_turn_start_with_echo(
+        ctx,
+        provider,
+        store,
+        template,
+        system_tokens,
+        guard,
+        None,
+        None,
+    )
+    .await
+}
+
+/// 与 [`maybe_compact_at_turn_start`] 相同，但支持回显与 echo 消息落库。
+///
+/// - `echo`：摘要请求三段内容的展示出口（`None` = 不回显）；
+/// - `sessions`：压缩成功后写入三条 `skip_context = true` 回显消息的
+///   持久化入口（`None` = 不落库）。
+#[allow(clippy::too_many_arguments)]
+pub async fn maybe_compact_at_turn_start_with_echo(
+    ctx: &mut AgentLoopContext,
+    provider: &dyn LlmProvider,
+    store: &dyn CheckpointStore,
+    template: &SummaryTemplate,
+    system_tokens: Option<u64>,
+    guard: &CompactionGuard,
+    echo: Option<&dyn CompactionEcho>,
+    sessions: Option<&SessionManager>,
+) -> TriggerOutcome {
     // system token 真值每回合刷新（模型切换后随之变化）。
     if let Some(tokens) = system_tokens {
         ctx.system_tokens_override = Some(tokens);
@@ -198,7 +229,7 @@ pub async fn maybe_compact_at_turn_start(
         cancel: &ctx.cancel_token,
         force: false,
     };
-    let result = run_compaction(job, provider, store).await;
+    let result = run_compaction_with_echo(job, provider, store, echo).await;
 
     match result {
         Ok(Some(checkpoint)) => {
@@ -206,6 +237,10 @@ pub async fn maybe_compact_at_turn_start(
             ctx.checkpoint = Some(checkpoint.clone());
             // 发送视图发生结构性变化：清空旧锚点，下一请求按折叠视图重估。
             ctx.reset_usage_anchor();
+            // 回显内容仅在压缩成功后落库（skip_context：不进后续请求/占用统计）。
+            if let Some(echo) = echo {
+                persist_echo_messages(ctx, sessions, echo.transcript());
+            }
             guard.record_success(&ctx.session_id);
             tracing::info!(
                 session_id = %ctx.session_id,
@@ -234,6 +269,47 @@ pub async fn maybe_compact_at_turn_start(
             );
             TriggerOutcome::Failed(error)
         }
+    }
+}
+
+/// 把一次压缩回显的三段内容写为会话历史消息并落库。
+///
+/// 三条消息一律 `skip_context = true`：永不进入后续 LLM 请求，也不参与占用
+/// 统计与切割点选择；仅通过既有 session 回放路径显示。落库成功后同步 push
+/// 到本回合的 `ctx.history`，保证内存与 DB 一致。
+fn persist_echo_messages(
+    ctx: &mut AgentLoopContext,
+    sessions: Option<&SessionManager>,
+    transcript: EchoTranscript,
+) {
+    let Some(sessions) = sessions else {
+        tracing::debug!(
+            session_id = %ctx.session_id,
+            "compaction echo persists skipped: no session manager"
+        );
+        return;
+    };
+
+    let mut system = Message::system(transcript.system);
+    system.skip_context = true;
+    let mut user = Message::user(transcript.user);
+    user.skip_context = true;
+    let mut assistant = Message::assistant(transcript.assistant);
+    assistant.skip_context = true;
+
+    for mut message in [system, user, assistant] {
+        message.message_id = ctx.next_message_id();
+        message.estimated_tokens = estimate_message_tokens(&message);
+        if let Err(error) = sessions.append_message(&ctx.session_id, message.clone()) {
+            // 落库失败只告警：回显是旁路能力，绝不阻断对话/压缩。
+            tracing::warn!(
+                session_id = %ctx.session_id,
+                %error,
+                "failed to persist compaction echo message"
+            );
+            return;
+        }
+        ctx.history.push(message);
     }
 }
 

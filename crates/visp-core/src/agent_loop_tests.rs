@@ -75,6 +75,7 @@ async fn test_call_llm_with_retry_cancels_during_sleep() {
         checkpoint: None,
         system_tokens_override: None,
         compaction: crate::compaction::CompactionPolicy::default(),
+        event_publisher: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -164,6 +165,7 @@ async fn test_call_llm_with_retry_503_succeeds_after_retries() {
         checkpoint: None,
         system_tokens_override: None,
         compaction: crate::compaction::CompactionPolicy::default(),
+        event_publisher: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -210,6 +212,7 @@ async fn test_call_llm_with_retry_emits_retry_event() {
         checkpoint: None,
         system_tokens_override: None,
         compaction: crate::compaction::CompactionPolicy::default(),
+        event_publisher: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -258,6 +261,7 @@ async fn test_call_llm_with_retry_503_exhausted() {
         checkpoint: None,
         system_tokens_override: None,
         compaction: crate::compaction::CompactionPolicy::default(),
+        event_publisher: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 3,

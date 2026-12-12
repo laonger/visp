@@ -479,6 +479,7 @@ fn test_agent_loop_context_fields() {
         checkpoint: None,
         system_tokens_override: None,
         compaction: crate::compaction::CompactionPolicy::default(),
+        event_publisher: None,
     };
     assert_eq!(ctx.session_id, "sess-1");
     assert!(ctx.history.is_empty());

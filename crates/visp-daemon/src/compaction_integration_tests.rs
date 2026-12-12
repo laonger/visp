@@ -13,6 +13,7 @@
 //! 3. 下一回合从 SQLite 恢复 checkpoint（`start_loop` 注入路径）；
 //! 7. 压缩失败进入冷却，冷却期内不再调用 provider。
 
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,18 +23,22 @@ use futures::{Stream, stream};
 use tokio_util::sync::CancellationToken;
 
 use visp_config::{LlmConfig, SummaryTemplate};
+use visp_core::agent::AgentKind;
 use visp_core::compaction::{
     CheckpointStore, CompactionCheckpoint, CompactionPolicy, SUMMARY_PREFIX, fold_history,
 };
 use visp_core::context::NoopTrimmer;
 use visp_core::error::{LlmError, SessionError};
 use visp_core::message::{Message, ToolDefinition};
+use visp_core::prompt::PromptBuilder;
 use visp_core::provider::{ChatEvent, LlmProvider};
 use visp_core::session::{SessionManager, SessionStatus};
 use visp_db::SqliteSessionStore;
 
-use crate::compaction_trigger::{TriggerOutcome, maybe_compact_at_turn_start};
-use crate::compactor::CompactionGuard;
+use crate::compaction_trigger::{
+    TriggerOutcome, maybe_compact_at_turn_start, maybe_compact_at_turn_start_with_echo,
+};
+use crate::compactor::{CompactionEcho, CompactionGuard, EchoTranscript};
 
 // ── provider 替身 ─────────────────────────────────────────────────────────
 
@@ -103,6 +108,34 @@ impl LlmProvider for ScriptedProvider {
                 Ok(Box::pin(stream::iter(events)))
             }
         }
+    }
+}
+
+/// 记录压缩回显三段内容的测试 sink（不发送任何帧）。
+#[derive(Default)]
+struct CapturingEcho {
+    transcript: Mutex<EchoTranscript>,
+}
+
+#[async_trait]
+impl CompactionEcho for CapturingEcho {
+    async fn system(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().system = text.to_string();
+        Ok(())
+    }
+
+    async fn user(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().user = text.to_string();
+        Ok(())
+    }
+
+    async fn assistant_delta(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().assistant.push_str(text);
+        Ok(())
+    }
+
+    fn transcript(&self) -> EchoTranscript {
+        self.transcript.lock().unwrap().clone()
     }
 }
 
@@ -291,6 +324,95 @@ async fn end_to_end_compaction_persists_and_restores_next_turn() {
 
     let folded = fold_history(&next.history, next.checkpoint.as_ref());
     assert!(folded.messages[0].content.starts_with(SUMMARY_PREFIX));
+}
+
+/// 自动压缩回显：成功后在 DB 新增三条 `skip_context = true` 的消息，
+/// 且下一次发给模型的请求不含它们。
+#[tokio::test]
+async fn end_to_end_compaction_echo_persists_but_is_not_sent() {
+    let fixture = Fixture::new();
+    let (manager, id) = fixture.seed(6);
+    let provider = ScriptedProvider::summary("echoed summary");
+    let guard = CompactionGuard::new();
+    let trimmer = trimmer();
+    let echo = CapturingEcho::default();
+
+    let mut ctx = manager.start_loop(&id, &trimmer, None, None).unwrap();
+    start(&mut ctx);
+    let outcome = maybe_compact_at_turn_start_with_echo(
+        &mut ctx,
+        &provider,
+        &manager,
+        &SummaryTemplate::builtin(),
+        Some(0),
+        &guard,
+        Some(&echo),
+        Some(&manager),
+    )
+    .await;
+    assert!(
+        matches!(outcome, TriggerOutcome::Compacted { .. }),
+        "expected Compacted, got {outcome:?}"
+    );
+
+    let transcript = echo.transcript();
+    assert!(!transcript.system.is_empty());
+    assert!(!transcript.user.is_empty());
+    assert_eq!(transcript.assistant, "echoed summary");
+
+    // 内存 history 与 DB 一致：12 条原始 + 3 条回显。
+    assert_eq!(ctx.history.len(), 15);
+    let stored = manager.get_messages(&id).unwrap();
+    assert_eq!(stored.len(), 15);
+    let echo_messages = &stored[12..];
+    assert!(echo_messages.iter().all(|message| message.skip_context));
+    assert_eq!(echo_messages[0].content, transcript.system);
+    assert_eq!(echo_messages[1].content, transcript.user);
+    assert_eq!(echo_messages[2].content, transcript.assistant);
+
+    // 下一次请求的消息：折叠视图 + PromptBuilder 过滤后不得包含回显内容。
+    let folded = fold_history(&ctx.history, ctx.checkpoint.as_ref());
+    let request = PromptBuilder::build(
+        "system",
+        "",
+        &folded.messages,
+        Path::new("/tmp"),
+        "2026-12-12",
+        AgentKind::Primary,
+        None,
+        0,
+        &*trimmer,
+    );
+    assert!(
+        request.iter().all(|message| !message.skip_context),
+        "请求视图不得包含 skip_context 消息"
+    );
+    assert!(
+        !request
+            .iter()
+            .any(|message| message.content.contains(&transcript.user)),
+        "摘要请求的 user 输入不得进入下一次请求"
+    );
+    assert!(
+        !request
+            .iter()
+            .any(|message| message.content.contains(&transcript.system)),
+        "摘要请求的 system prompt 不得进入下一次请求"
+    );
+    assert_eq!(
+        request.len(),
+        folded.messages.len() + 1,
+        "请求 = system + 折叠视图（无额外回显消息）"
+    );
+
+    manager.finish_loop(&id, SessionStatus::Idle).unwrap();
+    drop(manager);
+
+    // 恢复路径能看到三条回显消息。
+    let reopened = fixture.reopen();
+    let restored = reopened.get_messages(&id).unwrap();
+    assert_eq!(restored.len(), 15);
+    assert!(restored[12..].iter().all(|message| message.skip_context));
 }
 
 /// 验收 7：压缩失败后进入冷却，冷却期内跳过且不重复调用 provider。

@@ -33,6 +33,47 @@ use visp_core::provider::{ChatEvent, LlmProvider};
 /// 摘要请求使用的输出语言（V1 固定中文，模板占位符 `{language}`）。
 pub const SUMMARY_LANGUAGE: &str = "中文";
 
+/// 压缩回显 system 段的首行标题（`TextDelta` 帧内使用，便于对话区识别）。
+pub const SUMMARY_SYSTEM_ECHO_TITLE: &str = "── 摘要请求 · system ──";
+
+/// 一次压缩回显的三段原始文本（不含展示标题）。
+///
+/// 供调用方在压缩成功后落库（`skip_context = true`，仅用于回放）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EchoTranscript {
+    pub system: String,
+    pub user: String,
+    pub assistant: String,
+}
+
+/// 压缩回显出口：把摘要请求的 system / user / assistant 内容发到会话流。
+///
+/// 失败（返回 `Err`）只记录日志，**绝不**阻断压缩；调用方自行决定具体帧通道
+/// （自动压缩走事件总线，手动 `/compact` 走 Chat 流 response_tx）。
+#[async_trait::async_trait]
+pub trait CompactionEcho: Send + Sync {
+    async fn system(&self, text: &str) -> Result<(), String>;
+    async fn user(&self, text: &str) -> Result<(), String>;
+    async fn assistant_delta(&self, text: &str) -> Result<(), String>;
+    /// assistant 摘要流结束：显示层可借此收束当前 assistant 块。
+    ///
+    /// 默认不做事；自动压缩实现会用一条**空** `UserMessage` 帧触发 TUI
+    /// `flush_streaming`，避免摘要正文与本回合后续回复合并成同一块。
+    /// 该帧不落库、不参与回放。
+    async fn finish_assistant(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// 已回显的三段文本快照（system/user 原文 + assistant 拼接正文）。
+    fn transcript(&self) -> EchoTranscript;
+}
+
+/// 发送失败只记 debug，不影响压缩主流程。
+fn log_echo_error(label: &str, result: Result<(), String>) {
+    if let Err(error) = result {
+        tracing::debug!(label, %error, "compaction echo send failed");
+    }
+}
+
 /// 摘要模型输入占摘要模型上下文窗口的比例（`6/10`）。
 const SUMMARY_INPUT_WINDOW_NUMERATOR: u64 = 6;
 const SUMMARY_INPUT_WINDOW_DENOMINATOR: u64 = 10;
@@ -133,6 +174,19 @@ pub async fn run_compaction(
     provider: &dyn LlmProvider,
     store: &dyn CheckpointStore,
 ) -> Result<Option<CompactionCheckpoint>, CompactionError> {
+    run_compaction_with_echo(job, provider, store, None).await
+}
+
+/// 与 [`run_compaction`] 相同，但把摘要请求的三段内容转发到 `echo`。
+///
+/// `echo = None` 时行为与 [`run_compaction`] 完全一致。回显失败只记日志，
+/// 不影响压缩结果与 checkpoint 写入。
+pub async fn run_compaction_with_echo(
+    job: CompactionJob<'_>,
+    provider: &dyn LlmProvider,
+    store: &dyn CheckpointStore,
+    echo: Option<&dyn CompactionEcho>,
+) -> Result<Option<CompactionCheckpoint>, CompactionError> {
     let CompactionJob {
         session_id,
         history,
@@ -205,6 +259,12 @@ pub async fn run_compaction(
     )
     .map_err(|error| CompactionError::Template(error.to_string()))?;
 
+    // 先回显 system 与 user 段（原始文本；展示标题由调用方的帧实现添加）。
+    if let Some(echo) = echo {
+        log_echo_error("system", echo.system(&prompt.system).await);
+        log_echo_error("user", echo.user(&prompt.user).await);
+    }
+
     let messages = [Message::system(prompt.system), Message::user(prompt.user)];
     let mut call_config = session_config.clone();
     if let Some(model) = &policy.summary_model {
@@ -224,6 +284,7 @@ pub async fn run_compaction(
             &call_config,
             cancel,
             policy.timeout_secs,
+            echo,
         )
         .await?;
         let summary = reply.text.trim().to_string();
@@ -247,6 +308,10 @@ pub async fn run_compaction(
             });
         }
         accepted = Some((summary, reply.input_tokens, reply.output_tokens));
+        // 本次摘要已被接受：发送块结束边界（显示层用于收束 assistant 块）。
+        if let Some(echo) = echo {
+            log_echo_error("assistant_end", echo.finish_assistant().await);
+        }
         break;
     }
 
@@ -314,6 +379,7 @@ async fn call_summary(
     config: &LlmConfig,
     cancel: &CancellationToken,
     timeout_secs: u64,
+    echo: Option<&dyn CompactionEcho>,
 ) -> Result<SummaryReply, CompactionError> {
     let collect = async {
         let mut stream = provider
@@ -326,7 +392,12 @@ async fn call_summary(
         let mut output_tokens = 0u64;
         while let Some(event) = stream.next().await {
             match event.map_err(|error| CompactionError::Provider(error.to_string()))? {
-                ChatEvent::TextDelta(delta) => text.push_str(&delta),
+                ChatEvent::TextDelta(delta) => {
+                    text.push_str(&delta);
+                    if let Some(echo) = echo {
+                        log_echo_error("assistant", echo.assistant_delta(&delta).await);
+                    }
+                }
                 ChatEvent::UsageInfo {
                     input_tokens: input,
                     output_tokens: output,

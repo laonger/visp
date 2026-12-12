@@ -706,6 +706,8 @@ impl Orchestrator {
         let rule_engine = self.rule_engine.clone();
         let session_mgr = self.session_mgr.clone();
         let turn_start_hook = self.turn_start_hook.clone();
+        // 回合级显示帧出口：钩子用它发布压缩摘要回显（会话流、agent_name 空）。
+        let event_publisher = self.bus.clone();
         let mut config = self.agent_config.clone();
 
         // Apply agent-level steps override as hard_limit
@@ -717,6 +719,7 @@ impl Orchestrator {
         }
 
         tokio::spawn(async move {
+            ctx.event_publisher = Some(event_publisher);
             // 回合起点钩子：必须在 run_agent_loop（首次 LLM 请求）之前执行，
             // 且拿到已应用模型覆盖的最终 ctx；失败由实现方自行吞掉。
             if let Some(hook) = turn_start_hook {

@@ -197,6 +197,7 @@ fn test_ctx(
         checkpoint: None,
         system_tokens_override: None,
         compaction: policy,
+        event_publisher: None,
     }
 }
 

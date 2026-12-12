@@ -269,6 +269,143 @@ async fn success_writes_checkpoint() {
     assert_eq!(stored, checkpoint);
 }
 
+// ── 回显（sink）──────────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct RecordingEcho {
+    calls: Mutex<Vec<(&'static str, String)>>,
+    transcript: Mutex<EchoTranscript>,
+}
+
+#[async_trait]
+impl CompactionEcho for RecordingEcho {
+    async fn system(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().system = text.to_string();
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("system", text.to_string()));
+        Ok(())
+    }
+
+    async fn user(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().user = text.to_string();
+        self.calls.lock().unwrap().push(("user", text.to_string()));
+        Ok(())
+    }
+
+    async fn assistant_delta(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().assistant.push_str(text);
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("assistant", text.to_string()));
+        Ok(())
+    }
+
+    fn transcript(&self) -> EchoTranscript {
+        self.transcript.lock().unwrap().clone()
+    }
+}
+
+/// 回显发送永远失败（模拟 sink 已关闭）。
+struct FailingEcho;
+
+#[async_trait]
+impl CompactionEcho for FailingEcho {
+    async fn system(&self, _: &str) -> Result<(), String> {
+        Err("closed".into())
+    }
+    async fn user(&self, _: &str) -> Result<(), String> {
+        Err("closed".into())
+    }
+    async fn assistant_delta(&self, _: &str) -> Result<(), String> {
+        Err("closed".into())
+    }
+    async fn finish_assistant(&self) -> Result<(), String> {
+        Err("closed".into())
+    }
+    fn transcript(&self) -> EchoTranscript {
+        EchoTranscript::default()
+    }
+}
+
+async fn run_with_echo(
+    history: &[Message],
+    provider: &dyn LlmProvider,
+    store: &dyn CheckpointStore,
+    cancel: &CancellationToken,
+    echo: &dyn CompactionEcho,
+) -> Result<Option<CompactionCheckpoint>, CompactionError> {
+    run_compaction_with_echo(
+        CompactionJob {
+            session_id: "sess-1",
+            history,
+            session_config: &session_config(),
+            policy: &policy(),
+            template: &template(),
+            language: SUMMARY_LANGUAGE,
+            cancel,
+            force: false,
+        },
+        provider,
+        store,
+        Some(echo),
+    )
+    .await
+}
+
+/// 有 sink 时按「system → user → assistant 增量」顺序回显。
+#[tokio::test]
+async fn echo_receives_system_user_then_assistant_in_order() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("durable summary")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    let echo = RecordingEcho::default();
+
+    let checkpoint = run_with_echo(&history, &provider, &store, &cancel, &echo)
+        .await
+        .expect("compaction succeeds")
+        .expect("cut point exists");
+    assert_eq!(checkpoint.summary, "durable summary");
+
+    let calls = echo.calls.lock().unwrap();
+    assert_eq!(
+        calls.len(),
+        3,
+        "一段 system、一段 user、一段 assistant 增量"
+    );
+    assert_eq!(calls[0].0, "system");
+    assert_eq!(calls[1].0, "user");
+    assert_eq!(calls[2].0, "assistant");
+    assert_eq!(calls[2].1, "durable summary");
+
+    let transcript = echo.transcript();
+    assert!(!transcript.system.is_empty());
+    assert!(transcript.user.contains("u".repeat(40).as_str()));
+    assert_eq!(transcript.assistant, "durable summary");
+}
+
+/// 回显失败（sink 已关闭）不影响压缩成功与 checkpoint 写入。
+#[tokio::test]
+async fn failing_echo_does_not_block_compaction() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("still durable")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let checkpoint = run_with_echo(&history, &provider, &store, &cancel, &FailingEcho)
+        .await
+        .expect("echo failure must not fail compaction")
+        .expect("cut point exists");
+    assert_eq!(checkpoint.summary, "still durable");
+    assert_eq!(
+        store.latest_checkpoint("sess-1").unwrap().unwrap(),
+        checkpoint
+    );
+}
+
 #[tokio::test]
 async fn no_tools_sent() {
     let history = turn_history();

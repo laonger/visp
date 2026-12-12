@@ -5,8 +5,8 @@ use crate::notify::{NotifyEngine, NotifyKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::time::Duration;
 use visp_proto::visp::{
-    Done, Error, ServerMessage, UsageDelta, UserMessage, UserQuery, reload_config_response,
-    server_message,
+    Done, Error, ServerMessage, TextDelta, UsageDelta, UserMessage, UserQuery,
+    reload_config_response, server_message,
 };
 
 fn make_done_msg(sid: &str) -> ServerMessage {
@@ -906,6 +906,75 @@ async fn done_after_compact_resets_generating() {
         Some("已压缩 12 条消息"),
         "终态状态行在 Done 后仍可见"
     );
+}
+
+/// 压缩回显：system 段 TextDelta 后紧跟 UserMessage，必须是两个独立块
+/// （assistant 行 + user 行），不能合并成一段 assistant 文本。
+#[test]
+fn compaction_echo_system_then_user_renders_two_blocks() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+
+    handle_grpc_message(
+        ServerMessage {
+            payload: Some(server_message::Payload::TextDelta(TextDelta {
+                delta: "── 摘要请求 · system ──\n你是摘要助手".into(),
+                session_id: "main".into(),
+                agent_name: String::new(),
+            })),
+        },
+        &mut app,
+        &chat,
+    );
+    handle_grpc_message(make_user_message("main", "摘要输入正文"), &mut app, &chat);
+
+    let messages = &app.tab_bar.tabs[0].messages;
+    assert_eq!(messages.len(), 2, "应为独立的两行：{messages:?}");
+    assert!(matches!(messages[0].line_type, LineType::Assistant));
+    assert!(messages[0].content.contains("摘要请求 · system"));
+    assert!(matches!(messages[1].line_type, LineType::User));
+    assert_eq!(messages[1].content, "摘要输入正文");
+}
+
+/// 压缩回显的 assistant 块结束边界：空 UserMessage 只 flush，不新增行，
+/// 使摘要正文与本回合后续回复渲染成两个独立 assistant 块。
+#[test]
+fn compaction_echo_boundary_splits_summary_from_response() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+
+    for delta in ["摘要正文", "", "真实回复"] {
+        let payload = if delta.is_empty() {
+            server_message::Payload::UserMessage(UserMessage {
+                content: String::new(),
+                session_id: "main".into(),
+            })
+        } else {
+            server_message::Payload::TextDelta(TextDelta {
+                delta: delta.into(),
+                session_id: "main".into(),
+                agent_name: String::new(),
+            })
+        };
+        handle_grpc_message(
+            ServerMessage {
+                payload: Some(payload),
+            },
+            &mut app,
+            &chat,
+        );
+    }
+    handle_grpc_message(make_done_msg("main"), &mut app, &chat);
+
+    let messages = &app.tab_bar.tabs[0].messages;
+    assert_eq!(messages.len(), 2, "摘要与后续回复应为两块：{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .all(|m| matches!(m.line_type, LineType::Assistant))
+    );
+    assert_eq!(messages[0].content, "摘要正文");
+    assert_eq!(messages[1].content, "真实回复");
 }
 
 /// 7b-4：`/compact` 失败走错误帧同样复位 generating（不卡死）。

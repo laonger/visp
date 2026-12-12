@@ -170,6 +170,11 @@ pub enum AgentEvent {
         kind: PermissionKind,
         respond: mpsc::Sender<UserQueryResult>,
     },
+    /// 用户消息回显（仅显示/回放，不参与后续 LLM 请求）。
+    ///
+    /// 当前唯一生产者是上下文压缩回显：把摘要请求的 user 输入按 `UserMessage`
+    /// 帧发到发起回合的会话流。承载纯文本，不进入 history 的发送视图。
+    UserMessage(String),
 }
 
 /// Agent 事件帧：AgentEvent 及其来源上下文。
@@ -456,6 +461,11 @@ pub struct AgentLoopContext {
     pub system_tokens_override: Option<u64>,
     /// 压缩策略（daemon 解析后的阈值；默认 `enabled = false`）。
     pub compaction: crate::compaction::CompactionPolicy,
+    /// 回合级显示帧出口（daemon 注入；`None` = 无 UI / 测试环境）。
+    ///
+    /// 供回合起点钩子发布非 agent-loop 产生的显示帧（如压缩摘要回显）。
+    /// 帧一律发到 `session_id` 对应的会话流，`agent_name` 留空。
+    pub event_publisher: Option<Arc<dyn crate::bus::EventPublisher>>,
 }
 
 impl AgentLoopContext {

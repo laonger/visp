@@ -115,6 +115,7 @@ Agent 定义从 `.visp/agents/*.md` 加载（YAML frontmatter + Markdown），�
 
 - **先剪裁、后压缩**：先走上面的三段式剪枝，仍超出 `available × trigger_ratio`（默认 0.75）才触发压缩
 - **对用户透明**：数据库与会话内存中的历史始终保留全量原文，压缩只影响「发给模型的视图」；`/sessions` 恢复、回溯都不会丢消息
+- **过程回显**：手动 `/compact` 与回合起点自动压缩都会在对话区完整回显本次摘要请求的 system prompt、user 摘要输入与 assistant 摘要正文；三段内容同时落库（`skip_context = true`），仅供恢复/回放展示，不参与后续模型请求与上下文占用统计
 - **手动触发**：`/compact` 立即压缩一次，无需等待自动阈值
 - **配置**：`[compaction]` 节控制开关、阈值、保留回合数、摘要模型与模板（默认跟随会话模型，可指定更便宜的模型），全部字段有默认值，详见 [配置示例](docs/examples/daemon.example.toml)
 - **降级策略**：摘要调用超时/失败时本回合跳过并退避若干回合；checkpoint 缺失或与历史不匹配时自动回退为全量发送，不影响正常对话

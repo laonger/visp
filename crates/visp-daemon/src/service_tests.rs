@@ -5001,9 +5001,16 @@ async fn compact_transient_line_not_persisted() {
     tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
     collect_compact_frames(&mut inbound).await;
 
-    // 状态文本只走 transient StatusUpdate，不落 DB、不进 history。
+    // 状态文本只走 transient StatusUpdate，不落 DB、不进 history；
+    // 但摘要交换回显会新增三条 skip_context 消息（system/user/assistant）。
     let session = mgr.get(&sid).unwrap();
-    assert_eq!(session.history.len(), 12, "history must be untouched");
+    assert_eq!(session.history.len(), 15, "12 条原始历史 + 3 条回显消息");
+    assert!(
+        session.history[12..]
+            .iter()
+            .all(|message| message.skip_context),
+        "回显消息必须 skip_context"
+    );
     assert!(
         session
             .history

@@ -432,6 +432,7 @@ impl SessionManager {
             checkpoint: None,
             system_tokens_override: None,
             compaction: crate::compaction::CompactionPolicy::default(),
+            event_publisher: None,
         };
         // 恢复的历史消息 message_id 均为 0，启动时按顺序补齐并续上计数器。
         ctx.seed_message_ids();

@@ -12,19 +12,80 @@
 //! 由 [`maybe_compact_at_turn_start`] 内部吞掉并返回 [`TriggerOutcome::Failed`]。
 //! 子 agent（`AgentKind::Sub`）直接跳过，不参与压缩。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
 use visp_agent::turn_start::TurnStartHook;
 use visp_config::{DaemonConfig, SummaryTemplate};
-use visp_core::agent::{AgentKind, AgentLoopContext};
+use visp_core::agent::{AgentEvent, AgentEventFrame, AgentKind, AgentLoopContext};
+use visp_core::bus::{BusEvent, EventPublisher};
 use visp_core::provider::LlmProvider;
+use visp_core::session::SessionManager;
 use visp_db::SqliteSessionStore;
 
-use crate::compaction_trigger::{TriggerOutcome, maybe_compact_at_turn_start};
-use crate::compactor::{compaction_guard, policy_from_section};
+use crate::compaction_trigger::{TriggerOutcome, maybe_compact_at_turn_start_with_echo};
+use crate::compactor::{
+    CompactionEcho, EchoTranscript, SUMMARY_SYSTEM_ECHO_TITLE, compaction_guard,
+    policy_from_section,
+};
 use crate::prompt_snapshot::snapshot_estimated_tokens;
+
+/// 自动压缩回显出口：发布到事件总线（仅显示域）。
+///
+/// 帧带会话 id、`agent_name` 留空，与普通 agent 帧共享同一 Chat 流；同时记录
+/// 三段原文供压缩成功后落库。
+struct BusEcho {
+    publisher: Arc<dyn EventPublisher>,
+    session_id: String,
+    transcript: Mutex<EchoTranscript>,
+}
+
+impl BusEcho {
+    fn publish(&self, event: AgentEvent) {
+        self.publisher.publish(BusEvent::Frame(AgentEventFrame {
+            event,
+            session_id: self.session_id.clone(),
+            agent_name: String::new(),
+            parent_session_id: None,
+            parent_session_name: None,
+        }));
+    }
+}
+
+#[async_trait]
+impl CompactionEcho for BusEcho {
+    async fn system(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().system = text.to_string();
+        self.publish(AgentEvent::TextDelta(format!(
+            "{SUMMARY_SYSTEM_ECHO_TITLE}\n{text}"
+        )));
+        Ok(())
+    }
+
+    async fn user(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().user = text.to_string();
+        self.publish(AgentEvent::UserMessage(text.to_string()));
+        Ok(())
+    }
+
+    async fn assistant_delta(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().assistant.push_str(text);
+        self.publish(AgentEvent::TextDelta(text.to_string()));
+        Ok(())
+    }
+
+    async fn finish_assistant(&self) -> Result<(), String> {
+        // 空 UserMessage 只作显示边界：TUI 先 flush 当前 assistant 块，
+        // 空内容不会产生任何 ChatLine；不进 DB、不回放。
+        self.publish(AgentEvent::UserMessage(String::new()));
+        Ok(())
+    }
+
+    fn transcript(&self) -> EchoTranscript {
+        self.transcript.lock().unwrap().clone()
+    }
+}
 
 /// daemon 侧的回合起点钩子。
 ///
@@ -89,13 +150,24 @@ impl TurnStartHook for DaemonTurnStartHook {
         // 查不到 system token 真值时回退为 None（由触发层自行估算）。
         let system_tokens = snapshot_estimated_tokens(&store, &ctx.config, &ctx.working_dir);
 
-        let outcome = maybe_compact_at_turn_start(
+        // 回显通道：发布到当前回合的事件总线（有 UI 连接时）；事务/落库入口
+        // 复用同一 sqlite store（SessionManager 同时转发 checkpoint 能力）。
+        let echo = ctx.event_publisher.clone().map(|publisher| BusEcho {
+            publisher,
+            session_id: ctx.session_id.clone(),
+            transcript: Mutex::new(EchoTranscript::default()),
+        });
+        let sessions = SessionManager::new(store);
+
+        let outcome = maybe_compact_at_turn_start_with_echo(
             ctx,
             provider.as_ref(),
-            &store,
+            &sessions,
             &template,
             system_tokens,
             compaction_guard(),
+            echo.as_ref().map(|echo| echo as &dyn CompactionEcho),
+            Some(&sessions),
         )
         .await;
 
@@ -204,6 +276,7 @@ mod tests {
             checkpoint: None,
             system_tokens_override: Some(999),
             compaction: sentinel_policy(),
+            event_publisher: None,
         }
     }
 
