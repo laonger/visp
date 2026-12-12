@@ -100,8 +100,22 @@ Agent 定义从 `.visp/agents/*.md` 加载（YAML frontmatter + Markdown），�
 
 **审批流程**：LLM 请求执行工具 → `requires_approval_for(args)` → 已始终允许？→ 执行；否则弹出对话框 → 用户选择【允许 / 拒绝 / 始终允许】。
 
+每次审批决策（含 Esc 取消/超时）除影响本次执行外，还会写入 `approval_decision` 审计表；恢复会话时以 `⚖` 行回放，便于事后追溯「谁在什么时候放行了什么」。
+
 ### 会话管理
 独立会话生命周期（Idle → Running → Completed/Error），每个会话维护独立的对话历史和 LLM 配置。支持通过 SQLite 持久化保存和恢复会话，`-s <short-id>` 前缀匹配恢复，`/list` 和 `/sessions` 交互式选择。
+
+### 数据持久化（SQLite）
+
+会话、消息、压缩检查点等全部落在本地 SQLite。schema 版本为 v10（`crates/visp-db/src/schema.rs` 的 `Migrator::VERSION = 10`），启动时按 SQLite `user_version` 增量迁移：旧库自动升级，无需手动处理。当前表：
+
+- `session` — 会话元信息（项目路径、模型、标题、审批白名单、子 agent 父子关系）
+- `message` — 全量对话消息（含工具调用/结果、token 与费用统计、`skip_context` 标记）；其中 `images_json` 存图片块、`user_query_json` 存模型提问原文（问题 + 选项 + 是否允许自定义），以便恢复会话时重新渲染提问块
+- `approval_decision` — 工具审批审计（工具名、`tool_call_id`、决策 `approve`/`deny`/`always_allow`、`detail` 如超时/取消）；不进入 prompt、不影响 token 统计
+- `session_checkpoint` — 上下文压缩产物（前缀摘要 + 边界指纹 + 审计字段，唯一键 `(session_id, up_to_index)`）
+- `prompt_snapshot` — system prompt 快照（按 `provider`/`model`/`cwd` 唯一，存拼接文本、SHA-256、token 数），用于精确统计 system prompt 占用
+
+恢复会话（`-s`）时按原始顺序回放消息、提问块与审批记录。
 
 ### 多模型配置
 支持在配置文件中配置多个 LLM 模型，每个模型可独立指定 provider、api_key、base_url、temperature、max_output_tokens 等参数。通过 `/model` 交互式选择器实时切换，切换时自动更新 provider 驱动和全部参数。详见 [`docs/examples/daemon.example.toml`](docs/examples/daemon.example.toml)。
@@ -117,7 +131,7 @@ Agent 定义从 `.visp/agents/*.md` 加载（YAML frontmatter + Markdown），�
 - **对用户透明**：数据库与会话内存中的历史始终保留全量原文，压缩只影响「发给模型的视图」；`/sessions` 恢复、回溯都不会丢消息
 - **过程回显**：手动 `/compact` 与回合起点自动压缩都会在对话区完整回显本次摘要请求的 system prompt、user 摘要输入与 assistant 摘要正文；三段内容同时落库（`skip_context = true`），仅供恢复/回放展示，不参与后续模型请求与上下文占用统计
 - **手动触发**：`/compact` 立即压缩一次，无需等待自动阈值
-- **配置**：`[compaction]` 节控制开关、阈值、保留回合数、摘要模型与模板（默认跟随会话模型，可指定更便宜的模型），全部字段有默认值，详见 [配置示例](docs/examples/daemon.example.toml)
+- **配置**：`[compaction]` 节控制开关、阈值、保留回合数、摘要模型与模板（默认跟随会话模型，可指定更便宜的模型），全部字段有默认值；支持在 `.visp/daemon.toml` 做字段级局部覆盖（只写想改的字段，未写字段保留全局值），详见 [配置示例](docs/examples/daemon.example.toml)
 - **降级策略**：摘要调用超时/失败时本回合跳过并退避若干回合；checkpoint 缺失或与历史不匹配时自动回退为全量发送，不影响正常对话
 
 ### Skills 技能系统
@@ -463,6 +477,7 @@ cargo build --release
 | `/init-agent` | 创建 Sub-Agent 定义模板（`.visp/agents/`） |
 | `/init-skill` | 创建 Skill 定义模板（`.visp/skills/`） |
 | `/mouse` | 切换鼠标捕获模式 |
+| `/compact` | 立即压缩当前会话历史（生成 checkpoint 摘要） |
 | `/clear` | 清屏 |
 | `/help` | 显示帮助 |
 
@@ -481,6 +496,7 @@ Rust (edition 2024) · tokio · tonic + prost · serde · ratatui + crossterm ·
 - Session 存储为 SQLite，重启 daemon 后可恢复（需使用 `-s` 参数）
 - 多模型配置下切换模型时动态创建 provider，切换后新 agent loop 生效
 - 钩子配置（`[hooks]`）暂不支持热重载，修改后需重启 daemon 生效
+- ACP（编辑器）前端目前只渲染普通消息，不渲染提问块与审批块（TUI 已支持）
 
 详见 [docs/TODO.md](docs/TODO.md).
 

@@ -6,15 +6,17 @@
 #
 # 配置优先级（从高到低）：
 #   1. CLI 参数指定的配置文件路径
-#   2. 项目级配置 cwd/.visp/daemon.toml （[llm] 和 [[agent.builtin]] 部分会 merge 到全局配置）
+#   2. 项目级配置 cwd/.visp/daemon.toml （[llm]、[[agent.builtin]]、[compaction] 部分会 merge 到全局配置）
 #   3. 全局配置 ~/.config/visp/daemon.toml
 #   4. 环境变量（OPENAI_API_KEY / ANTHROPIC_API_KEY，仅当 api_key 字段未设置时生效）
 #
-# 项目级配置通常只包含 [llm] 和/或 [[agent.builtin]] 部分。
+# 项目级配置通常只包含 [llm]、[[agent.builtin]] 和/或 [compaction] 部分。
 # [llm] 用于覆盖全局配置中的模型设置（如 api_key、base_url 等）。
 # 匹配规则：同 provider/name 或同 model/protocol 视为同一模型，project 值覆盖 global 值；project 中新增的模型会被追加。
 # [[agent.builtin]] 用于覆盖内置 agent 的 model/temperature/steps。
 # 匹配规则：按 name 匹配同名 agent，project 值覆盖 global 值；project 中新增的 agent 会被追加。
+# [compaction] 为字段级局部覆盖：只写想改的字段，未写出的字段保留全局值。
+# 整节省略时不参与合并，全部字段沿用全局配置的默认值。
 #
 # 所有字段均有默认值，不创建此文件也能正常运行。
 # 此模板列出了所有可配置项及其默认值，按需取消注释修改即可。
@@ -233,7 +235,7 @@ max_context_tokens = 128000
 [compaction]
 
 # 压缩总开关：false 时自动压缩与手动 /compact 均不可用
-# enabled = false
+# enabled = true
 
 # 触发阈值：占用超过 available × trigger_ratio 时自动压缩
 # 须满足 0 < target_ratio < trigger_ratio <= 1.0
@@ -255,12 +257,18 @@ max_context_tokens = 128000
 # 连续失败后跳过的回合数（退避）
 # failure_cooldown_turns = 3
 
-# 摘要模型 provider；留空跟随会话 provider
-# summary_provider = ""
+# 摘要不合格（超 max_summary_tokens 或空/异常输出）会重试 1 次，
+# 仍不合格则放弃本次压缩，并进入 failure_cooldown_turns 退避。
+# 压缩产物写入 session_checkpoint 表；DB 与内存历史始终保留全量原文，
+# 压缩只影响发给模型的视图。
 
-# 摘要模型；留空跟随会话模型（可填更便宜的模型）
+# 摘要模型 provider；整行不写（缺省）时跟随会话 provider
+# summary_provider = "OpenAI"
+
+# 摘要模型；缺省时跟随会话模型（可填更便宜的模型）
 # 显式指定 summary_model 时建议同时配置 summary_max_context_tokens
-# summary_model = ""
+# （summary_model 有值而窗口为 0 时 daemon 会 WARN 并回退跟随会话窗口）
+# summary_model = "GPT-4o"
 
 # 摘要模型上下文窗口；0 = 跟随会话模型窗口
 # summary_max_context_tokens = 0
