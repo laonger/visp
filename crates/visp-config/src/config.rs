@@ -1017,9 +1017,60 @@ pub fn validate_compaction_section(section: &CompactionSection) -> Result<Vec<St
     Ok(warnings)
 }
 
-/// 校验 compaction 配置并逐条写入 warning 日志（不阻断启动的软性问题）。
-fn validate_and_warn_compaction(section: &CompactionSection) -> Result<(), String> {
-    for warning in validate_compaction_section(section)? {
+/// 校验 compaction 配置并对越界范围字段回退默认值。
+///
+/// 先执行 [`validate_compaction_section`] 的硬性校验与既有软 warning；随后对四个
+/// 可用默认值修正的范围字段做归一化，越界时把字段回退为对应默认值并追加一条 warning：
+/// - `keep_recent_turns >= 1`（回退 `3`）
+/// - `max_summary_tokens >= 256`（回退 `2000`）
+/// - `timeout_secs > 0`（回退 `60`）
+/// - `failure_cooldown_turns <= 100`（回退 `3`）
+pub fn normalize_compaction_section(
+    section: &mut CompactionSection,
+) -> Result<Vec<String>, String> {
+    let mut warnings = validate_compaction_section(section)?;
+
+    if section.keep_recent_turns == 0 {
+        warnings.push(format!(
+            "keep_recent_turns = 0 is invalid (require >= 1); falling back to {}",
+            default_compaction_keep_recent_turns()
+        ));
+        section.keep_recent_turns = default_compaction_keep_recent_turns();
+    }
+
+    if section.max_summary_tokens < 256 {
+        warnings.push(format!(
+            "max_summary_tokens = {} is invalid (require >= 256); falling back to {}",
+            section.max_summary_tokens,
+            default_compaction_max_summary_tokens()
+        ));
+        section.max_summary_tokens = default_compaction_max_summary_tokens();
+    }
+
+    if section.timeout_secs == 0 {
+        warnings.push(format!(
+            "timeout_secs = 0 is invalid (require > 0); falling back to {}",
+            default_compaction_timeout_secs()
+        ));
+        section.timeout_secs = default_compaction_timeout_secs();
+    }
+
+    if section.failure_cooldown_turns > 100 {
+        warnings.push(format!(
+            "failure_cooldown_turns = {} is invalid (require <= 100); falling back to {}",
+            section.failure_cooldown_turns,
+            default_compaction_failure_cooldown_turns()
+        ));
+        section.failure_cooldown_turns = default_compaction_failure_cooldown_turns();
+    }
+
+    Ok(warnings)
+}
+
+/// 校验 compaction 配置、对越界范围字段回退默认值，并逐条写入 warning 日志
+/// （不阻断启动的软性问题）。
+fn validate_and_warn_compaction(section: &mut CompactionSection) -> Result<(), String> {
+    for warning in normalize_compaction_section(section)? {
         tracing::warn!(warning = %warning, "[compaction] config warning");
     }
     Ok(())
@@ -1344,7 +1395,7 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
 
     // 5. 校验显式配置的 (protocol, wire) 组合（merge 后、env 覆盖后的最终状态）
     validate_wire_matrix(&config.llm.models)?;
-    validate_and_warn_compaction(&config.compaction)?;
+    validate_and_warn_compaction(&mut config.compaction)?;
 
     Ok(config)
 }
@@ -5735,6 +5786,95 @@ mod tests_compaction {
             ..CompactionSection::default()
         };
         assert!(validate_compaction_section(&explicit).unwrap().is_empty());
+    }
+
+    #[test]
+    fn normalize_rejects_zero_keep_recent_turns() {
+        // keep_recent_turns = 0 → 回退默认值 3，并产生 warning
+        let mut section = CompactionSection {
+            keep_recent_turns: 0,
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+        assert_eq!(section.keep_recent_turns, 3);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("keep_recent_turns") && warnings[0].contains(">= 1"),
+            "warning 应说明 keep_recent_turns 范围：{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_small_max_summary_tokens() {
+        // max_summary_tokens < 256 → 回退默认值 2000，并产生 warning
+        let mut section = CompactionSection {
+            max_summary_tokens: 100,
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+        assert_eq!(section.max_summary_tokens, 2000);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("max_summary_tokens") && warnings[0].contains(">= 256"),
+            "warning 应说明 max_summary_tokens 范围：{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_zero_timeout_secs() {
+        // timeout_secs = 0 → 回退默认值 60，并产生 warning
+        let mut section = CompactionSection {
+            timeout_secs: 0,
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+        assert_eq!(section.timeout_secs, 60);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("timeout_secs") && warnings[0].contains("> 0"),
+            "warning 应说明 timeout_secs 范围：{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_large_failure_cooldown_turns() {
+        // failure_cooldown_turns > 100 → 回退默认值 3，并产生 warning
+        let mut section = CompactionSection {
+            failure_cooldown_turns: 101,
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+        assert_eq!(section.failure_cooldown_turns, 3);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("failure_cooldown_turns") && warnings[0].contains("<= 100"),
+            "warning 应说明 failure_cooldown_turns 范围：{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn normalize_keeps_valid_values_without_range_warnings() {
+        // 全部合法范围值 → 不产生范围回退 warning，字段保持原值
+        let mut section = CompactionSection {
+            keep_recent_turns: 1,
+            max_summary_tokens: 256,
+            timeout_secs: 1,
+            failure_cooldown_turns: 100,
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+        assert!(
+            warnings.is_empty(),
+            "合法范围内不应产生 warning：{warnings:?}"
+        );
+        assert_eq!(section.keep_recent_turns, 1);
+        assert_eq!(section.max_summary_tokens, 256);
+        assert_eq!(section.timeout_secs, 1);
+        assert_eq!(section.failure_cooldown_turns, 100);
     }
 
     #[test]

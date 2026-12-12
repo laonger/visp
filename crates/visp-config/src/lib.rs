@@ -13,8 +13,9 @@ pub use config::{
     McpServerConfig, McpTransport, ModelInfo, NotificationProtocol, NotificationSection,
     ObservabilityConfig, OtlpConfig, PruningSection, StorageSection, ToolsSection, Wire,
     apply_config_update, apply_model_override, build_llm_config_from_model, default_wire,
-    init_config, load_config, merge_session_config, model_config_to_info, proto_to_llm_config,
-    resolve_model, resolve_model_key, save_config, supported_wires, validate_compaction_section,
+    init_config, load_config, merge_session_config, model_config_to_info,
+    normalize_compaction_section, proto_to_llm_config, resolve_model, resolve_model_key,
+    save_config, supported_wires, validate_compaction_section,
 };
 pub use hooks::{
     DEFAULT_HOOK_TIMEOUT_MS, HookConfigError, HookRule, HookScope, HooksConfig, OnFull,

@@ -245,6 +245,7 @@ max_context_tokens = 128000
 # target_ratio = 0.30
 
 # 至少保留最近 N 个完整回合的原文
+# 须 >= 1，越界回退默认值 3
 # keep_recent_turns = 3
 
 # 摘要正文 token 上限，按 provider 上报的输出 usage 校验；超限视为不合格
@@ -255,6 +256,7 @@ max_context_tokens = 128000
 # timeout_secs = 60
 
 # 连续失败后跳过的回合数（退避）
+# 须 <= 100，越界回退默认值 3
 # failure_cooldown_turns = 3
 
 # 连续自动压缩次数上限：达上限后退避一个 failure_cooldown_turns 周期；0 = 不限制
