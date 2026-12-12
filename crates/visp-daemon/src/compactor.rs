@@ -263,45 +263,17 @@ pub async fn run_compaction_with_echo(
     }
 
     let messages = [Message::system(prompt.system), Message::user(prompt.user)];
-    let mut call_config = session_config.clone();
-    if let Some(model) = &policy.summary_model {
-        call_config.model = model.clone();
-        call_config.model_key = None;
-    }
-    if let Some(provider_name) = &policy.summary_provider {
-        call_config.provider = Some(provider_name.clone());
-    }
-    call_config.temperature = 0.0;
+    let call_config = summary_call_config(session_config, policy);
 
-    let mut accepted: Option<(String, u64, u64)> = None;
-    for attempt in 0..SUMMARY_MAX_ATTEMPTS {
-        let reply = call_summary(
-            provider,
-            &messages,
-            &call_config,
-            cancel,
-            policy.timeout_secs,
-            echo,
-        )
-        .await?;
-        let summary = reply.text.trim().to_string();
-
-        if summary.is_empty() {
-            if attempt + 1 < SUMMARY_MAX_ATTEMPTS {
-                continue;
-            }
-            return Err(CompactionError::EmptySummary);
-        }
-        accepted = Some((summary, reply.input_tokens, reply.output_tokens));
-        // 本次摘要已被接受：发送块结束边界（显示层用于收束 assistant 块）。
-        if let Some(echo) = echo {
-            log_echo_error("assistant_end", echo.finish_assistant().await);
-        }
-        break;
-    }
-
-    let (summary, input_tokens, output_tokens) = accepted
-        .ok_or_else(|| CompactionError::Internal("summary attempt loop produced none".into()))?;
+    let (summary, input_tokens, output_tokens) = summarize_with_retry(
+        provider,
+        &messages,
+        &call_config,
+        cancel,
+        policy.timeout_secs,
+        echo,
+    )
+    .await?;
 
     let fingerprint = boundary_fingerprint(history, cut).ok_or(CompactionError::NoFingerprint)?;
 
@@ -416,6 +388,71 @@ async fn call_summary(
         _ = cancel.cancelled() => Err(CompactionError::Cancelled),
         result = timed => result,
     }
+}
+
+/// 摘要调用的 LLM 配置：会话配置 + `[compaction]` 的 model/provider 覆盖，
+/// 固定 `temperature = 0`。
+///
+/// 回合起点压缩与回合内摘要共用同一口径，避免两处漂移。
+pub(crate) fn summary_call_config(
+    session_config: &LlmConfig,
+    policy: &CompactionPolicy,
+) -> LlmConfig {
+    let mut call_config = session_config.clone();
+    if let Some(model) = &policy.summary_model {
+        call_config.model = model.clone();
+        call_config.model_key = None;
+    }
+    if let Some(provider_name) = &policy.summary_provider {
+        call_config.provider = Some(provider_name.clone());
+    }
+    call_config.temperature = 0.0;
+    call_config
+}
+
+/// 调用摘要模型并做空正文重试，返回 `(trim 后正文, input_tokens, output_tokens)`。
+///
+/// 语义（与既有回合起点压缩一致）：
+/// - 正文为空时最多尝试 [`SUMMARY_MAX_ATTEMPTS`] 次，仍为空返回
+///   [`CompactionError::EmptySummary`]；
+/// - 非空正文照常接受，**不做长度验收**（超长摘要由模型自行控制，
+///   与近期「移除摘要长度校验」的语义保持）；
+/// - `echo` 非 `None` 时把 assistant 增量透传，并在接受后发送块结束边界。
+pub(crate) async fn summarize_with_retry(
+    provider: &dyn LlmProvider,
+    messages: &[Message],
+    call_config: &LlmConfig,
+    cancel: &CancellationToken,
+    timeout_secs: u64,
+    echo: Option<&dyn CompactionEcho>,
+) -> Result<(String, u64, u64), CompactionError> {
+    for attempt in 0..SUMMARY_MAX_ATTEMPTS {
+        let reply = call_summary(
+            provider,
+            messages,
+            call_config,
+            cancel,
+            timeout_secs,
+            echo,
+        )
+        .await?;
+        let summary = reply.text.trim().to_string();
+
+        if summary.is_empty() {
+            if attempt + 1 < SUMMARY_MAX_ATTEMPTS {
+                continue;
+            }
+            return Err(CompactionError::EmptySummary);
+        }
+        // 本次摘要已被接受：发送块结束边界（显示层用于收束 assistant 块）。
+        if let Some(echo) = echo {
+            log_echo_error("assistant_end", echo.finish_assistant().await);
+        }
+        return Ok((summary, reply.input_tokens, reply.output_tokens));
+    }
+    Err(CompactionError::Internal(
+        "summary attempt loop produced none".into(),
+    ))
 }
 
 fn now_millis() -> i64 {

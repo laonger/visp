@@ -10,6 +10,7 @@ pub mod bus;
 pub mod compaction_trigger;
 pub mod compactor;
 pub mod config;
+pub mod in_turn_compactor;
 pub mod hook_map;
 pub mod hook_runtime;
 pub mod prompt_snapshot;
