@@ -37,6 +37,7 @@ use visp_db::SqliteSessionStore;
 
 use crate::compaction_trigger::{
     TriggerOutcome, maybe_compact_at_turn_start, maybe_compact_at_turn_start_with_echo,
+    measure_trigger,
 };
 use crate::compactor::{CompactionEcho, CompactionGuard, EchoTranscript};
 
@@ -196,9 +197,14 @@ impl Fixture {
 
     /// 新建 manager、建会话并写入历史。
     fn seed(&self, turns: usize) -> (SessionManager, String) {
+        self.seed_with(turns, session_config())
+    }
+
+    /// 同 [`Self::seed`]，但使用调用方给定的会话 LLM 配置（自定义上下文窗口）。
+    fn seed_with(&self, turns: usize, config: LlmConfig) -> (SessionManager, String) {
         let store = SqliteSessionStore::open(&self.path).unwrap();
         let manager = SessionManager::new(store);
-        let session = manager.create(&self.cwd, session_config()).unwrap();
+        let session = manager.create(&self.cwd, config).unwrap();
         for message in turn_messages(turns) {
             manager.append_message(&session.id, message).unwrap();
         }
@@ -515,4 +521,226 @@ fn checkpoint_store_insert(
     checkpoint: &CompactionCheckpoint,
 ) -> Result<(), SessionError> {
     store.insert_checkpoint(checkpoint)
+}
+
+/// 验收项 1 + 2：200 条消息越过触发线 → 压缩成功，折叠视图占用量级下降。
+///
+/// 估算口径：每 turn = 2 条 40 字节消息，单条 `estimate_message_tokens`
+/// = ceil(40/4) + 1 = 11；200 条 ≈ 2200 token。
+#[tokio::test]
+async fn end_to_end_two_hundred_messages_trigger_and_shrink() {
+    let fixture = Fixture::new();
+    let config = LlmConfig {
+        model: "session-model".into(),
+        provider: Some("session-provider".into()),
+        max_context_tokens: 3000,
+        max_output_tokens: 500,
+        ..Default::default()
+    };
+    // 100 turn → 200 条消息。
+    let (manager, id) = fixture.seed_with(100, config);
+    let provider = ScriptedProvider::summary("compacted summary");
+    let guard = CompactionGuard::new();
+    let trimmer = trimmer();
+
+    let mut ctx = manager
+        .start_loop(&id, &trimmer, None, None)
+        .expect("start_loop");
+    start(&mut ctx);
+    assert_eq!(ctx.history.len(), 200, "100 turn = 200 条消息");
+
+    // 压缩前：available = 3000 - 500 - 100(system) = 2400；触发线 = 1200。
+    let before = measure_trigger(&ctx, 100);
+    assert!(before.over_trigger, "2200 token 应越过 1200 触发线");
+    assert_eq!(before.available, 2400);
+    assert_eq!(before.occupied, 2200, "200 条 × 11 token");
+    assert!(
+        before.occupied > (before.available as f64 * 0.5) as u64,
+        "占用须超过 trigger_ratio=0.5 的触发线"
+    );
+
+    let outcome = maybe_compact_at_turn_start(
+        &mut ctx,
+        &provider,
+        &manager,
+        &SummaryTemplate::builtin(),
+        Some(100),
+        &guard,
+    )
+    .await;
+    let checkpoint = match outcome {
+        TriggerOutcome::Compacted { checkpoint, .. } => checkpoint,
+        other => panic!("expected Compacted, got {other:?}"),
+    };
+    assert_eq!(provider.calls(), 1, "首次触发调用一次摘要模型");
+
+    // 发送视图 = 摘要伪消息 + 尾部原文。
+    //
+    // 本 harness 不跑真实首请求，`fold_history` 的结果就是该请求的 history。
+    // 切割点由 `select_cut_point` 决定：target = max_context × target_ratio
+    // = 3000 × 0.3 = 900；它取「最早使尾部 ≤ 900」的回合边界，
+    // 即 200 - cut 条 × 11 ≤ 900 → cut = 120，尾部 80 条。
+    // 故折叠视图 = 1 条摘要 + 80 条尾部原文 = 81 条（计划的 5 条仅在 target
+    // 收紧到 ≈44~65 token 时出现，本窗口下不成立）。
+    let folded = fold_history(&ctx.history, ctx.checkpoint.as_ref());
+    let first = folded.messages.first().expect("folded view non-empty");
+    assert!(
+        first.content.starts_with(SUMMARY_PREFIX),
+        "首条应为摘要伪消息：{}",
+        first.content
+    );
+    assert_eq!(checkpoint.up_to_index, 120);
+    assert_eq!(folded.messages.len(), 1 + (200 - checkpoint.up_to_index));
+    assert!(folded.messages.len() == 81);
+    assert!(
+        folded.messages.len() * 2 < ctx.history.len(),
+        "折叠视图须远小于 200 条全量：{}",
+        folded.messages.len()
+    );
+
+    // 压缩后：available 不变，占用 ≈ 尾部 880 + 摘要伪消息 16 = 896。
+    // 注意：实现里 target 线按 `max_context × target_ratio`（900）判定，
+    // 而不是 `available × 0.3`（720），故这里以 900 为基准断言。
+    let after = measure_trigger(&ctx, 100);
+    assert_eq!(after.available, before.available);
+    assert!(!after.over_trigger, "折叠后应低于触发线");
+    assert_eq!(after.occupied, 896);
+    assert!(
+        after.occupied <= 900 + 64,
+        "占用应贴近 target 线（900）加上摘要开销：{}",
+        after.occupied
+    );
+    assert!(
+        after.occupied * 2 < before.occupied,
+        "量级下降：{} → {}",
+        before.occupied,
+        after.occupied
+    );
+
+    assert_eq!(ctx.history.len(), 200, "压缩不裁剪内存 history");
+    let persisted = manager.latest_checkpoint(&id).unwrap().expect("checkpoint");
+    assert_eq!(persisted.summary, "compacted summary");
+}
+
+/// 验收项 7：切换模型窗口后 checkpoint 保留、预算按新窗口重算；切回小窗口
+/// 后可再次压缩，且新摘要基于前序摘要增量更新（链式）。
+#[tokio::test]
+async fn end_to_end_model_switch_recomputes_budget_keeps_checkpoint() {
+    let fixture = Fixture::new();
+    let (manager, id) = fixture.seed(6);
+    let provider = ScriptedProvider::summary("compacted summary");
+    let guard = CompactionGuard::new();
+    let trimmer = trimmer();
+    let template = SummaryTemplate::builtin();
+    // 局部策略：keep_recent_turns=1，保证切回小窗口、history 增长后仍有切割点。
+    let small_policy = CompactionPolicy {
+        keep_recent_turns: 1,
+        ..policy()
+    };
+
+    // 第一回合（小窗口 200/50）：触发一次压缩。
+    let mut ctx = manager
+        .start_loop(&id, &trimmer, None, None)
+        .expect("start_loop");
+    ctx.compaction = small_policy.clone();
+    let small_available = measure_trigger(&ctx, 0).available;
+    assert_eq!(small_available, 150, "200 - 50 = 150");
+
+    let first =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &manager, &template, Some(0), &guard)
+            .await;
+    let first_up_to = match first {
+        TriggerOutcome::Compacted { checkpoint, .. } => checkpoint.up_to_index,
+        other => panic!("expected Compacted, got {other:?}"),
+    };
+    assert!(first_up_to > 0 && first_up_to < 12);
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(ctx.history.len(), 12);
+
+    manager.finish_loop(&id, SessionStatus::Idle).unwrap();
+    drop(manager);
+
+    // 切到更大窗口的模型：8000/500。
+    let reopened = fixture.reopen();
+    reopened
+        .update_config(
+            &id,
+            LlmConfig {
+                model: "big-model".into(),
+                provider: Some("session-provider".into()),
+                max_context_tokens: 8000,
+                max_output_tokens: 500,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut ctx = reopened
+        .start_loop(&id, &trimmer, None, None)
+        .expect("start_loop big window");
+    ctx.compaction = small_policy.clone();
+
+    // checkpoint 保留（`start_loop` 从 SQLite 恢复，边界指纹校验通过）。
+    let restored = ctx.checkpoint.clone().expect("checkpoint restored");
+    assert_eq!(restored.up_to_index, first_up_to);
+    assert_eq!(restored.summary, "compacted summary");
+    assert_eq!(ctx.history.len(), 12, "恢复后 history 仍是全量");
+
+    // 预算按新窗口重算：available = 8000 - 500 = 7500。
+    let big_available = measure_trigger(&ctx, 0).available;
+    assert_eq!(big_available, 7500);
+    assert!(
+        big_available > small_available,
+        "大窗口 available 应明显变大：{small_available} → {big_available}"
+    );
+    let big_outcome =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &reopened, &template, Some(0), &guard)
+            .await;
+    assert_eq!(
+        big_outcome,
+        TriggerOutcome::BelowTrigger,
+        "大窗口下同一占用不再越线"
+    );
+    assert_eq!(provider.calls(), 1, "未越线不得再次调用 provider");
+
+    // 切回小窗口，并模拟后续回合继续累积 3 turn（+6 条消息）。
+    //
+    // 说明：只切回窗口而不追加消息时，上次压缩后占用（≈ target 线）仍低于
+    // 触发线，`maybe_compact_at_turn_start` 会返回 `BelowTrigger`；追加消息
+    // 才能让「再次压缩」真实发生，从而验证链式摘要。
+    reopened.update_config(&id, session_config()).unwrap();
+    reopened.finish_loop(&id, SessionStatus::Idle).unwrap();
+    for message in turn_messages(3) {
+        reopened.append_message(&id, message).unwrap();
+    }
+
+    let mut ctx = reopened
+        .start_loop(&id, &trimmer, None, None)
+        .expect("start_loop small window again");
+    ctx.compaction = small_policy.clone();
+    let restored = ctx.checkpoint.clone().expect("checkpoint still restored");
+    assert_eq!(restored.up_to_index, first_up_to, "切回窗口不丢 checkpoint");
+    assert_eq!(ctx.history.len(), 18, "12 条原始 + 6 条新增");
+
+    let before = measure_trigger(&ctx, 0);
+    assert!(before.over_trigger, "新增消息后应重新越过触发线");
+
+    let second =
+        maybe_compact_at_turn_start(&mut ctx, &provider, &reopened, &template, Some(0), &guard)
+            .await;
+    let second_up_to = match second {
+        TriggerOutcome::Compacted { checkpoint, .. } => checkpoint.up_to_index,
+        other => panic!("expected Compacted, got {other:?}"),
+    };
+    assert!(
+        second_up_to >= first_up_to,
+        "新切割点不得回退：{first_up_to} → {second_up_to}"
+    );
+    assert_eq!(provider.calls(), 2, "第二次压缩调用第二个摘要请求");
+    // 链式证据：第二次摘要输入包含第一次的摘要正文。
+    // （实现以「上一份摘要 + 本段对话」渲染，使用 `{prev_summary}`/
+    // `{messages}` 占位，不含 `SUMMARY_PREFIX` 前缀。）
+    assert!(
+        provider.last_prompt().contains("compacted summary"),
+        "第二份摘要请求应带上前序摘要正文"
+    );
 }

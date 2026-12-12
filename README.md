@@ -115,6 +115,17 @@ Agent 定义从 `.visp/agents/*.md` 加载（YAML frontmatter + Markdown），�
 - `session_checkpoint` — 上下文压缩产物（前缀摘要 + 边界指纹 + 审计字段，唯一键 `(session_id, up_to_index)`）
 - `prompt_snapshot` — system prompt 快照（按 `provider`/`model`/`cwd` 唯一，存拼接文本、SHA-256、token 数），用于精确统计 system prompt 占用
 
+迁移历史（`user_version` 递增，旧库启动时自动升级）：
+
+| 版本 | 变更 |
+|---|---|
+| v7 | 新增 `prompt_snapshot` — system prompt 快照缓存（按 `provider`/`model`/`cwd` 唯一） |
+| v8 | 新增 `session_checkpoint` — 上下文压缩检查点 |
+| v9 | `session.parent_tool_call_id` — 子 session 绑定父消息的 `tool_call_id` |
+| v10 | 新增 `approval_decision` — 工具审批审计 |
+
+建表与列补齐（`ALTER TABLE ADD COLUMN`）均幂等：按 `pragma_table_info` 判存在后再执行，因此版本号被提前抬高的库也能自愈。
+
 恢复会话（`-s`）时按原始顺序回放消息、提问块与审批记录。
 
 ### 多模型配置

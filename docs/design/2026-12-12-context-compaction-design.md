@@ -109,43 +109,42 @@ visp-daemon      （中改）手动压缩拦截与执行（复用 core 压缩例
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | true | 总开关（关闭后 `/compact` 也不可用） |
-| `trigger_ratio` | 0.80 | 占用率超过 `available × trigger_ratio` 触发自动压缩 |
-| `target_ratio` | 0.50 | 压缩后期望占用率上限（切割点选择的校验目标） |
-| `keep_recent_turns` | 2 | 至少保留最近 N 个完整回合原文 |
-| `min_messages` | 6 | 少于该条数不做自动压缩（避免小会话反复触发） |
+| `trigger_ratio` | 0.75 | 占用率超过 `available × trigger_ratio` 触发自动压缩 |
+| `target_ratio` | 0.30 | 压缩后期望占用率上限（切割点选择的校验目标；基准见 §3.2 待办） |
+| `keep_recent_turns` | 3 | 至少保留最近 N 个完整回合原文（最少保留量，不是压缩终止条件） |
+| `min_messages` | 6（**未实现**） | 少于该条数不做自动压缩（避免小会话反复触发）；当前改由「触发阈值 + 切割点返回 `None`（无可压缩量）」间接规避 |
 | `max_summary_tokens` | 2000 | 摘要正文上限；超限视为输出不合格 |
 | `summary_provider` | 空（跟随会话 provider） | 摘要模型 provider；显式填写才覆盖 |
 | `summary_model` | 空（跟随会话 model） | 摘要模型；显式填写才覆盖（如换更便宜的模型） |
 | `timeout_secs` | 60 | 摘要 LLM 调用超时 |
 | `failure_cooldown_turns` | 3 | 连续失败后跳过的回合数（退避） |
-| `max_consecutive_compactions` | 3 | 连续自动压缩次数上限，达上限强制退避一个 cooldown 周期（防「压缩→仍超阈→再压缩」烧钱循环） |
+| `max_consecutive_compactions` | 3（**未实现**） | 连续自动压缩次数上限，达上限强制退避一个 cooldown 周期（防「压缩→仍超阈→再压缩」烧钱循环）；当前仅失败冷却，成功路径无次数退避 |
 | `summary_max_context_tokens` | 0（跟随会话模型） | 摘要模型的上下文窗口；`summary_model` 指向另一模型时必须显式配置，用于计算摘要输入上限；为 0 且显式指定了 `summary_model` 时回退为跟随会话模型窗口并 warning |
 
-配置加载校验：`trigger_ratio < target_ratio`、`target_ratio < 1`、`keep_recent_turns ≥ 1`、`min_messages ≥ 2`，违反任一项则拒绝启动并给出明确错误。
+配置加载校验（实现现状）：仅 `0 < target_ratio < trigger_ratio ≤ 1` 为硬校验，违反则拒绝启动；`summary_model` 有值而 `summary_max_context_tokens == 0` 记 warning 并回退跟随会话窗口；其余字段暂不做范围校验。
 
 预算公式沿用剪裁层口径：
 
 ```
 available = max_context_tokens − max_output_tokens − system_tokens
 occupied  = 锚点(真实 usage) + pending(追加量)；无锚点时 = 全量估算
-触发条件  = occupied > available × trigger_ratio 且 历史条数 ≥ min_messages
+触发条件  = occupied > available × trigger_ratio
+           （设计稿原含「历史条数 ≥ min_messages」门槛，当前实现未落该字段）
 ```
 
 其中 `system_tokens` 优先取 `prompt_snapshot.tokens`（按 `(provider, model, cwd)` 的真实值），缺失时回退估算。
 
 **触发口径与剪裁层同源**：上式不新建第三份公式，`available` 与 `projected` 直接复用剪裁层 `compute_deficit`（`visp-context/src/engine.rs:57`，`safety_margin = 0`）的返回值。差异只在阈值：剪裁在 `projected > available` 时动作，压缩在 `projected > available × trigger_ratio` 时动作，天然满足「先剪裁、后压缩」。
 
-**配置校验（加载即校验；非法项回退默认值并 warning，不阻断启动）**：
+**配置校验（实现现状：仅 ratio 三元组是硬错误，其余字段不校验）**：
 
-| 规则 | 非法时回退 |
-|---|---|
-| `0 < target_ratio < trigger_ratio <= 1` | 0.50 / 0.80 |
-| `keep_recent_turns >= 1` | 2 |
-| `min_messages >= keep_recent_turns × 2` | 6 |
-| `max_summary_tokens >= 256` | 2000 |
-| `timeout_secs > 0` | 60 |
-| `failure_cooldown_turns <= 100` | 3 |
-| `max_consecutive_compactions >= 1` | 3 |
+| 规则 | 违反时行为 | 实现 |
+|---|---|---|
+| `0 < target_ratio < trigger_ratio <= 1` | 拒绝启动（配置错误） | ✅ `validate_compaction_section` |
+| `summary_model` 有值且 `summary_max_context_tokens == 0` | warning + 回退跟随会话窗口 | ✅ 同上 |
+| `keep_recent_turns >= 1` / `max_summary_tokens >= 256` / `timeout_secs > 0` / `failure_cooldown_turns <= 100` | 设计稿要求回退默认值 + warning | ❌ 未实现（按用户填写值直接使用） |
+
+**待办：target 基准不一致**。`select_cut_point` 以 `max_context_tokens × target_ratio` 为目标（窗口基准，`compactor.rs`），触发判定以 `available × trigger_ratio` 为基准（`available` 已扣 output/system token）。system prompt 较大时目标线可能高于触发线，理论上会导致每回合重复压缩；建议统一为 `available × target_ratio`。
 
 **system_tokens 真值注入接口（实现契约）**：`TrimContext.system_tokens` 目前是 `PromptBuilder::build_with_ledger` 内部估算值（`prompt.rs:129`），调用方无法覆盖。本设计新增：
 

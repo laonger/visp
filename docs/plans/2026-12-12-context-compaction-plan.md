@@ -654,7 +654,8 @@ test(daemon): add context compaction acceptance coverage
 - 7b TUI pending/transient 状态行：`crates/visp-tui`（commit `82b012d`）
 - 7c 文档：`docs/examples/daemon.example.toml` 追加 `[compaction]` 示例段；README 新增「上下文压缩」小节（透明性、`/compact`、降级策略），并修正配置示例链接为 `docs/examples/daemon.example.toml`
 - 8 门禁：`cargo build` / `clippy -D warnings` / `fmt --check` / `test --workspace` 全绿
-- 采纳偏差：`TurnStartHook` trait 已导出但 orchestrator 侧未使用其注册路径，实际触发点为 `compaction_trigger::maybe_compact_at_turn_start` 的显式调用；trait 保留给后续 reractor，文档注释已注明 `/reload` 不重建 Orchestrator（改 `[compaction]` 需重启）
+- `TurnStartHook` 接线（2026-12-12 核实）：daemon 在 `crates/visp-daemon/src/main.rs:571` 通过 `Orchestrator::set_turn_start_hook` 注册 `DaemonTurnStartHook`；orchestrator 在首次 LLM 请求前调用 `hook.before_turn(&mut ctx, provider)`，主 agent 于 `crates/visp-agent/src/orchestrator.rs:726`、子 agent 于 `:1137`（子 agent 是否跳过由 `ctx.agent_kind` 在钩子内判定，见 `turn_start_hook.rs` 的 `sub_agent_is_skipped` 测试）。`compaction_trigger::maybe_compact_at_turn_start` 即该钩子的实现体，不再有「trait 未使用」的偏差。
+- 文档注释已注明 `/reload` 不重建 Orchestrator（改 `[compaction]` 需重启）。
 
 ### ✅ Wave 6（2026-12-12：摘要交换回显与落库）
 
@@ -664,6 +665,31 @@ test(daemon): add context compaction acceptance coverage
 - 回显失败（sink 关闭 / 发送错误 / 落库失败）只记 `debug!`/`warn!`，绝不阻断对话与压缩
 - 测试：`compactor_tests`（回显顺序、sink 失败不阻断）、`compaction_integration_tests`（自动压缩落库三条且下一次请求不含）、`event_tests`（system TextDelta + UserMessage 渲染为独立两块）
 
-**剩余（可选）**
+### ✅ Wave 7（2026-12-12：步骤 8 验收收口）
 
-- 步骤 8 的 1/2/3/7 四条（200 条消息触发、occupied 下降、重启后折叠、切模型重算）目前由各 Wave 单测间接覆盖，尚未落 `crates/visp-daemon/tests/compaction_e2e.rs` 端到端用例。
+验收用例落在 `crates/visp-daemon/src/compaction_integration_tests.rs`（进程内 `#[cfg(test)]` 模块，而非计划原定的 `crates/visp-daemon/tests/compaction_e2e.rs`）。偏差原因：端到端需要直接装配 `CompactionGuard`、`maybe_compact_at_turn_start`、`SqliteSessionStore`，走 `pub` API 的外部 `tests/` 只能间接覆盖。装配链路与真实 daemon 一致（真实 SQLite + tempdir + `start_loop`/`finish_loop` + scripted provider），未使用真实 LLM。
+
+| # | 验收项 | 覆盖用例 |
+|---|---|---|
+| 1 | 200 条消息触发自动压缩，发送内容 = 摘要 + 尾部 | `end_to_end_two_hundred_messages_trigger_and_shrink`（100 turn = 200 条，occupied 2200 / available 2400 → `Compacted`，折叠视图首条为 `SUMMARY_PREFIX`） |
+| 2 | 压缩后 occupied 显著低于 target 线 | 同上：2200 → 896（target 线 900；折叠视图 = 摘要 + 80 条尾部） |
+| 3 | 重启 resume 仍为折叠视图，TUI 回放全量 | `end_to_end_compaction_persists_and_restores_next_turn`（重开 `SqliteSessionStore` 后 `ctx.checkpoint` 恢复、`history.len()` 不变） |
+| 4 | `/compact` 成功/忙碌/无内容/失败四条路径与门禁复位 | `service_tests`：`compact_idle_success_status_line` / `compact_busy_rejected` / `compact_double_rejected` / `compact_nothing_to_do` / `compact_failure_error_frame` / `compact_transient_line_not_persisted` |
+| 5 | 切割点永不拆 tool 配对 | `visp-context::compaction::cut_tests`：`never_splits_tool_pair` + 确定性 LCG 随机历史（`cut_tests.rs:56`，自实现 LCG 避免新增 proptest 依赖）+ `cut_on_turn_boundary` / `respects_prev_up_to` / `expands_when_insufficient` |
+| 6 | 摘要失败/超时/超长不阻断会话 | `compactor_tests`（失败/超时/超长分类）+ `end_to_end_failure_enters_cooldown`（冷却后仍继续对话） |
+| 7 | 切模型（窗口变化）后 checkpoint 保留并重算预算 | `end_to_end_model_switch_recomputes_budget_keeps_checkpoint`：小窗口 200/50 首压（`up_to_index=8`）→ 切 8000/500（checkpoint 保留、available 150→7500、再触发返回 `BelowTrigger`）→ 切回小窗口 + 追加 3 回合 → 再次 `Compacted`（`up_to_index` 8→14） |
+| 8 | 连续压缩成链，摘要包含前序 | `compaction_trigger_tests::chained_compaction_includes_prev` + `end_to_end_summary_prompt_contains_prefix_history`；e2e 中以第二次摘要请求 prompt 含前序摘要正文作证 |
+| 9 | 全部逻辑可离线单测 | 全部用例使用 scripted provider / 真实 SQLite tempdir，无网络与真实模型 |
+| 10 | 边界篡改触发回退 + 同边界 UPSERT 覆盖 | `restore`/`fold` 降级用例（缺失、指纹不符、越界）+ `upsert_same_boundary` + `migration_tolerates_leftover_snapshot_text_column` |
+
+实测偏差（按实现行为记录，未放宽断言）：
+
+- 折叠视图条数不是固定 5 条：`select_cut_point` 的 `target_tokens = max_context_tokens × target_ratio`（3000×0.3=900），取最早满足「尾部 ≤ 900」的回合边界 → `up_to_index=120`，折叠视图 81 条。`keep_recent_turns=2` 是最少保留量，不是压缩终止条件。
+- 压缩后占用 = 896（尾部 880 + 摘要伪消息 16），并非 `available × target_ratio`（720）；见下方基准不一致待办。
+- 验收 7 切回小窗口后**需新增回合**才会再次越阈（压缩后占用 60 < 触发线 75），测试追加 3 个回合模拟真实续聊。
+- 链式摘要证据用「摘要输入含前序摘要正文」而非 `SUMMARY_PREFIX`：`render_summary_prompt` 通过 `{prev_summary}` 渲染正文，前缀只在折叠视图拼接。
+
+**已知待办（设计稿有、代码未落）**
+
+1. `min_messages`（历史条数门槛）与 `max_consecutive_compactions`（连续压缩退避）未实现：`[compaction]` 与 `CompactionPolicy` 均无对应字段。前者目前由触发阈值 + `select_cut_point` 返回 `None`（无可压缩量）间接规避；后者缺失意味着「压缩 → 仍越阈 → 再压缩」的成功路径没有次数退避，仅 `CompactionGuard` 的失败冷却兜底。
+2. target 基准不一致：`crates/visp-daemon/src/compactor.rs:228` 用 `max_context_tokens × target_ratio`，`compaction_trigger` 用 `available × trigger_ratio`（`available` 已扣 output/system）。system prompt 较大时 target 线可能高于触发线，理论上会每回合重复压缩。建议统一为 `available × target_ratio`。
