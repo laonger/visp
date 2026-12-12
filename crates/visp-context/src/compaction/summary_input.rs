@@ -12,6 +12,10 @@ const ASSISTANT_TEXT_MAX_CHARS: usize = 4_000;
 /// 截断标记。
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 
+/// 回合段摘要输入上限：摘要窗口 × 6 / 10。
+const TURN_SUMMARY_WINDOW_NUMERATOR: u64 = 6;
+const TURN_SUMMARY_WINDOW_DENOMINATOR: u64 = 10;
+
 const PREV_SUMMARY_HEADER: &str = "[上一份对话摘要，请在基础上增量更新，只输出更新后的完整摘要]";
 const RANGE_HEADER: &str = "[以下为本段需要压缩的对话]";
 
@@ -71,6 +75,69 @@ pub fn build_summary_input(
         entries[first_user].protected = true;
     }
 
+    assemble_input(entries, prev_summary, limit_tokens)
+}
+
+/// 把逐条消息扩展为回合段摘要输入。
+///
+/// 与 [`build_summary_input`] 的差异：
+/// - 只序列化 `[turn_start + 1, cut)` 的消息，本回合 user 请求
+///   `history[turn_start]` 以原文置首并受截断保护（不参与最旧优先丢弃）；
+/// - `skip_context` 消息直接跳过；
+/// - 单条裁剪常量与 [`build_summary_input`] 相同（工具 ≤ 2000、助手 ≤ 4000 字符）；
+/// - 总预算 = 摘要窗口 × 0.6；摘要窗口取
+///   `summary_max_context_tokens`，为 `0` 时跟随 `session_max_context_tokens`；
+/// - `prev_turn_summary` 置首并标注增量更新（二次折叠链）。
+pub fn build_turn_summary_input(
+    history: &[Message],
+    turn_start: usize,
+    cut: usize,
+    prev_turn_summary: Option<&str>,
+    summary_max_context_tokens: u64,
+    session_max_context_tokens: u64,
+) -> SummaryInput {
+    let window = if summary_max_context_tokens > 0 {
+        summary_max_context_tokens
+    } else {
+        session_max_context_tokens
+    };
+    let limit_tokens =
+        window.saturating_mul(TURN_SUMMARY_WINDOW_NUMERATOR) / TURN_SUMMARY_WINDOW_DENOMINATOR;
+
+    let mut entries: Vec<Entry> = Vec::new();
+
+    // 本回合 user 请求原文置首；受保护，不会被最旧优先丢弃规则裁掉。
+    if let Some(request) = history.get(turn_start) {
+        entries.push(Entry {
+            is_user: true,
+            protected: true,
+            line: format!("[turn] user: {}", request.content),
+        });
+    }
+
+    let end = cut.min(history.len());
+    let start = turn_start.saturating_add(1).min(end);
+    for (offset, msg) in history[start..end].iter().enumerate() {
+        if msg.skip_context {
+            continue;
+        }
+        let idx = start + offset;
+        entries.push(Entry {
+            is_user: msg.role == Role::User,
+            protected: false,
+            line: format!("[{idx}] {}: {}", role_name(&msg.role), message_content(msg)),
+        });
+    }
+
+    assemble_input(entries, prev_turn_summary, limit_tokens)
+}
+
+/// 按最旧优先规则丢弃可裁剪条目，渲染最终文本。
+fn assemble_input(
+    entries: Vec<Entry>,
+    prev_summary: Option<&str>,
+    limit_tokens: u64,
+) -> SummaryInput {
     let mut dropped = vec![false; entries.len()];
     let mut text = render_block(&entries, &dropped, prev_summary, 0);
     while estimate_tokens(&text) as u64 > limit_tokens {
