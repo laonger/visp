@@ -82,9 +82,11 @@ pub enum TriggerOutcome {
 
 /// 计算触发判定（纯函数，便于测试日志字段）。
 pub fn measure_trigger(ctx: &AgentLoopContext, system_tokens: u64) -> TriggerMeasurement {
-    let available = u64::from(ctx.config.max_context_tokens)
-        .saturating_sub(u64::from(ctx.config.max_output_tokens))
-        .saturating_sub(system_tokens);
+    let available = crate::compactor::available_budget(
+        ctx.config.max_context_tokens,
+        ctx.config.max_output_tokens,
+        system_tokens,
+    );
 
     // 触发线 = available × trigger_ratio；用等价的 TrimContext 复用
     // `compute_deficit` 的投影口径（anchor + pending，缺失时整段估算）。

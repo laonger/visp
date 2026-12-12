@@ -796,3 +796,26 @@ async fn target_basis_aligns_with_available() {
         "折叠后占用 {folded_tokens} 须 ≤ available×target_ratio（{target}）"
     );
 }
+
+/// `available_budget` 正常路径：`context − output − system`。
+#[test]
+fn available_budget_normal_path() {
+    assert_eq!(crate::compactor::available_budget(4000, 600, 1000), 2400);
+    assert_eq!(
+        crate::compactor::available_budget(128_000, 40_960, 0),
+        87_040
+    );
+}
+
+/// `available_budget` 退化路径：`output >= context` 时不扣输出预留，
+/// 避免预算归零导致触发线为 0、每回合必压（复刻 CommandCode 配置事故）。
+#[test]
+fn available_budget_degenerate_output_reserve() {
+    assert_eq!(
+        crate::compactor::available_budget(100_000, 131_072, 5_000),
+        95_000
+    );
+    assert_eq!(crate::compactor::available_budget(200, 200, 0), 200);
+    // system 本身超过窗口：预算仍为 0，由调用方的 fallback 兜底。
+    assert_eq!(crate::compactor::available_budget(200, 250, 300), 0);
+}

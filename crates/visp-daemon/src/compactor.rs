@@ -173,6 +173,25 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
     }
 }
 
+/// 可用预算（token）：`max_context − max_output − system`。
+///
+/// 异常配置防御：当 `max_output >= max_context`（输出预留吞掉整个窗口）时，
+/// 若仍按原公式 `saturating_sub` 会把预算归零，导致触发线为 0、每个回合起点
+/// 都触发压缩。此时退化为 `max_context − system`，即不扣输出预留。
+pub(crate) fn available_budget(
+    max_context_tokens: u32,
+    max_output_tokens: u32,
+    system_tokens: u64,
+) -> u64 {
+    let context = u64::from(max_context_tokens);
+    let output = u64::from(max_output_tokens);
+    if output >= context {
+        context.saturating_sub(system_tokens)
+    } else {
+        context.saturating_sub(output).saturating_sub(system_tokens)
+    }
+}
+
 /// 压缩目标线（token）：与自动触发线同基准，取 `available × target_ratio`。
 ///
 /// `available` 已扣除 output 预留与 system prompt 真值，故压缩后的目标占用低于
@@ -183,9 +202,11 @@ fn target_tokens_from_available(
     policy: &CompactionPolicy,
     system_tokens: u64,
 ) -> u64 {
-    let available = u64::from(session_config.max_context_tokens)
-        .saturating_sub(u64::from(session_config.max_output_tokens))
-        .saturating_sub(system_tokens);
+    let available = available_budget(
+        session_config.max_context_tokens,
+        session_config.max_output_tokens,
+        system_tokens,
+    );
     if available == 0 {
         // 预算耗尽（异常配置）：退回窗口基准，避免 target=0 导致切到最前面。
         (f64::from(session_config.max_context_tokens) * f64::from(policy.target_ratio)).round()

@@ -500,3 +500,43 @@ async fn consecutive_cap_prevents_repeated_compaction() {
     assert_eq!(second, TriggerOutcome::Cooldown);
     assert_eq!(provider.calls(), 1, "冷却期内不得再次调用摘要模型");
 }
+
+/// 异常配置防御：`max_output_tokens >= max_context_tokens` 时，available 退化为
+/// `max_context − system`（不扣输出预留），触发线不再归零，避免每回合必压。
+#[test]
+fn degenerate_output_reserve_uses_window_basis() {
+    // 复刻真实事故配置：窗口 100K，输出预留 131072（> 窗口）。
+    // 对应测试配置：窗口 200，输出预留 250。
+    let measurement = measure_trigger(&test_ctx(turn_history(1), degenerate_config(), policy()), 0);
+    assert_eq!(
+        measurement.available, 200,
+        "available = max_context（输出预留 >= 窗口时不扣）"
+    );
+    // 触发线 = 200 × 0.5 = 100；2 条消息 ≈ 22 token，不应触发。
+    assert!(
+        !measurement.over_trigger,
+        "短历史不应触发（触发线不再为 0）"
+    );
+
+    // 长历史（12 条 × 11 = 132 > 100）正常越线。
+    assert!(
+        measure_trigger(&test_ctx(turn_history(6), degenerate_config(), policy()), 0).over_trigger
+    );
+
+    // system 真值照常扣除。
+    let with_system = measure_trigger(
+        &test_ctx(turn_history(1), degenerate_config(), policy()),
+        150,
+    );
+    assert_eq!(with_system.available, 50, "available = 200 − 150（system）");
+}
+
+fn degenerate_config() -> LlmConfig {
+    LlmConfig {
+        model: "session-model".into(),
+        provider: Some("session-provider".into()),
+        max_context_tokens: 200,
+        max_output_tokens: 250,
+        ..Default::default()
+    }
+}
