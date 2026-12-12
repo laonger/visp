@@ -5,12 +5,16 @@
 
 mod fold;
 pub mod in_turn;
+pub mod summary_input;
+pub mod turn_cut;
 
 pub use fold::{FoldView, fold_history, fold_history_with_turn};
 pub use in_turn::{
     InTurnTriggerDecision, InTurnTriggerInput, evaluate_in_turn_trigger, guards_allow,
-    occupied_tokens, trigger_line, view_tokens,
+    occupied_tokens, segment_tokens, trigger_line, view_tokens,
 };
+pub use summary_input::{SummaryInput, build_summary_input, build_turn_summary_input};
+pub use turn_cut::{TurnCutPolicy, select_turn_cut_point};
 
 use std::fmt;
 
@@ -392,3 +396,10 @@ pub fn turn_summary_pseudo_message(summary: &str) -> Message {
     msg.estimated_tokens = estimate_message_tokens(&msg);
     msg
 }
+
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod turn_cut_tests;
+#[cfg(test)]
+mod turn_summary_input_tests;

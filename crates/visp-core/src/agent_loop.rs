@@ -345,9 +345,14 @@ async fn setup_iteration(
          If all work is done, respond without making any tool calls.]",
         );
     }
-    // 折叠视图：有 checkpoint 时发送「摘要伪消息 + 未摘要尾部」，否则原样全量。
+    // 折叠视图：checkpoint 折叠（历史前缀）+ 回合内折叠（本回合较早 iteration）串联。
     // 真实 history 不受影响（tool 执行、持久化仍走 `ctx.history`）。
-    let folded = crate::compaction::fold_history(&ctx.history, ctx.checkpoint.as_ref());
+    let folded = crate::compaction::fold_history_with_turn(
+        &ctx.history,
+        ctx.checkpoint.as_ref(),
+        ctx.turn_fold_state.fold.as_ref(),
+        ctx.turn_start_index,
+    );
 
     let mut messages = PromptBuilder::build_with_ledger(
         &enriched_template,
@@ -387,10 +392,10 @@ async fn setup_iteration(
     Ok(IterationContext { messages, tools })
 }
 
-/// 回合内压缩触发判定（设计 §5.1）。
+/// 回合内压缩：触发判定 + 折叠例程（设计 §5.1–§5.3）。
 ///
 /// 执行顺序：取消检查 → 守卫（注入/开关/子 agent/iteration/次数/冷却）→
-/// 占用测量 → 触发线比较。返回 `true` 表示本次 iteration 应执行折叠例程。
+/// 占用测量 → 切割点 → 摘要输入 → `InTurnCompactor` 摘要 → 更新 `TurnFoldState`。
 ///
 /// 占用口径与回合起点压缩同源：
 /// - 有锚点：`anchor + pending − 净回收 + 摘要占用`（`turn_fold_state.fold` 存在时）；
@@ -398,12 +403,17 @@ async fn setup_iteration(
 ///
 /// `available` 复用 [`crate::compaction::available_budget`]；`system_tokens`
 /// 沿用回合起点注入的 `system_tokens_override`（未注入时按 0）。
+///
+/// 折叠只影响后续请求的发送视图，不修改 `ctx.history`、不落库；摘要调用
+/// 期间不持有任何锁（`ctx` 为 loop 独占可变借用）。任何失败/无可折叠量都
+/// 只放弃本次折叠，回合继续。返回是否产生了新的折叠。
 async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: &str) -> bool {
     // 取消检查先行：已取消时走既有取消路径，不发起摘要调用。
     if ctx.cancel_token.is_cancelled() {
         return false;
     }
 
+    let turn_start = ctx.turn_start_index;
     let available = crate::compaction::available_budget(
         ctx.config.max_context_tokens,
         ctx.config.max_output_tokens,
@@ -413,7 +423,7 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
         &ctx.history,
         ctx.checkpoint.as_ref(),
         ctx.turn_fold_state.fold.as_ref(),
-        ctx.turn_start_index,
+        turn_start,
     );
     let decision = crate::compaction::evaluate_in_turn_trigger(
         &crate::compaction::InTurnTriggerInput {
@@ -428,18 +438,139 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
             available_tokens: available,
         },
     );
+    if !decision.triggered {
+        tracing::debug!(
+            session_id = %sid,
+            iteration,
+            occupied = decision.occupied,
+            trigger_line = decision.trigger_line,
+            available,
+            "in-turn compaction not triggered"
+        );
+        return false;
+    }
 
+    // 切割点：从最旧候选点扫描，取「折叠后达标且折叠量最小」的 iteration 边界。
+    // `current_tokens` 传未应用回合内折叠的整段估算——select 内部会减去
+    // `[turn_start + 1, cut)` 的累计折叠量，二次折叠时不会重复扣减旧边界。
+    let gross_view = crate::compaction::fold_history_with_turn(
+        &ctx.history,
+        ctx.checkpoint.as_ref(),
+        None,
+        turn_start,
+    );
+    let previous_fold = ctx.turn_fold_state.fold.clone();
+    let prev_up_to = previous_fold
+        .as_ref()
+        .map_or(turn_start, |fold| fold.up_to_index);
+    let cut_policy = crate::compaction::TurnCutPolicy {
+        keep_recent_iterations: usize::try_from(
+            ctx.compaction.in_turn.keep_recent_iterations,
+        )
+        .unwrap_or(usize::MAX),
+        current_tokens: crate::compaction::view_tokens(&gross_view.messages),
+        available_tokens: available,
+        trigger_ratio: ctx.compaction.target_ratio,
+    };
+    let Some(cut) = crate::compaction::select_turn_cut_point(
+        &ctx.history,
+        turn_start,
+        prev_up_to,
+        &cut_policy,
+    ) else {
+        tracing::debug!(
+            session_id = %sid,
+            iteration,
+            turn_start,
+            prev_up_to,
+            "in-turn compaction skipped: no eligible cut point"
+        );
+        return false;
+    };
+
+    let previous_summary = previous_fold.as_ref().map(|fold| fold.summary.clone());
+    let input = crate::compaction::build_turn_summary_input(
+        &ctx.history,
+        turn_start,
+        cut,
+        previous_summary.as_deref(),
+        ctx.compaction.summary_max_context_tokens,
+        u64::from(ctx.config.max_context_tokens),
+    );
+    let request = crate::compaction::TurnSummaryRequest {
+        turn_user_request: ctx
+            .history
+            .get(turn_start)
+            .map(|message| message.content.clone())
+            .unwrap_or_default(),
+        segment: input.messages_text,
+        prev_turn_summary: previous_summary,
+        target_tokens: ctx.compaction.in_turn.max_summary_tokens,
+    };
+
+    // 执行器 Arc 先克隆出来：await 期间不再借用 ctx 内部数据。
+    let Some(compactor) = ctx.in_turn_compactor.clone() else {
+        return false;
+    };
+    let summary = match compactor.summarize(request, &ctx.cancel_token).await {
+        Ok(summary) => summary,
+        Err(err) => {
+            if ctx.cancel_token.is_cancelled()
+                || matches!(err, crate::compaction::CompactionError::Cancelled)
+            {
+                // 摘要中被取消：不写任何状态，回合将在下一次取消检查终止。
+                tracing::debug!(
+                    session_id = %sid,
+                    iteration,
+                    "in-turn compaction cancelled during summary"
+                );
+                return false;
+            }
+            ctx.turn_fold_state.last_failure_iteration =
+                Some(usize::try_from(iteration).unwrap_or(usize::MAX));
+            tracing::debug!(
+                session_id = %sid,
+                iteration,
+                error = %err,
+                "in-turn compaction failed; cooldown started"
+            );
+            return false;
+        }
+    };
+
+    let summary_tokens = u64::from(crate::message::estimate_tokens(&summary.text));
+    let reclaimed_tokens = crate::compaction::segment_tokens(
+        &ctx.history,
+        turn_start.saturating_add(1),
+        cut,
+    );
+    ctx.turn_fold_state.fold = Some(crate::compaction::TurnFold {
+        up_to_index: cut,
+        summary: summary.text,
+        summary_tokens,
+        reclaimed_tokens,
+    });
+    ctx.turn_fold_state.compactions_done =
+        ctx.turn_fold_state.compactions_done.saturating_add(1);
+
+    let new_view = crate::compaction::fold_history_with_turn(
+        &ctx.history,
+        ctx.checkpoint.as_ref(),
+        ctx.turn_fold_state.fold.as_ref(),
+        turn_start,
+    );
     tracing::debug!(
         session_id = %sid,
         iteration,
-        occupied = decision.occupied,
-        trigger_line = decision.trigger_line,
-        available,
-        triggered = decision.triggered,
-        "in-turn compaction trigger measured"
+        occupied_before = decision.occupied,
+        occupied_after = crate::compaction::view_tokens(&new_view.messages),
+        folded_messages = new_view.messages.len(),
+        up_to_index = cut,
+        summary_tokens,
+        reclaimed_tokens,
+        "in-turn compaction folded"
     );
-
-    decision.triggered
+    true
 }
 
 /// 是否为可重试的 LLM 错误：RateLimit、Network、5xx 服务端错误。

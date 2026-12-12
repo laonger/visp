@@ -2,6 +2,7 @@
 
 use visp_core::message::{Message, ToolCallRequest};
 
+#[allow(dead_code)]
 pub(crate) fn system(id: u64, content: &str) -> Message {
     let mut msg = Message::system(content);
     msg.message_id = id;

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::compaction::test_support::*;
-use visp_core::message::{Message, Role};
+use crate::message::{Message, Role};
 
 fn tool_block(base_id: u64, tokens: u32) -> Vec<Message> {
     let call_id = format!("call-{base_id}");

@@ -5,8 +5,9 @@
 use super::*;
 use crate::agent::{AgentKind, AgentLoopContext};
 use crate::compaction::{
-    CompactionError, InTurnCompactor, InTurnPolicy, InTurnTriggerInput, TurnFold, TurnFoldState,
-    TurnSummary, TurnSummaryRequest, evaluate_in_turn_trigger, guards_allow, occupied_tokens,
+    CompactionError, InTurnCompactor, InTurnPolicy, InTurnTriggerInput, TURN_SUMMARY_PREFIX,
+    TurnFold, TurnFoldState, TurnSummary, TurnSummaryRequest, evaluate_in_turn_trigger,
+    guards_allow, occupied_tokens,
 };
 use crate::context::NoopTrimmer;
 use crate::message::{Message, Role, ToolCallRequest};
@@ -343,4 +344,196 @@ async fn cancel_check_precedes() {
     assert!(!triggered);
     assert_eq!(compactor.calls(), 0, "已取消时不得发起摘要调用");
     assert!(ctx.turn_fold_state.fold.is_none());
+}
+
+// ── 3b：折叠例程 ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn fold_success_updates_state() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    let folded = maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await;
+
+    assert!(folded, "越线且守卫通过时应折叠");
+    assert_eq!(compactor.calls(), 1);
+    let fold = ctx.turn_fold_state.fold.as_ref().expect("fold 应存在");
+    assert_eq!(fold.up_to_index, 7, "保留最后 1 个完整块");
+    assert_eq!(fold.reclaimed_tokens, 6_000, "被折叠 3 个块 × 2000");
+    assert_eq!(fold.summary_tokens, 3);
+    assert_eq!(ctx.turn_fold_state.compactions_done, 1);
+
+    // 下一 iteration 的视图：回合摘要伪消息 + 本回合未折叠部分（user 请求 + 尾部块）。
+    let view = crate::compaction::fold_history_with_turn(
+        &ctx.history,
+        None,
+        ctx.turn_fold_state.fold.as_ref(),
+        ctx.turn_start_index,
+    );
+    assert_eq!(
+        view.messages[0].content,
+        format!("{TURN_SUMMARY_PREFIX}\nSUMMARY-1")
+    );
+    assert_eq!(view.messages[1].content, "TURN REQUEST");
+    assert_eq!(view.messages.len(), 1 + 7 + 2, "伪消息 + [user + 3 块] + 尾部 1 块");
+}
+
+#[tokio::test]
+async fn failure_enters_cooldown() {
+    let compactor = RecordingCompactor::failing(CompactionError::Provider("boom".into()));
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    let folded = maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await;
+
+    assert!(!folded, "摘要失败只放弃本次折叠");
+    assert_eq!(compactor.calls(), 1);
+    assert!(ctx.turn_fold_state.fold.is_none());
+    assert_eq!(ctx.turn_fold_state.compactions_done, 0);
+    assert_eq!(ctx.turn_fold_state.last_failure_iteration, Some(3));
+
+    // 冷却期内（3 + 5 = 8 才解除）不再调用摘要。
+    assert!(!maybe_compact_in_turn(&mut ctx, 4, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 1, "冷却中不得重复调用摘要");
+
+    // 冷却结束后的 iteration 允许重试（仍失败则刷新失败点）。
+    assert!(!maybe_compact_in_turn(&mut ctx, 8, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 2);
+    assert_eq!(ctx.turn_fold_state.last_failure_iteration, Some(8));
+}
+
+#[tokio::test]
+async fn no_cut_point_aborts() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(vec![msg(Role::User, "ONLY REQUEST", 8_000, 1)]);
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    let folded = maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await;
+
+    assert!(!folded);
+    assert_eq!(compactor.calls(), 0, "无切割点不得调用摘要");
+    assert!(ctx.turn_fold_state.fold.is_none());
+    assert_eq!(ctx.turn_fold_state.last_failure_iteration, None);
+}
+
+#[tokio::test]
+async fn second_fold_chains_prev_summary() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+    append_blocks(&mut ctx.history, 5, 2_000);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 4, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 2);
+
+    let requests = compactor.requests();
+    assert_eq!(requests[0].prev_turn_summary, None);
+    assert_eq!(
+        requests[1].prev_turn_summary.as_deref(),
+        Some("SUMMARY-1"),
+        "二次折叠输入必须带上一份回合摘要"
+    );
+    assert!(
+        requests[1].segment.contains("SUMMARY-1"),
+        "上一份摘要应置于摘要输入首部"
+    );
+
+    let fold = ctx.turn_fold_state.fold.as_ref().expect("fold 应存在");
+    assert_eq!(fold.up_to_index, 17);
+    assert_eq!(fold.reclaimed_tokens, 16_000, "reclaimed 为累计值");
+    assert_eq!(ctx.turn_fold_state.compactions_done, 2);
+
+    // 视图只有一份（最新的）回合摘要伪消息。
+    let view = crate::compaction::fold_history_with_turn(
+        &ctx.history,
+        None,
+        ctx.turn_fold_state.fold.as_ref(),
+        ctx.turn_start_index,
+    );
+    let pseudo_count = view
+        .messages
+        .iter()
+        .filter(|message| message.content.starts_with(TURN_SUMMARY_PREFIX))
+        .count();
+    assert_eq!(pseudo_count, 1);
+}
+
+#[tokio::test]
+async fn history_and_db_unchanged() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let history_before = turn_history(4, 2_000);
+    let mut ctx = test_ctx(history_before.clone());
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+
+    // 折叠是临时性的：内存 history 与落库消息不变（例程不触碰 SessionManager）。
+    assert_eq!(ctx.history, history_before);
+    assert!(
+        !ctx.history
+            .iter()
+            .any(|message| message.content.starts_with(TURN_SUMMARY_PREFIX)),
+        "摘要伪消息不得写入真实 history"
+    );
+}
+
+#[tokio::test]
+async fn sub_agent_turn_start_zero() {
+    // apply_to_sub_agents = false：子 agent 整体跳过。
+    let skipped = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.agent_kind = AgentKind::Sub;
+    ctx.turn_start_index = 0;
+    enable_in_turn(&mut ctx);
+    ctx.compaction.in_turn.apply_to_sub_agents = false;
+    attach(&mut ctx, &skipped);
+
+    assert!(!maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+    assert_eq!(skipped.calls(), 0);
+
+    // apply_to_sub_agents = true：turn_start=0，初始 prompt 永不折叠。
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.agent_kind = AgentKind::Sub;
+    ctx.turn_start_index = 0;
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+    let request = &compactor.requests()[0];
+    assert_eq!(request.turn_user_request, "TURN REQUEST");
+    let fold = ctx.turn_fold_state.fold.as_ref().expect("fold 应存在");
+    assert!(fold.up_to_index > 0, "初始 prompt（index 0）不得折叠");
+    assert!(
+        !request.segment.contains("[0] user"),
+        "初始 prompt 不进入待折叠区间"
+    );
+}
+
+#[tokio::test]
+async fn cancel_during_summary() {
+    let compactor = RecordingCompactor::cancelling();
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    let folded = maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await;
+
+    assert!(!folded, "摘要中取消应立即失败返回");
+    assert_eq!(compactor.calls(), 1);
+    assert!(ctx.cancel_token.is_cancelled());
+    assert!(ctx.turn_fold_state.fold.is_none());
+    assert_eq!(ctx.turn_fold_state.compactions_done, 0);
+    assert_eq!(
+        ctx.turn_fold_state.last_failure_iteration, None,
+        "取消不写任何状态（不计入失败冷却）"
+    );
 }

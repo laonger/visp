@@ -27,6 +27,21 @@ pub fn view_tokens(messages: &[Message]) -> u64 {
         .sum()
 }
 
+/// `history[start..end)` 中会进入摘要的 token 估算（`skip_context` 不计）。
+///
+/// 回合内折叠的 `reclaimed_tokens` 用该函数计算（累计值：始终从
+/// `turn_start + 1` 起算），与 [`crate::compaction::select_turn_cut_point`]
+/// 的估算口径一致。
+pub fn segment_tokens(history: &[Message], start: usize, end: usize) -> u64 {
+    let end = end.min(history.len());
+    let start = start.min(end);
+    history[start..end]
+        .iter()
+        .filter(|message| !message.skip_context)
+        .map(message_tokens)
+        .sum()
+}
+
 /// 触发线：`available × trigger_ratio`。
 pub fn trigger_line(available_tokens: u64, trigger_ratio: f32) -> u64 {
     (available_tokens as f64 * f64::from(trigger_ratio)).round() as u64
