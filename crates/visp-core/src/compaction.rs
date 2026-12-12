@@ -5,7 +5,7 @@
 
 mod fold;
 
-pub use fold::{FoldView, fold_history};
+pub use fold::{FoldView, fold_history, fold_history_with_turn};
 
 use std::fmt;
 
@@ -18,6 +18,9 @@ use crate::message::{Message, Role, estimate_message_tokens, estimate_tokens};
 
 /// 摘要伪消息的固定前缀。
 pub const SUMMARY_PREFIX: &str = "以下是此前对话的结构化摘要";
+
+/// 回合内摘要伪消息的固定前缀。
+pub const TURN_SUMMARY_PREFIX: &str = "以下是本回合已完成工作的阶段性摘要";
 
 /// 回合内压缩的运行期策略（`[compaction.in_turn]` 配置解析结果）。
 ///
@@ -348,6 +351,17 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// 不带 `message_id`（= 0），保证其不会被持久化或参与序号分配。
 pub fn summary_pseudo_message(summary: &str) -> Message {
     let content = format!("{SUMMARY_PREFIX}\n{summary}");
+    let mut msg = Message::user(content);
+    msg.estimated_tokens = estimate_message_tokens(&msg);
+    msg
+}
+
+/// 构造回合内折叠用的摘要伪消息。
+///
+/// 与 [`summary_pseudo_message`] 同规约：角色固定为 `User`，内容以
+/// [`TURN_SUMMARY_PREFIX`] 开头后接换行与摘要正文；不带 `message_id`（= 0）。
+pub fn turn_summary_pseudo_message(summary: &str) -> Message {
+    let content = format!("{TURN_SUMMARY_PREFIX}\n{summary}");
     let mut msg = Message::user(content);
     msg.estimated_tokens = estimate_message_tokens(&msg);
     msg

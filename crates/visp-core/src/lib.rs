@@ -29,7 +29,8 @@ pub use approval::{ApprovalDecision, ApprovalDecisionStore, ApprovalRecord};
 pub use bus::{BusEvent, EventPublisher};
 pub use compaction::{
     CheckpointStore, CompactionCheckpoint, CompactionPolicy, FoldView, SUMMARY_PREFIX,
-    boundary_fingerprint, fold_history, summary_pseudo_message,
+    TURN_SUMMARY_PREFIX, boundary_fingerprint, fold_history, fold_history_with_turn,
+    summary_pseudo_message, turn_summary_pseudo_message,
 };
 pub use error::{CoreError, LlmError, SessionError};
 pub use message::{Message, MessageType, Role, ToolCallRequest, ToolDefinition, UserQueryInfo};
