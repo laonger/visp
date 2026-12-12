@@ -27,7 +27,7 @@ use visp_context::compaction::{
 use visp_core::compaction::{
     CheckpointStore, CompactionCheckpoint, CompactionPolicy, boundary_fingerprint,
 };
-use visp_core::message::{Message, estimate_tokens};
+use visp_core::message::Message;
 use visp_core::provider::{ChatEvent, LlmProvider};
 
 /// 摘要请求使用的输出语言（V1 固定中文，模板占位符 `{language}`）。
@@ -53,7 +53,7 @@ pub enum CompactionError {
     Provider(String),
     /// 摘要模型返回空正文（重试后仍为空）。
     EmptySummary,
-    /// 摘要正文超过 `max_summary_tokens`（重试后仍超长）。
+    /// provider 上报的输出 token 超过 `max_summary_tokens`（重试后仍超长）。
     SummaryTooLong { tokens: u64, max: u32 },
     /// 模板渲染失败。
     Template(String),
@@ -227,7 +227,9 @@ pub async fn run_compaction(
         )
         .await?;
         let summary = reply.text.trim().to_string();
-        let summary_tokens = u64::from(estimate_tokens(&summary));
+        // 长度校验以 provider 上报的 usage 为准；usage 缺失（0）时不校验：
+        // 字节/4 估算对中文偏差较大，宁可放行也不误判。
+        let summary_tokens = reply.output_tokens;
 
         if summary.is_empty() {
             if attempt + 1 < SUMMARY_MAX_ATTEMPTS {

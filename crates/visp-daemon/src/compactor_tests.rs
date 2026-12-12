@@ -186,11 +186,16 @@ fn turn_history() -> Vec<Message> {
 }
 
 fn summary_events(text: &str) -> Script {
+    summary_events_with_output_tokens(text, 5)
+}
+
+/// 指定 provider 上报的 `output_tokens`（0 表示 provider 未给 usage）。
+fn summary_events_with_output_tokens(text: &str, output_tokens: u32) -> Script {
     Script::Events(vec![
         ChatEvent::TextDelta(text.to_string()),
         ChatEvent::UsageInfo {
             input_tokens: 10,
-            output_tokens: 5,
+            output_tokens,
             tool_calls: 0,
             cache_creation_input_tokens: 0,
             cache_read_input_tokens: 0,
@@ -367,10 +372,42 @@ async fn empty_summary_retries_once() {
 }
 
 #[tokio::test]
+async fn missing_usage_skips_length_check() {
+    let history = turn_history();
+    let long = "中".repeat(400);
+    // output_tokens = 0 表示 provider 未上报 usage：不校验长度，直接接受。
+    let provider = ScriptProvider::new(vec![summary_events_with_output_tokens(&long, 0)]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    let mut policy = policy();
+    policy.max_summary_tokens = 10;
+
+    let checkpoint = run(
+        &history,
+        &session_config(),
+        &policy,
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .unwrap()
+    .expect("cut point exists");
+
+    assert_eq!(checkpoint.summary, long);
+    assert_eq!(checkpoint.output_tokens, 0);
+    assert_eq!(provider.calls(), 1, "missing usage must not trigger retry");
+}
+
+#[tokio::test]
 async fn too_long_summary_retries_once_then_abort() {
     let history = turn_history();
     let too_long = "x".repeat(200);
-    let provider = ScriptProvider::new(vec![summary_events(&too_long), summary_events(&too_long)]);
+    // 正文长度不再参与判定，只有 provider 上报的 usage 才算数。
+    let provider = ScriptProvider::new(vec![
+        summary_events_with_output_tokens(&too_long, 11),
+        summary_events_with_output_tokens(&too_long, 11),
+    ]);
     let store = MemoryStore::default();
     let cancel = CancellationToken::new();
     let mut policy = policy();
