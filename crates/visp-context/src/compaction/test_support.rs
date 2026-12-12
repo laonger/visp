@@ -2,6 +2,12 @@
 
 use visp_core::message::{Message, ToolCallRequest};
 
+pub(crate) fn system(id: u64, content: &str) -> Message {
+    let mut msg = Message::system(content);
+    msg.message_id = id;
+    msg
+}
+
 pub(crate) fn user(id: u64, content: &str) -> Message {
     let mut msg = Message::user(content);
     msg.message_id = id;
