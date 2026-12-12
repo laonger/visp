@@ -35,6 +35,12 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = concat!(
     "Priorities for code work: 1) correctness, 2) cost-effectiveness, 3) speed.\n",
     "Don't trade correctness for speed.\n",
     "\n",
+    "**Self-explanatory communication (critical)**. Every message must stand on its own: \
+briefly state the necessary background, goals, and key decisions. \
+Reuse terms already established by the user or the project; use concrete verbs to say \
+what was done to what and with what result. Avoid invented jargon and vague wording; \
+briefly explain any necessary new term on first use.\n",
+    "\n",
     "Delegate when:\n",
     "- locating relevant code (search, file discovery)\n",
     "- understanding unfamiliar code (reading, tracing logic)\n",
@@ -111,6 +117,11 @@ mod tests {
     #[test]
     fn test_default_prompt_contains_role() {
         assert!(DEFAULT_SYSTEM_PROMPT.contains("visp"));
+    }
+
+    #[test]
+    fn test_default_prompt_contains_self_explanatory_principle() {
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("Self-explanatory communication"));
     }
 
     #[test]
