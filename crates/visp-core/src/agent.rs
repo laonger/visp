@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_definition::PermissionRule;
+use crate::compaction::{InTurnCompactor, TurnFoldState};
 use crate::error::AgentErrorCode;
 use crate::error::LlmError;
 use crate::message::Message;
@@ -474,6 +475,15 @@ pub struct AgentLoopContext {
     /// 供回合起点钩子发布非 agent-loop 产生的显示帧（如压缩摘要回显）。
     /// 帧一律发到 `session_id` 对应的会话流，`agent_name` 留空。
     pub event_publisher: Option<Arc<dyn crate::bus::EventPublisher>>,
+    /// 本回合起点：本回合 user 消息 push 前的 `history.len()`。
+    ///
+    /// 子 agent 的初始 prompt 已在 history 中，取 `0`。回合内所有索引计算
+    /// 以它为基准。
+    pub turn_start_index: usize,
+    /// 回合内折叠状态（仅内存，回合结束随 ctx 销毁、不落库、不进 resume）。
+    pub turn_fold_state: TurnFoldState,
+    /// 回合内摘要执行器（daemon 注入；`None` = 回合内压缩整体跳过）。
+    pub in_turn_compactor: Option<Arc<dyn InTurnCompactor + Send + Sync>>,
 }
 
 impl AgentLoopContext {

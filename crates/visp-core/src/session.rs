@@ -448,6 +448,9 @@ impl SessionManager {
             system_tokens_override: None,
             compaction: crate::compaction::CompactionPolicy::default(),
             event_publisher: None,
+            turn_start_index: 0,
+            turn_fold_state: crate::compaction::TurnFoldState::default(),
+            in_turn_compactor: None,
         };
         // 恢复的历史消息 message_id 均为 0，启动时按顺序补齐并续上计数器。
         ctx.seed_message_ids();

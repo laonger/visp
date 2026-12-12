@@ -1,12 +1,18 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::{AgentKind, AgentLoopContext};
 use crate::compaction::{
-    CheckpointStore, CompactionCheckpoint, SUMMARY_PREFIX, boundary_fingerprint,
-    summary_pseudo_message,
+    CheckpointStore, CompactionCheckpoint, CompactionPolicy, SUMMARY_PREFIX, TurnFoldState,
+    boundary_fingerprint, summary_pseudo_message,
 };
+use crate::context::NoopTrimmer;
 use crate::error::SessionError;
 use crate::message::{Message, Role};
+use crate::provider::LlmConfig;
 
 /// 构造一条带运行时序号的测试消息。
 fn msg(role: Role, content: &str, message_id: u64) -> Message {
@@ -254,4 +260,65 @@ fn fake_store_roundtrip() {
 
     // 其它会话互不影响。
     assert!(store.latest_checkpoint("s2").unwrap().is_none());
+}
+
+// ── 1b: 回合内压缩基础类型 ──
+
+#[test]
+fn in_turn_policy_defaults() {
+    let policy = CompactionPolicy::default().in_turn;
+
+    // Rust Default 保持「策略默认关」；配置层缺省为开。
+    assert!(!policy.enabled);
+    assert!(policy.apply_to_sub_agents);
+    assert_eq!(policy.trigger_ratio, 0.80);
+    assert_eq!(policy.min_iteration, 3);
+    assert_eq!(policy.keep_recent_iterations, 2);
+    assert_eq!(policy.max_per_turn, 2);
+    assert_eq!(policy.max_summary_tokens, 1500);
+    assert_eq!(policy.failure_cooldown_iterations, 5);
+}
+
+#[test]
+fn turn_fold_state_initial() {
+    let state = TurnFoldState::default();
+
+    // 守卫状态独立于折叠结果：首次成功前 fold 为空，但计数/冷却已可生效。
+    assert!(state.fold.is_none());
+    assert_eq!(state.compactions_done, 0);
+    assert_eq!(state.last_failure_iteration, None);
+}
+
+#[test]
+fn agent_loop_context_has_turn_fields() {
+    let ctx = AgentLoopContext {
+        session_id: "sess-in-turn".into(),
+        history: Vec::new(),
+        working_dir: PathBuf::from("/tmp"),
+        config: LlmConfig::default(),
+        cancel_token: CancellationToken::new(),
+        context_trimmer: Arc::new(NoopTrimmer),
+        global_tx: None,
+        permission_rules: None,
+        bash_confirm_mode: true,
+        agent_kind: AgentKind::Primary,
+        depth: 0,
+        parent_session_id: "sess-in-turn".into(),
+        anchor_prompt_tokens: None,
+        pending_append_tokens: 0,
+        next_message_seq: 1,
+        checkpoint: None,
+        system_tokens_override: None,
+        compaction: CompactionPolicy::default(),
+        event_publisher: None,
+        turn_start_index: 0,
+        turn_fold_state: TurnFoldState::default(),
+        in_turn_compactor: None,
+    };
+
+    assert_eq!(ctx.turn_start_index, 0);
+    assert!(ctx.turn_fold_state.fold.is_none());
+    assert_eq!(ctx.turn_fold_state.compactions_done, 0);
+    assert_eq!(ctx.turn_fold_state.last_failure_iteration, None);
+    assert!(ctx.in_turn_compactor.is_none());
 }

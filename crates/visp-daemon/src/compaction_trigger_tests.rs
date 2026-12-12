@@ -172,6 +172,7 @@ fn policy() -> CompactionPolicy {
         summary_provider: None,
         summary_model: None,
         summary_max_context_tokens: 0,
+        in_turn: Default::default(),
     }
 }
 
@@ -200,6 +201,9 @@ fn test_ctx(
         system_tokens_override: None,
         compaction: policy,
         event_publisher: None,
+        turn_start_index: 0,
+        turn_fold_state: Default::default(),
+        in_turn_compactor: None,
     }
 }
 

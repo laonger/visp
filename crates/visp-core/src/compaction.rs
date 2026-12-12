@@ -7,7 +7,11 @@ mod fold;
 
 pub use fold::{FoldView, fold_history};
 
+use std::fmt;
+
+use async_trait::async_trait;
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::SessionError;
 use crate::message::{Message, Role, estimate_message_tokens, estimate_tokens};
@@ -15,11 +19,50 @@ use crate::message::{Message, Role, estimate_message_tokens, estimate_tokens};
 /// 摘要伪消息的固定前缀。
 pub const SUMMARY_PREFIX: &str = "以下是此前对话的结构化摘要";
 
+/// 回合内压缩的运行期策略（`[compaction.in_turn]` 配置解析结果）。
+///
+/// 纯数据载体，阈值校验由配置层负责。与 [`CompactionPolicy`] 同理，
+/// Rust `Default` 取「策略默认关」（`enabled = false`），而配置层缺省为开。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InTurnPolicy {
+    /// 回合内压缩总开关。
+    pub enabled: bool,
+    /// 子 agent 回合（task 工具）是否同样生效。
+    pub apply_to_sub_agents: bool,
+    /// 占用超过 `available × trigger_ratio` 时触发。
+    pub trigger_ratio: f32,
+    /// iteration 号小于该值不触发。
+    pub min_iteration: u32,
+    /// 至少保留最近 N 个 iteration 的完整消息不折叠。
+    pub keep_recent_iterations: u32,
+    /// 每回合最多执行次数。
+    pub max_per_turn: u32,
+    /// 回合内摘要正文的 token 上限。
+    pub max_summary_tokens: u32,
+    /// 失败后跳过的 iteration 数。
+    pub failure_cooldown_iterations: u32,
+}
+
+impl Default for InTurnPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            apply_to_sub_agents: true,
+            trigger_ratio: 0.80,
+            min_iteration: 3,
+            keep_recent_iterations: 2,
+            max_per_turn: 2,
+            max_summary_tokens: 1500,
+            failure_cooldown_iterations: 5,
+        }
+    }
+}
+
 /// 上下文压缩的运行期策略（daemon 解析 `[compaction]` 配置后的结果）。
 ///
 /// 纯数据载体：不含 IO，也不做任何阈值校验；非法组合（如
 /// `target_ratio >= trigger_ratio`）由配置层负责拦截。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompactionPolicy {
     /// 总开关
     pub enabled: bool,
@@ -46,6 +89,9 @@ pub struct CompactionPolicy {
     pub summary_model: Option<String>,
     /// 摘要模型的上下文窗口（`0` = 未知）
     pub summary_max_context_tokens: u64,
+    /// 回合内压缩子策略（`[compaction.in_turn]`）。
+    #[serde(default)]
+    pub in_turn: InTurnPolicy,
 }
 
 impl Default for CompactionPolicy {
@@ -63,8 +109,122 @@ impl Default for CompactionPolicy {
             summary_provider: None,
             summary_model: None,
             summary_max_context_tokens: 0,
+            in_turn: InTurnPolicy::default(),
         }
     }
+}
+
+/// 压缩执行错误。
+///
+/// 回合起点压缩（daemon）与回合内摘要执行共用同一错误类型；此处下沉到 core，
+/// 以便 [`InTurnCompactor`] 在 core 中定义接口。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactionError {
+    /// 压缩功能未启用（手动入口据此回错误帧）。
+    Disabled,
+    /// 调用被取消令牌中止。
+    Cancelled,
+    /// 摘要调用超时。
+    TimedOut,
+    /// provider 调用或流错误。
+    Provider(String),
+    /// 摘要模型返回空正文（重试后仍为空）。
+    EmptySummary,
+    /// 模板渲染失败。
+    Template(String),
+    /// checkpoint 读写失败。
+    Store(String),
+    /// 无法计算边界指纹（缺少运行时 message_id）。
+    NoFingerprint,
+    /// 其它内部错误。
+    Internal(String),
+}
+
+impl fmt::Display for CompactionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Disabled => write!(f, "compaction is disabled"),
+            Self::Cancelled => write!(f, "compaction was cancelled"),
+            Self::TimedOut => write!(f, "compaction summary call timed out"),
+            Self::Provider(message) => write!(f, "compaction provider error: {message}"),
+            Self::EmptySummary => write!(f, "summary model returned an empty summary"),
+            Self::Template(message) => write!(f, "summary template error: {message}"),
+            Self::Store(message) => write!(f, "checkpoint store error: {message}"),
+            Self::NoFingerprint => write!(f, "cannot compute boundary fingerprint"),
+            Self::Internal(message) => write!(f, "internal compaction error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for CompactionError {}
+
+/// 回合内折叠结果（内存态，不落库）。
+///
+/// `up_to_index` 为内存 history 中的半开区间上界：`history[turn_start + 1..up_to_index)`
+/// 已被本回合摘要涵盖；本回合 user 消息 `history[turn_start]` 永不在范围内。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFold {
+    /// 折叠边界（0-based，半开区间）。
+    pub up_to_index: usize,
+    /// 回合内摘要正文。
+    pub summary: String,
+    /// 摘要正文的估算 token 数（组装视图时计入预算）。
+    pub summary_tokens: u64,
+    /// 被折叠消息的估算 token 总和（累计值，账本扣减用）。
+    pub reclaimed_tokens: u64,
+}
+
+/// 回合内压缩守卫状态。
+///
+/// 守卫（次数/冷却）独立于折叠结果存放：首次折叠成功前 `fold` 为 `None`，
+/// 但失败冷却与次数计数必须已生效。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TurnFoldState {
+    /// 当前回合的折叠结果。
+    pub fold: Option<TurnFold>,
+    /// 本回合已成功折叠次数（失败不计入）。
+    pub compactions_done: u32,
+    /// 最近一次失败发生的 iteration 号（冷却用）。
+    pub last_failure_iteration: Option<usize>,
+}
+
+/// 回合段摘要请求（core 组装，序列化规则由 visp-context 提供）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnSummaryRequest {
+    /// 本回合 user 请求原文。
+    pub turn_user_request: String,
+    /// 待折叠消息的序列化文本。
+    pub segment: String,
+    /// 上一份回合内摘要（首次折叠为 `None`，二次折叠用于增量更新）。
+    pub prev_turn_summary: Option<String>,
+    /// 目标摘要 token 上限。
+    pub target_tokens: u32,
+}
+
+/// 回合内摘要结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnSummary {
+    /// 摘要正文。
+    pub text: String,
+    /// 本次摘要调用的输入 token 数（仅诊断用，不持久化）。
+    pub input_tokens: u64,
+    /// 本次摘要调用的输出 token 数（仅诊断用，不持久化）。
+    pub output_tokens: u64,
+}
+
+/// 回合内摘要执行器接口（visp-core 定义、daemon 实现注入）。
+///
+/// 约束：非流式、`temperature = 0`、不注入工具与项目规则；超时复用
+/// `[compaction] timeout_secs`；取消经 `cancel` 令牌传递，取消即失败返回。
+/// 任何失败由调用方决定放弃本次折叠，不重试烧钱。
+#[async_trait]
+pub trait InTurnCompactor: Send + Sync {
+    /// 生成回合段摘要。
+    async fn summarize(
+        &self,
+        request: TurnSummaryRequest,
+        cancel: &CancellationToken,
+    ) -> Result<TurnSummary, CompactionError>;
 }
 
 /// 一条上下文压缩 checkpoint。

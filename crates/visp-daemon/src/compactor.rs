@@ -12,7 +12,6 @@
 //! checkpoint（发送视图的折叠由 core 的 `fold_history` 完成）。
 
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +28,9 @@ use visp_core::compaction::{
 };
 use visp_core::message::Message;
 use visp_core::provider::{ChatEvent, LlmProvider};
+
+/// 压缩执行错误（定义已下沉到 `visp_core::compaction`，供回合内摘要接口共用）。
+pub use visp_core::compaction::CompactionError;
 
 /// 摘要请求使用的输出语言（V1 固定中文，模板占位符 `{language}`）。
 pub const SUMMARY_LANGUAGE: &str = "中文";
@@ -87,47 +89,6 @@ const SUMMARY_INPUT_WINDOW_DENOMINATOR: u64 = 10;
 /// 摘要输出不合格时的最多尝试次数（含首次）。
 const SUMMARY_MAX_ATTEMPTS: u32 = 2;
 
-/// 压缩执行错误。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompactionError {
-    /// 压缩功能未启用（手动入口据此回错误帧）。
-    Disabled,
-    /// 调用被取消令牌中止。
-    Cancelled,
-    /// 摘要调用超时。
-    TimedOut,
-    /// provider 调用或流错误。
-    Provider(String),
-    /// 摘要模型返回空正文（重试后仍为空）。
-    EmptySummary,
-    /// 模板渲染失败。
-    Template(String),
-    /// checkpoint 读写失败。
-    Store(String),
-    /// 无法计算边界指纹（缺少运行时 message_id）。
-    NoFingerprint,
-    /// 其它内部错误。
-    Internal(String),
-}
-
-impl fmt::Display for CompactionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Disabled => write!(f, "compaction is disabled"),
-            Self::Cancelled => write!(f, "compaction was cancelled"),
-            Self::TimedOut => write!(f, "compaction summary call timed out"),
-            Self::Provider(message) => write!(f, "compaction provider error: {message}"),
-            Self::EmptySummary => write!(f, "summary model returned an empty summary"),
-            Self::Template(message) => write!(f, "summary template error: {message}"),
-            Self::Store(message) => write!(f, "checkpoint store error: {message}"),
-            Self::NoFingerprint => write!(f, "cannot compute boundary fingerprint"),
-            Self::Internal(message) => write!(f, "internal compaction error: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for CompactionError {}
-
 /// 一次压缩执行所需的全部输入（避免过长参数列表）。
 pub struct CompactionJob<'a> {
     pub session_id: &'a str,
@@ -165,6 +126,7 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
         summary_provider: section.summary_provider.clone(),
         summary_model: section.summary_model.clone(),
         summary_max_context_tokens: section.summary_max_context_tokens,
+        in_turn: Default::default(),
     }
 }
 

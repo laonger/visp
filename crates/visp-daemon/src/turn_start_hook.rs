@@ -262,6 +262,7 @@ mod tests {
             summary_provider: None,
             summary_model: None,
             summary_max_context_tokens: 0,
+            in_turn: Default::default(),
         }
     }
 
@@ -286,6 +287,9 @@ mod tests {
             system_tokens_override: Some(999),
             compaction: sentinel_policy(),
             event_publisher: None,
+            turn_start_index: 0,
+            turn_fold_state: Default::default(),
+            in_turn_compactor: None,
         }
     }
 

@@ -17,6 +17,10 @@ pub use cut::{CutPolicy, select_cut_point};
 pub use fold::{FoldView, fold_history};
 pub use summary_input::{SummaryInput, build_summary_input};
 pub use summary_prompt::{CompactionError, SummaryPrompt, render_summary_prompt};
+// 回合内压缩类型由 `visp-core` 定义，此处透传以保持既有 re-export 习惯。
+pub use visp_core::compaction::{
+    InTurnCompactor, InTurnPolicy, TurnFold, TurnFoldState, TurnSummary, TurnSummaryRequest,
+};
 
 #[cfg(test)]
 mod test_support;

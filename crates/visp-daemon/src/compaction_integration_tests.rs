@@ -166,6 +166,7 @@ fn policy() -> CompactionPolicy {
         summary_provider: None,
         summary_model: None,
         summary_max_context_tokens: 0,
+        in_turn: Default::default(),
     }
 }
 
