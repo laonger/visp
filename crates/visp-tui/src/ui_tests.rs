@@ -1153,3 +1153,53 @@ fn test_ensure_all_caches_remote_only_image_stable() {
     assert!(!crate::ui::ensure_all_caches(&mut app, 78));
     assert!(!crate::ui::ensure_all_caches(&mut app, 78));
 }
+
+// ── 跨 tab 缓存污染（sub-agent tab 显示主 tab 内容的回归） ─────
+
+#[test]
+fn test_sub_tab_render_does_not_reuse_main_tab_cache() {
+    // bug: 全局 message_caches 只按 msg_id 命中，而每个 tab 的消息 id
+    // 都从 0 开始自增。主 tab 渲染出 AgentCall 块后切到 sub-agent tab，
+    // 同 id 的消息误命中主 tab 的缓存，导致 sub tab 显示与主 tab 一模
+    // 一样的 AgentCall 块。修复：MessageCache 记录所属 tab 的 session_id，
+    // 缓存命中与保留均校验归属。
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    app.add_message(
+        LineType::AgentCall {
+            name: "explorer".into(),
+        },
+        r#"{"prompt":"MAIN TAB PROMPT"}"#.into(),
+    );
+    app.tab_bar.tabs[0].messages[0].sub_session_id = Some("sub-1".into());
+
+    // 主 tab 渲染一次，建立缓存
+    let backend = ratatui::backend::TestBackend::new(80, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+    assert!(
+        app.message_caches.iter().all(|c| c.tab_id == "main"),
+        "主 tab 渲染后缓存应归属 main"
+    );
+
+    // 插入并切到 sub-agent tab，给它一条自己的消息
+    app.tab_bar.insert_sub_agent("sub-1", "explorer", false);
+    app.tab_bar.activate(1);
+    app.add_message_to_session("sub-1", LineType::User, "SUB TAB ONLY MESSAGE".into());
+
+    terminal.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+    // sub tab 不应渲染主 tab 的 AgentCall 块
+    assert!(
+        !text.contains("[show in new tab]"),
+        "sub tab 泄漏了主 tab 的 AgentCall 块"
+    );
+    assert!(
+        !text.contains("MAIN TAB PROMPT"),
+        "sub tab 泄漏了主 tab 的 AgentCall 内容"
+    );
+    assert!(text.contains("SUB TAB ONLY MESSAGE"));
+    // 渲染后缓存应全部归属 sub tab
+    assert!(app.message_caches.iter().all(|c| c.tab_id == "sub-1"));
+}

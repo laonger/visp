@@ -666,9 +666,15 @@ pub(crate) fn ensure_all_caches(app: &mut AppState, width: u16) -> bool {
         image_cache: &app.image_cache,
         max_rows,
     };
+    // 缓存归属当前活跃 tab：每个 tab 的消息 id 都从 0 开始自增，
+    // 若不按 tab 校验归属，切 tab 后同 id 消息会误命中上一个 tab 的缓存，
+    // 导致 sub-agent tab 渲染出主 tab 的 AgentCall 块（bug 修复）。
+    let tab_id = app.active_tab().session_id.clone();
     let mut cache_map: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     for (i, cache) in app.message_caches.iter().enumerate() {
-        cache_map.insert(cache.msg_id, i);
+        if cache.tab_id == tab_id {
+            cache_map.insert(cache.msg_id, i);
+        }
     }
     // Clone to avoid borrow conflict: app.messages() borrows all of &self.
     let msgs = app.messages().to_vec();
@@ -701,29 +707,32 @@ pub(crate) fn ensure_all_caches(app: &mut AppState, width: u16) -> bool {
             if !app.message_caches[idx].matches(msg, width, expanded, raw_mode)
                 || image_state_changed
             {
-                app.message_caches[idx] = MessageCache::from_message_with_mode(
+                let mut cache = MessageCache::from_message_with_mode(
                     msg,
                     width,
                     expanded,
                     raw_mode,
                     Some(&metrics),
                 );
+                cache.tab_id = tab_id.clone();
+                app.message_caches[idx] = cache;
                 rebuilt = true;
             }
         } else {
-            app.message_caches
-                .push(MessageCache::from_message_with_mode(
-                    msg,
-                    width,
-                    expanded,
-                    raw_mode,
-                    Some(&metrics),
-                ));
+            let mut cache = MessageCache::from_message_with_mode(
+                msg,
+                width,
+                expanded,
+                raw_mode,
+                Some(&metrics),
+            );
+            cache.tab_id = tab_id.clone();
+            app.message_caches.push(cache);
             rebuilt = true;
         }
     }
     app.message_caches
-        .retain(|c| msgs.iter().any(|m| m.id == c.msg_id));
+        .retain(|c| c.tab_id == tab_id && msgs.iter().any(|m| m.id == c.msg_id));
     rebuilt
 }
 

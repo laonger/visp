@@ -1200,6 +1200,10 @@ pub(crate) fn split_assistant_footer(content: &str) -> (&str, Option<&str>) {
 pub struct MessageCache {
     pub msg_id: u64,
     pub msg_version: u64,
+    /// 所属 tab 的 session_id。每个 tab 的消息 id 都从 0 开始自增，
+    /// 全局缓存表若不记录归属，切 tab 时同 id 的消息会误命中其它 tab
+    /// 的缓存（bug: sub-agent tab 显示主 tab 的 AgentCall 块）。
+    pub tab_id: String,
     pub width: u16,
     pub expanded: bool,
     /// assistant 消息是否进入 code mode（显示原始文本，不渲染 markdown）
@@ -1378,6 +1382,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1392,6 +1397,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1406,6 +1412,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1420,6 +1427,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1434,6 +1442,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1468,6 +1477,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1494,6 +1504,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1517,6 +1528,7 @@ impl MessageCache {
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
+                    tab_id: String::new(),
                     width,
                     expanded,
                     raw_mode,
@@ -1531,6 +1543,7 @@ impl MessageCache {
         Self {
             msg_id: msg.id,
             msg_version: msg.version,
+            tab_id: String::new(),
             width,
             expanded,
             raw_mode,
