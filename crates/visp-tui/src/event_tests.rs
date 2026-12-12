@@ -1054,3 +1054,140 @@ async fn test_other_response_blank_not_echoed() {
     assert!(app.confirm.is_none(), "提交后确认框应关闭");
     assert_eq!(app.messages().len(), before, "空白内容不应新增 User 块");
 }
+
+// ── UserQuery 预定义选项 / 工具审批回复的回显 ───────────────────
+
+/// 构造带预定义选项的确认框（`selected_index` 指向具体选项）。
+fn make_options_confirm(
+    query_id: &str,
+    options: &[&str],
+    selected_index: usize,
+) -> crate::app::ConfirmState {
+    crate::app::ConfirmState {
+        query_id: query_id.into(),
+        message: "请选择".into(),
+        options: options.iter().map(|s| s.to_string()).collect(),
+        selected_index,
+        other_active: false,
+    }
+}
+
+/// 构造工具审批确认框（options 为空，固定 Approve / Deny / Always Allow）。
+fn make_approval_confirm(query_id: &str, selected_index: usize) -> crate::app::ConfirmState {
+    crate::app::ConfirmState {
+        query_id: query_id.into(),
+        message: "Allow tool: bash()?".into(),
+        options: Vec::new(),
+        selected_index,
+        other_active: false,
+    }
+}
+
+/// 选择预定义选项后，应以 User 块回显该选项原文（与 daemon 落库一致）。
+#[tokio::test]
+async fn test_predefined_option_echoes_option_text() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.confirm = Some(make_options_confirm("q-opt", &["Red", "Blue"], 1));
+    let before = app.messages().len();
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "提交后确认框应关闭");
+    let messages = app.messages();
+    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
+    let last = messages.last().expect("应新增用户块");
+    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(last.content, "Blue", "内容应等于所选选项原文");
+}
+
+/// 工具审批选 Approve 后应回显 Approve 标签块。
+#[tokio::test]
+async fn test_tool_approval_approve_echoes_label() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.confirm = Some(make_approval_confirm("q-appr", 0));
+    let before = app.messages().len();
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "提交后确认框应关闭");
+    let messages = app.messages();
+    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
+    let last = messages.last().expect("应新增用户块");
+    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(last.content, crate::ui::APPROVE_LABEL);
+}
+
+/// 工具审批选 Deny 后应回显 Deny 标签块。
+#[tokio::test]
+async fn test_tool_approval_deny_echoes_label() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.confirm = Some(make_approval_confirm("q-deny", 1));
+    let before = app.messages().len();
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "提交后确认框应关闭");
+    let messages = app.messages();
+    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
+    let last = messages.last().expect("应新增用户块");
+    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(last.content, crate::ui::DENY_LABEL);
+}
+
+/// Esc 拒绝工具审批时也应回显 Deny 标签块。
+#[tokio::test]
+async fn test_esc_reject_echoes_deny_label() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.confirm = Some(make_approval_confirm("q-esc", 0));
+    let before = app.messages().len();
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Esc)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "Esc 应关闭确认框");
+    let messages = app.messages();
+    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
+    let last = messages.last().expect("应新增用户块");
+    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(last.content, crate::ui::DENY_LABEL);
+}
+
+/// Ctrl+C 是全局取消而非单纯拒绝：回复只用于解阻塞，daemon 以 Cancelled 收尾，
+/// 该回复不会被落库，因此这里不回显用户块（否则重放历史会对不上）。
+#[tokio::test]
+async fn test_ctrl_c_cancel_does_not_echo() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.tab_bar.tabs[0].generating = true;
+    app.current_request_id = Some("req-1".into());
+    app.confirm = Some(make_approval_confirm("q-cancel", 1));
+    let before = app.messages().len();
+
+    handle_key_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "Ctrl+C 应关闭确认框");
+    assert_eq!(app.messages().len(), before, "Ctrl+C 取消不应回显用户块");
+}

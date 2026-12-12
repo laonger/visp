@@ -27,7 +27,7 @@ use crate::connection::{
     backoff_delay, probe_with_timeout, recover, transition,
 };
 use crate::notify::{NotifyEngine, NotifyKind};
-use crate::ui::render;
+use crate::ui::{approval_options, render};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use std::io::{self, Write};
 use visp_proto::visp::{LlmConfig, reload_config_response, server_message};
@@ -65,6 +65,39 @@ fn paste_text(textarea: &mut ratatui_textarea::TextArea<'static>, text: &str) {
                 shift: false,
             });
         }
+    }
+}
+
+/// 计算确认框回复应在聊天区回显的文本，规则与 daemon 落库保持一致：
+/// - `selected_index < 0`：自定义输入，回显输入原文（空白由调用方过滤）；
+/// - 命中预定义选项：回显选项原文（daemon 以 `Message::user(option)` 落库）；
+/// - 工具审批（无预定义选项）：回显固定标签（Approve / Deny / Always Allow）。
+fn confirm_reply_echo(
+    confirm: &ConfirmState,
+    selected_index: i32,
+    custom_text: &str,
+) -> Option<String> {
+    if selected_index < 0 {
+        return Some(custom_text.to_string());
+    }
+    if let Some(option) = confirm.options.get(selected_index as usize) {
+        return Some(option.clone());
+    }
+    approval_options().into_iter().nth(selected_index as usize)
+}
+
+/// 在聊天区回显确认框回复（`LineType::User` 块），必须早于 `send_response`，
+/// 保证用户块排在助手后续输出之前；空文本不渲染。
+fn echo_confirm_reply(
+    app: &mut AppState,
+    confirm: &ConfirmState,
+    selected_index: i32,
+    custom_text: &str,
+) {
+    if let Some(text) = confirm_reply_echo(confirm, selected_index, custom_text)
+        && !text.trim().is_empty()
+    {
+        app.add_message(LineType::User, text);
     }
 }
 
@@ -749,6 +782,9 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                 if app.generating() {
                     // 如果确认框存在，先将其关闭（向 agent 回复一个拒绝响应）
                     if let Some(q) = app.confirm.take() {
+                        // 该回复只用于解阻塞：随后 send_cancel 让 daemon 以 Cancelled
+                        // 收尾（agent_loop 的 select 优先判取消，通常不会把该回复落库），
+                        // 因此这里不回显拒绝块，否则重放历史会对不上。
                         chat_handle.send_response(&q.query_id, 1, "");
                     }
                     app.stale_done_expected = true;
@@ -824,9 +860,13 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                                     return false;
                                 }
                                 let q = app.confirm.take().unwrap();
+                                // 回显所选选项原文：与 daemon 落库的 user message 一致
+                                echo_confirm_reply(app, &q, q.selected_index as i32, "");
                                 chat_handle.send_response(&q.query_id, q.selected_index as i32, "");
                             } else {
                                 let q = app.confirm.take().unwrap();
+                                // 工具审批：回显 Approve / Deny / Always Allow 标签
+                                echo_confirm_reply(app, &q, q.selected_index as i32, "");
                                 chat_handle.send_response(&q.query_id, q.selected_index as i32, "");
                             }
                         }
@@ -838,6 +878,9 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                                 app.textarea = AppState::new_textarea();
                             } else {
                                 let q = app.confirm.take().unwrap();
+                                // Esc 拒绝：回显与发送的拒绝项一致的标签
+                                //（工具审批为 Deny；有预定义选项时即 index 1 的选项原文）
+                                echo_confirm_reply(app, &q, 1, "");
                                 chat_handle.send_response(&q.query_id, 1, "");
                                 if app.generating() {
                                     app.stale_done_expected = true;

@@ -16,6 +16,24 @@ use crate::app::{
 };
 use crate::debug_log;
 
+// ════════════════════════════════════════════════════════════════
+// 工具审批选项文案
+// ════════════════════════════════════════════════════════════════
+
+/// 审批项标签（`selected_index` 语义：0=Approve，1=Deny，2=Always Allow）。
+/// UI 渲染与用户回复回显共用同一常量，避免两处文案漂移。
+pub(crate) const APPROVE_LABEL: &str = "Approve";
+pub(crate) const DENY_LABEL: &str = "Deny";
+pub(crate) const ALWAYS_ALLOW_LABEL: &str = "Always Allow";
+
+/// 工具审批模式的固定选项列表（与 daemon 侧 `selected_index` 语义一致）。
+pub(crate) fn approval_options() -> Vec<String> {
+    [APPROVE_LABEL, DENY_LABEL, ALWAYS_ALLOW_LABEL]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 /// 将 token 数值格式化（状态栏右侧统计）：
 /// 超过 100 → `0.xk`，超过十万 → `0.xm`，超过亿 → `0.xb`（均为一位小数，
 /// 取使商大于 0.1 的最大单位）；阈值以内原样显示。
@@ -326,7 +344,7 @@ fn calc_confirm_height(confirm: &ConfirmState, width_approx: u16) -> u16 {
         1
     };
     let options: Vec<String> = if confirm.options.is_empty() {
-        vec!["Approve".into(), "Deny".into(), "Always Allow".into()]
+        approval_options()
     } else {
         confirm.options.clone()
     };
