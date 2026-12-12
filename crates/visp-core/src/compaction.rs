@@ -10,8 +10,8 @@ pub mod turn_cut;
 
 pub use fold::{FoldView, fold_history, fold_history_with_turn};
 pub use in_turn::{
-    InTurnTriggerDecision, InTurnTriggerInput, evaluate_in_turn_trigger, guards_allow,
-    occupied_tokens, segment_tokens, trigger_line, view_tokens,
+    InTurnTriggerDecision, InTurnTriggerInput, deduct_ledger, evaluate_in_turn_trigger,
+    guards_allow, occupied_tokens, segment_tokens, trigger_line, view_tokens,
 };
 pub use summary_input::{SummaryInput, build_summary_input, build_turn_summary_input};
 pub use turn_cut::{TurnCutPolicy, select_turn_cut_point};

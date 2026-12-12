@@ -6,8 +6,8 @@ use super::*;
 use crate::agent::{AgentKind, AgentLoopContext};
 use crate::compaction::{
     CompactionError, InTurnCompactor, InTurnPolicy, InTurnTriggerInput, TURN_SUMMARY_PREFIX,
-    TurnFold, TurnFoldState, TurnSummary, TurnSummaryRequest, evaluate_in_turn_trigger,
-    guards_allow, occupied_tokens,
+    TurnFold, TurnFoldState, TurnSummary, TurnSummaryRequest, deduct_ledger,
+    evaluate_in_turn_trigger, guards_allow, occupied_tokens,
 };
 use crate::context::NoopTrimmer;
 use crate::message::{Message, Role, ToolCallRequest};
@@ -125,17 +125,22 @@ struct RecordingCompactor {
     requests: StdMutex<Vec<TurnSummaryRequest>>,
     fail_with: Option<CompactionError>,
     cancel_on_call: bool,
-    summary: String,
+    /// 按调用序号返回的摘要文本；调用次数超出时复用最后一条。
+    summaries: Vec<String>,
 }
 
 impl RecordingCompactor {
     fn ok(summary: &str) -> StdArc<Self> {
+        Self::sequence(&[summary])
+    }
+
+    fn sequence(summaries: &[&str]) -> StdArc<Self> {
         StdArc::new(Self {
             calls: AtomicUsize::new(0),
             requests: StdMutex::new(Vec::new()),
             fail_with: None,
             cancel_on_call: false,
-            summary: summary.to_string(),
+            summaries: summaries.iter().map(|text| (*text).to_string()).collect(),
         })
     }
 
@@ -145,7 +150,7 @@ impl RecordingCompactor {
             requests: StdMutex::new(Vec::new()),
             fail_with: Some(err),
             cancel_on_call: false,
-            summary: String::new(),
+            summaries: Vec::new(),
         })
     }
 
@@ -155,7 +160,7 @@ impl RecordingCompactor {
             requests: StdMutex::new(Vec::new()),
             fail_with: None,
             cancel_on_call: true,
-            summary: String::new(),
+            summaries: Vec::new(),
         })
     }
 
@@ -175,7 +180,7 @@ impl InTurnCompactor for RecordingCompactor {
         request: TurnSummaryRequest,
         cancel: &CancellationToken,
     ) -> Result<TurnSummary, CompactionError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let index = self.calls.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request);
         if self.cancel_on_call {
             cancel.cancel();
@@ -183,11 +188,19 @@ impl InTurnCompactor for RecordingCompactor {
         }
         match &self.fail_with {
             Some(err) => Err(err.clone()),
-            None => Ok(TurnSummary {
-                text: self.summary.clone(),
-                input_tokens: 10,
-                output_tokens: 5,
-            }),
+            None => {
+                let text = self
+                    .summaries
+                    .get(index)
+                    .or_else(|| self.summaries.last())
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(TurnSummary {
+                    text,
+                    input_tokens: 10,
+                    output_tokens: 5,
+                })
+            }
         }
     }
 }
@@ -277,19 +290,20 @@ fn guards_active_before_first_success() {
 
 #[test]
 fn occupied_uses_ledger_with_reclaim() {
-    // occupied = anchor + pending − 净回收 + summary_tokens。
-    let fold = TurnFold {
-        up_to_index: 7,
-        summary: "OLD".into(),
-        summary_tokens: 100,
-        reclaimed_tokens: 1_000,
-    };
-    let occupied = occupied_tokens(Some(8_000), 500, Some(&fold), 0);
-    assert_eq!(occupied, 8_000 + 500 - 1_000 + 100);
+    // 折叠成功后账本按净回收扣减：8_000 + 500 − (1_000 − 100) = 7_600。
+    let (anchor, pending) = deduct_ledger(Some(8_000), 500, 1_000, 0, 100);
+    assert_eq!(anchor, Some(7_600));
+    assert_eq!(pending, 0);
+    assert_eq!(occupied_tokens(anchor, pending, 0), 7_600);
 
     let policy = policy_for_tests();
     let state = TurnFoldState {
-        fold: Some(fold),
+        fold: Some(TurnFold {
+            up_to_index: 7,
+            summary: "OLD".into(),
+            summary_tokens: 100,
+            reclaimed_tokens: 1_000,
+        }),
         ..Default::default()
     };
     let input = InTurnTriggerInput {
@@ -298,8 +312,8 @@ fn occupied_uses_ledger_with_reclaim() {
         is_sub_agent: false,
         iteration: 3,
         state: &state,
-        anchor_prompt_tokens: Some(8_000),
-        pending_append_tokens: 500,
+        anchor_prompt_tokens: anchor,
+        pending_append_tokens: pending,
         view_tokens: 0,
         available_tokens: 9_000,
     };
@@ -377,7 +391,11 @@ async fn fold_success_updates_state() {
         format!("{TURN_SUMMARY_PREFIX}\nSUMMARY-1")
     );
     assert_eq!(view.messages[1].content, "TURN REQUEST");
-    assert_eq!(view.messages.len(), 1 + 7 + 2, "伪消息 + [user + 3 块] + 尾部 1 块");
+    assert_eq!(
+        view.messages.len(),
+        1 + 7 + 2,
+        "伪消息 + [user + 3 块] + 尾部 1 块"
+    );
 }
 
 #[tokio::test]
@@ -536,4 +554,93 @@ async fn cancel_during_summary() {
         ctx.turn_fold_state.last_failure_iteration, None,
         "取消不写任何状态（不计入失败冷却）"
     );
+}
+
+// ── 3c：账本扣减 ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn deduct_pending_first_then_anchor() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.anchor_prompt_tokens = Some(7_000);
+    ctx.pending_append_tokens = 1_000;
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+
+    // 账本 8_000；净回收 = 折叠 6_000 − 摘要 3 = 5_997。
+    // 先扣 pending 1_000，剩余 4_997 扣锚点（7_000 → 2_003）。
+    assert_eq!(ctx.pending_append_tokens, 0);
+    assert_eq!(ctx.anchor_prompt_tokens, Some(2_003));
+    assert_eq!(
+        ctx.anchor_prompt_tokens.unwrap(),
+        8_000 - (6_000 - 3),
+        "总计扣减 = 净回收量"
+    );
+}
+
+#[tokio::test]
+async fn no_anchor_no_deduction() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.pending_append_tokens = 123;
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+
+    // 无锚点：占用按折叠后视图整段估算，账本不发生扣减。
+    assert_eq!(ctx.anchor_prompt_tokens, None);
+    assert_eq!(ctx.pending_append_tokens, 123);
+    assert!(ctx.turn_fold_state.fold.is_some());
+}
+
+#[tokio::test]
+async fn second_fold_net_change() {
+    let second_summary = "SECOND-SUMMARY-IS-LONGER-THAN-THE-FIRST";
+    let compactor = RecordingCompactor::sequence(&["SUMMARY-1", second_summary]);
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.anchor_prompt_tokens = Some(50_000);
+    ctx.pending_append_tokens = 1_000;
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+    append_blocks(&mut ctx.history, 5, 2_000);
+    assert!(maybe_compact_in_turn(&mut ctx, 4, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 2);
+
+    // 首次：51_000 − (6_000 − S1)；
+    // 二次：− 10_000 + (S2 − S1)（旧摘要被替换而非叠加）。
+    // 合计 = 35_000 + S2。
+    let s2 = u64::from(crate::message::estimate_tokens(second_summary));
+    let ledger = ctx.anchor_prompt_tokens.unwrap() + ctx.pending_append_tokens as u64;
+    assert_eq!(ledger, 35_000 + s2);
+}
+
+#[tokio::test]
+async fn can_retrigger_after_deduction() {
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.anchor_prompt_tokens = Some(80_000);
+    enable_in_turn(&mut ctx);
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 1);
+    assert!(
+        ctx.anchor_prompt_tokens.unwrap() > 7_200,
+        "扣减后仍越线才允许再次触发"
+    );
+
+    // 扣减后仍越线 → 下一 iteration 可再次折叠。
+    append_blocks(&mut ctx.history, 5, 2_000);
+    assert!(maybe_compact_in_turn(&mut ctx, 4, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 2);
+    assert_eq!(ctx.turn_fold_state.compactions_done, 2);
+
+    // max_per_turn 用尽后不再触发（即使占用仍越线）。
+    assert!(!maybe_compact_in_turn(&mut ctx, 5, "sess-in-turn").await);
+    assert_eq!(compactor.calls(), 2);
 }

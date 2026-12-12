@@ -398,7 +398,7 @@ async fn setup_iteration(
 /// 占用测量 → 切割点 → 摘要输入 → `InTurnCompactor` 摘要 → 更新 `TurnFoldState`。
 ///
 /// 占用口径与回合起点压缩同源：
-/// - 有锚点：`anchor + pending − 净回收 + 摘要占用`（`turn_fold_state.fold` 存在时）；
+/// - 有锚点：`anchor + pending`（折叠成功后账本已按净回收扣减，见 §5.4）；
 /// - 无锚点：发送视图（已串联 checkpoint 与回合内折叠）整段估算。
 ///
 /// `available` 复用 [`crate::compaction::available_budget`]；`system_tokens`
@@ -425,8 +425,8 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
         ctx.turn_fold_state.fold.as_ref(),
         turn_start,
     );
-    let decision = crate::compaction::evaluate_in_turn_trigger(
-        &crate::compaction::InTurnTriggerInput {
+    let decision =
+        crate::compaction::evaluate_in_turn_trigger(&crate::compaction::InTurnTriggerInput {
             policy: &ctx.compaction.in_turn,
             compactor_injected: ctx.in_turn_compactor.is_some(),
             is_sub_agent: ctx.agent_kind == AgentKind::Sub,
@@ -436,8 +436,7 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
             pending_append_tokens: ctx.pending_append_tokens,
             view_tokens: crate::compaction::view_tokens(&view.messages),
             available_tokens: available,
-        },
-    );
+        });
     if !decision.triggered {
         tracing::debug!(
             session_id = %sid,
@@ -464,20 +463,15 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
         .as_ref()
         .map_or(turn_start, |fold| fold.up_to_index);
     let cut_policy = crate::compaction::TurnCutPolicy {
-        keep_recent_iterations: usize::try_from(
-            ctx.compaction.in_turn.keep_recent_iterations,
-        )
-        .unwrap_or(usize::MAX),
+        keep_recent_iterations: usize::try_from(ctx.compaction.in_turn.keep_recent_iterations)
+            .unwrap_or(usize::MAX),
         current_tokens: crate::compaction::view_tokens(&gross_view.messages),
         available_tokens: available,
         trigger_ratio: ctx.compaction.target_ratio,
     };
-    let Some(cut) = crate::compaction::select_turn_cut_point(
-        &ctx.history,
-        turn_start,
-        prev_up_to,
-        &cut_policy,
-    ) else {
+    let Some(cut) =
+        crate::compaction::select_turn_cut_point(&ctx.history, turn_start, prev_up_to, &cut_policy)
+    else {
         tracing::debug!(
             session_id = %sid,
             iteration,
@@ -538,20 +532,43 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
         }
     };
 
+    // 摘要完成与取消赛跑：取消已生效时同样不落任何状态。
+    if ctx.cancel_token.is_cancelled() {
+        tracing::debug!(
+            session_id = %sid,
+            iteration,
+            "in-turn compaction cancelled after summary"
+        );
+        return false;
+    }
+
     let summary_tokens = u64::from(crate::message::estimate_tokens(&summary.text));
-    let reclaimed_tokens = crate::compaction::segment_tokens(
-        &ctx.history,
-        turn_start.saturating_add(1),
-        cut,
-    );
+    let reclaimed_tokens =
+        crate::compaction::segment_tokens(&ctx.history, turn_start.saturating_add(1), cut);
     ctx.turn_fold_state.fold = Some(crate::compaction::TurnFold {
         up_to_index: cut,
         summary: summary.text,
         summary_tokens,
         reclaimed_tokens,
     });
-    ctx.turn_fold_state.compactions_done =
-        ctx.turn_fold_state.compactions_done.saturating_add(1);
+    ctx.turn_fold_state.compactions_done = ctx.turn_fold_state.compactions_done.saturating_add(1);
+
+    // 账本扣减：有锚点时扣掉本次净回收量（首次 = 折叠量 − 摘要占用；
+    // 二次折叠 = 新增折叠量 − 摘要增量，旧摘要占用被替换而非叠加）。
+    // 锚点在每次成功响应后自校准，估算误差只影响下一次触发判定。
+    let previous_reclaimed = previous_fold
+        .as_ref()
+        .map_or(0, |fold| fold.reclaimed_tokens);
+    let previous_summary_tokens = previous_fold.as_ref().map_or(0, |fold| fold.summary_tokens);
+    let (anchor_prompt_tokens, pending_append_tokens) = crate::compaction::deduct_ledger(
+        ctx.anchor_prompt_tokens,
+        ctx.pending_append_tokens,
+        reclaimed_tokens.saturating_sub(previous_reclaimed),
+        previous_summary_tokens,
+        summary_tokens,
+    );
+    ctx.anchor_prompt_tokens = anchor_prompt_tokens;
+    ctx.pending_append_tokens = pending_append_tokens;
 
     let new_view = crate::compaction::fold_history_with_turn(
         &ctx.history,

@@ -49,29 +49,59 @@ pub fn trigger_line(available_tokens: u64, trigger_ratio: f32) -> u64 {
 
 /// 占用测量。
 ///
-/// - 有锚点：`anchor + pending − 净回收 + 摘要占用`（`fold` 存在时）。
-///   这是账本尚未扣减时的口径；折叠成功后调用方按净回收扣减账本，
-///   此后 `anchor + pending` 本身即为折叠后的占用。
+/// - 有锚点：`anchor + pending`。折叠成功时调用方已按净回收扣减账本
+///   （[`deduct_ledger`]），因此这里不再重复减 `reclaimed_tokens` / 加
+///   `summary_tokens`。
 /// - 无锚点：按发送视图（已应用折叠）整段估算，`view_tokens`。
 pub fn occupied_tokens(
     anchor_prompt_tokens: Option<u64>,
     pending_append_tokens: i64,
-    fold: Option<&crate::compaction::TurnFold>,
     view_tokens: u64,
 ) -> u64 {
     match anchor_prompt_tokens {
         Some(anchor) => {
             let pending = u64::try_from(pending_append_tokens.max(0)).unwrap_or(0);
-            let ledger = anchor.saturating_add(pending);
-            match fold {
-                Some(fold) => ledger
-                    .saturating_sub(fold.reclaimed_tokens)
-                    .saturating_add(fold.summary_tokens),
-                None => ledger,
-            }
+            anchor.saturating_add(pending)
         }
         None => view_tokens,
     }
+}
+
+/// 折叠成功后的账本扣减（设计 §5.4）。
+///
+/// 有锚点时先扣 `pending_append_tokens`，不足部分扣锚点，总计恰好扣掉
+/// **本次净回收量** = `new_folded_tokens − (summary_tokens − previous_summary_tokens)`：
+/// - `new_folded_tokens` 是本次新增折叠的消息 token（二次折叠不含旧边界）；
+/// - 旧摘要伪消息由新摘要替换而非叠加，故摘要占用只按增量计入。
+///
+/// 无锚点时占用本就按折叠后视图整段估算，不做任何扣减。
+///
+/// 返回扣减后的 `(anchor, pending)`；锚点不足时夹到 0（不会为负）。
+pub fn deduct_ledger(
+    anchor_prompt_tokens: Option<u64>,
+    pending_append_tokens: i64,
+    new_folded_tokens: u64,
+    previous_summary_tokens: u64,
+    summary_tokens: u64,
+) -> (Option<u64>, i64) {
+    let Some(anchor) = anchor_prompt_tokens else {
+        return (None, pending_append_tokens);
+    };
+
+    let summary_delta = i64::try_from(summary_tokens).unwrap_or(i64::MAX)
+        - i64::try_from(previous_summary_tokens).unwrap_or(i64::MAX);
+    let net_reclaimed = i64::try_from(new_folded_tokens)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(summary_delta);
+
+    // 净回收为负（摘要增量大于新增折叠量）时等价于回补占用，交给 pending 承担。
+    let mut pending = pending_append_tokens.saturating_sub(net_reclaimed);
+    let mut anchor = i64::try_from(anchor).unwrap_or(i64::MAX);
+    if pending < 0 {
+        anchor = anchor.saturating_add(pending);
+        pending = 0;
+    }
+    (Some(u64::try_from(anchor.max(0)).unwrap_or(0)), pending)
 }
 
 /// 守卫判定：注入、开关、子 agent 开关、最小 iteration、次数上限、失败冷却。
@@ -145,7 +175,6 @@ pub fn evaluate_in_turn_trigger(input: &InTurnTriggerInput<'_>) -> InTurnTrigger
     let occupied = occupied_tokens(
         input.anchor_prompt_tokens,
         input.pending_append_tokens,
-        input.state.fold.as_ref(),
         input.view_tokens,
     );
     let line = trigger_line(input.available_tokens, input.policy.trigger_ratio);
