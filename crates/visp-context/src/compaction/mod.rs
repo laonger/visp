@@ -15,7 +15,7 @@ mod summary_prompt;
 pub mod turn_cut;
 
 pub use cut::{CutPolicy, select_cut_point};
-pub use fold::{FoldView, fold_history};
+pub use fold::{FoldView, fold_history, fold_history_with_turn};
 pub use summary_input::{SummaryInput, build_summary_input, build_turn_summary_input};
 pub use summary_prompt::{CompactionError, SummaryPrompt, render_summary_prompt};
 pub use turn_cut::{TurnCutPolicy, select_turn_cut_point};
