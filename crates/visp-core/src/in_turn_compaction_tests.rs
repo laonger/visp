@@ -20,10 +20,12 @@ use tokio_util::sync::CancellationToken;
 // ── 测试脚手架 ────────────────────────────────────────────────────────────────
 
 /// 构造测试用 agent loop 上下文（预算小，便于越线）。
-fn test_ctx(history: Vec<Message>) -> AgentLoopContext {
-    let mut config = LlmConfig::default();
-    config.max_context_tokens = 10_000;
-    config.max_output_tokens = 1_000;
+pub(super) fn test_ctx(history: Vec<Message>) -> AgentLoopContext {
+    let config = LlmConfig {
+        max_context_tokens: 10_000,
+        max_output_tokens: 1_000,
+        ..Default::default()
+    };
     let cancel = CancellationToken::new();
     AgentLoopContext {
         session_id: "sess-in-turn".into(),
@@ -52,12 +54,12 @@ fn test_ctx(history: Vec<Message>) -> AgentLoopContext {
 }
 
 /// 打开回合内压缩并采用测试友好的保留策略（保留 1 个块）。
-fn enable_in_turn(ctx: &mut AgentLoopContext) {
+pub(super) fn enable_in_turn(ctx: &mut AgentLoopContext) {
     ctx.compaction.in_turn.enabled = true;
     ctx.compaction.in_turn.keep_recent_iterations = 1;
 }
 
-fn msg(role: Role, content: &str, tokens: u32, id: u64) -> Message {
+pub(super) fn msg(role: Role, content: &str, tokens: u32, id: u64) -> Message {
     let mut msg = match role {
         Role::User => Message::user(content),
         Role::Assistant => Message::assistant(content),
@@ -90,7 +92,7 @@ fn tool_result(id: u64, call_id: &str, tokens: u32) -> Message {
 }
 
 /// 一个 iteration 块：assistant(tool_calls) + 对应 tool 结果。
-fn block(base_id: u64, total_tokens: u32) -> Vec<Message> {
+pub(super) fn block(base_id: u64, total_tokens: u32) -> Vec<Message> {
     let call_id = format!("call-{base_id}");
     vec![
         assistant_with_calls(base_id, &call_id, total_tokens / 2),
@@ -99,7 +101,7 @@ fn block(base_id: u64, total_tokens: u32) -> Vec<Message> {
 }
 
 /// 本回合历史：user 请求（10 token）+ N 个块。
-fn turn_history(blocks: usize, tokens_per_block: u32) -> Vec<Message> {
+pub(super) fn turn_history(blocks: usize, tokens_per_block: u32) -> Vec<Message> {
     let mut history = vec![msg(Role::User, "TURN REQUEST", 10, 1)];
     let mut id = 2;
     for _ in 0..blocks {
@@ -110,7 +112,11 @@ fn turn_history(blocks: usize, tokens_per_block: u32) -> Vec<Message> {
 }
 
 /// 追加 N 个块，返回新的 base_id。
-fn append_blocks(history: &mut Vec<Message>, blocks: usize, tokens_per_block: u32) -> u64 {
+pub(super) fn append_blocks(
+    history: &mut Vec<Message>,
+    blocks: usize,
+    tokens_per_block: u32,
+) -> u64 {
     let mut id = history.iter().map(|m| m.message_id).max().unwrap_or(0) + 1;
     for _ in 0..blocks {
         history.extend(block(id, tokens_per_block));
@@ -120,7 +126,7 @@ fn append_blocks(history: &mut Vec<Message>, blocks: usize, tokens_per_block: u3
 }
 
 /// 记录调用次数与请求的摘要执行器。
-struct RecordingCompactor {
+pub(super) struct RecordingCompactor {
     calls: AtomicUsize,
     requests: StdMutex<Vec<TurnSummaryRequest>>,
     fail_with: Option<CompactionError>,
@@ -130,11 +136,11 @@ struct RecordingCompactor {
 }
 
 impl RecordingCompactor {
-    fn ok(summary: &str) -> StdArc<Self> {
+    pub(super) fn ok(summary: &str) -> StdArc<Self> {
         Self::sequence(&[summary])
     }
 
-    fn sequence(summaries: &[&str]) -> StdArc<Self> {
+    pub(super) fn sequence(summaries: &[&str]) -> StdArc<Self> {
         StdArc::new(Self {
             calls: AtomicUsize::new(0),
             requests: StdMutex::new(Vec::new()),
@@ -144,7 +150,7 @@ impl RecordingCompactor {
         })
     }
 
-    fn failing(err: CompactionError) -> StdArc<Self> {
+    pub(super) fn failing(err: CompactionError) -> StdArc<Self> {
         StdArc::new(Self {
             calls: AtomicUsize::new(0),
             requests: StdMutex::new(Vec::new()),
@@ -154,7 +160,7 @@ impl RecordingCompactor {
         })
     }
 
-    fn cancelling() -> StdArc<Self> {
+    pub(super) fn cancelling() -> StdArc<Self> {
         StdArc::new(Self {
             calls: AtomicUsize::new(0),
             requests: StdMutex::new(Vec::new()),
@@ -164,11 +170,11 @@ impl RecordingCompactor {
         })
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
 
-    fn requests(&self) -> Vec<TurnSummaryRequest> {
+    pub(super) fn requests(&self) -> Vec<TurnSummaryRequest> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -205,7 +211,7 @@ impl InTurnCompactor for RecordingCompactor {
     }
 }
 
-fn attach(ctx: &mut AgentLoopContext, compactor: &StdArc<RecordingCompactor>) {
+pub(super) fn attach(ctx: &mut AgentLoopContext, compactor: &StdArc<RecordingCompactor>) {
     let injected: StdArc<dyn InTurnCompactor + Send + Sync> = compactor.clone();
     ctx.in_turn_compactor = Some(injected);
 }
@@ -393,8 +399,8 @@ async fn fold_success_updates_state() {
     assert_eq!(view.messages[1].content, "TURN REQUEST");
     assert_eq!(
         view.messages.len(),
-        1 + 7 + 2,
-        "伪消息 + [user + 3 块] + 尾部 1 块"
+        1 + 1 + 2,
+        "伪消息 + 本回合 user + 尾部 1 块"
     );
 }
 

@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! [checkpoint 伪消息] + history[cp_idx..turn_start]
-//!   + [turn 伪消息] + history[turn_start..turn_up_to)
+//!   + [turn 伪消息] + history[turn_start..turn_start + 1]
 //!   + history[turn_up_to..]
 //! ```
 
@@ -48,8 +48,10 @@ pub fn fold_history(history: &[Message], checkpoint: Option<&CompactionCheckpoin
 ///
 /// 视图严格按三段式组装：
 /// `[checkpoint 伪消息] + history[cp_idx..turn_start] + [turn 伪消息]
-///   + history[turn_start..turn_fold.up_to_index) + history[turn_fold.up_to_index..]`，
+///   + history[turn_start..turn_start + 1) + history[turn_fold.up_to_index..]`，
 /// 各历史切片均过滤 `skip_context` 消息。
+///
+/// `[turn_start + 1, up_to_index)` 已被回合摘要覆盖，不再进入视图。
 ///
 /// - `turn_start` 是本回合 user 消息（子 agent 为初始 prompt）在 history 中的下标，
 ///   该消息永不被折叠（turn 折叠区间从 `turn_start + 1` 开始）。
@@ -97,7 +99,10 @@ pub fn fold_history_with_turn(
 
     let turn_pseudo = turn_summary_pseudo_message(&turn_fold.summary);
     messages.push(turn_pseudo.clone());
-    extend_filtered(&mut messages, &history[turn_start..turn_fold.up_to_index]);
+    // 只保留本回合 user 消息；`history[turn_start + 1..up_to_index)` 已被摘要
+    // 覆盖，不得再进入发送视图（与 checkpoint 折叠的「摘要替代原文」一致）。
+    let turn_user_end = (turn_start + 1).min(turn_fold.up_to_index);
+    extend_filtered(&mut messages, &history[turn_start..turn_user_end]);
     extend_filtered(&mut messages, &history[turn_fold.up_to_index..]);
 
     FoldView {
@@ -206,8 +211,8 @@ mod tests {
 
         let view = fold_history_with_turn(&history, Some(&cp), Some(&turn), 2);
 
-        // [checkpoint 伪消息] + [turn 伪消息] + history[2..5] + history[5..]
-        assert_eq!(view.messages.len(), 2 + 3 + 1);
+        // [checkpoint 伪消息] + [turn 伪消息] + history[2..3] + history[5..]
+        assert_eq!(view.messages.len(), 2 + 1 + 1);
         assert_eq!(view.messages[0].role, crate::message::Role::User);
         assert!(
             view.messages[0]
@@ -220,12 +225,10 @@ mod tests {
         assert!(view.messages[1].content.starts_with(TURN_SUMMARY_PREFIX));
         assert!(view.messages[1].content.contains("TURN-SUMMARY"));
 
-        // history[2..5] = user TURN-Q, assistant TURN-A, user TURN-Q2
+        // 本回合 user 消息保留；已被摘要覆盖的 TURN-A / TURN-Q2 不再发送。
         assert_eq!(view.messages[2], history[2]);
-        assert_eq!(view.messages[3], history[3]);
-        assert_eq!(view.messages[4], history[4]);
         // history[5..] = assistant TAIL-A
-        assert_eq!(view.messages[5], history[5]);
+        assert_eq!(view.messages[3], history[5]);
 
         assert_eq!(view.folded_from, Some(2));
         assert_eq!(view.pseudo.as_ref(), Some(&view.messages[0]));
@@ -244,15 +247,15 @@ mod tests {
 
         let view = fold_history_with_turn(&history, None, Some(&turn), 2);
 
-        // history[0..turn_start] + [turn 伪消息] + history[2..4] + history[4..]
-        assert_eq!(view.messages.len(), 2 + 1 + 2 + 1);
+        // history[0..turn_start] + [turn 伪消息] + history[2..3] + history[4..]
+        assert_eq!(view.messages.len(), 2 + 1 + 1 + 1);
         assert_eq!(view.messages[0], history[0]);
         assert_eq!(view.messages[1], history[1]);
         assert_eq!(view.messages[2].role, crate::message::Role::User);
         assert!(view.messages[2].content.starts_with(TURN_SUMMARY_PREFIX));
+        // 本回合 user 消息保留，已被摘要覆盖的 TURN-A 不再发送。
         assert_eq!(view.messages[3], history[2]);
-        assert_eq!(view.messages[4], history[3]);
-        assert_eq!(view.messages[5], history[4]);
+        assert_eq!(view.messages[4], history[4]);
         assert_eq!(view.folded_from, None);
         assert_eq!(view.pseudo.as_ref(), Some(&view.messages[2]));
     }
@@ -289,12 +292,15 @@ mod tests {
 
         let view = fold_history_with_turn(&history, Some(&bad_cp), Some(&turn), 2);
 
-        // 全量前缀 + turn 伪消息 + turn 折叠后的尾部，不含 checkpoint 伪消息。
-        assert_eq!(view.messages.len(), 2 + 1 + 2 + 1);
+        // 全量前缀 + turn 伪消息 + 本回合 user 消息 + 切割点之后的尾部，
+        // 不含 checkpoint 伪消息。
+        assert_eq!(view.messages.len(), 2 + 1 + 1 + 1);
         assert_eq!(view.messages[0], history[0]);
         assert_eq!(view.messages[1], history[1]);
         assert_eq!(view.messages[2].role, crate::message::Role::User);
         assert!(view.messages[2].content.starts_with(TURN_SUMMARY_PREFIX));
+        assert_eq!(view.messages[3], history[2]);
+        assert_eq!(view.messages[4], history[4]);
         assert!(
             view.messages
                 .iter()
@@ -324,12 +330,11 @@ mod tests {
                 .iter()
                 .all(|msg| !msg.content.contains("SKIP-TURN") && !msg.content.contains("SKIP-TAIL"))
         );
-        // checkpoint 伪消息 + turn 伪消息 + history[2..5] 的 2 条非 skip 消息 +
-        // history[5..] 的 1 条非 skip 消息。
-        assert_eq!(view.messages.len(), 2 + 2 + 1);
+        // checkpoint 伪消息 + turn 伪消息 + history[2]（本回合 user）+
+        // history[5..] 的 1 条非 skip 消息；折叠区间内的 TURN-A 不再发送。
+        assert_eq!(view.messages.len(), 2 + 1 + 1);
         assert_eq!(view.messages[2], history[2], "本回合 user 消息必须保留");
-        assert_eq!(view.messages[3], history[4]);
-        assert_eq!(view.messages[4], history[5]);
+        assert_eq!(view.messages[3], history[5]);
     }
 
     #[test]

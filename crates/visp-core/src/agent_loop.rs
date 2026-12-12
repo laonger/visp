@@ -2267,6 +2267,11 @@ pub async fn run_agent_loop(
         // Clean up orphan tool_uses from previous cancelled runs.
         cleanup_orphan_tool_uses(&mut ctx.history);
 
+        // 回合起点：本回合 user 消息 push 前的 history.len()。
+        // 回合内压缩以此为基准保护本回合请求（`history[turn_start]` 永不折叠），
+        // 子 agent 的初始 prompt 同样经下方 commit 追加，故此处统一赋值。
+        ctx.turn_start_index = ctx.history.len();
+
         // 1. Append user message to session store and local history
         if commit_message(&mut ctx, &sm, &sid, &tx, "user message", user_message)
             .await
@@ -2788,3 +2793,7 @@ mod tests;
 #[cfg(test)]
 #[path = "in_turn_compaction_tests.rs"]
 mod in_turn_compaction_tests;
+
+#[cfg(test)]
+#[path = "in_turn_e2e_tests.rs"]
+mod in_turn_e2e_tests;
