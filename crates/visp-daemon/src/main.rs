@@ -567,6 +567,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         providers.clone(),
         bus.clone(),
     );
+    // 回合起点自动压缩：注入 daemon 侧钩子（持有配置快照）。
+    orchestrator.set_turn_start_hook(Arc::new(
+        visp_daemon::turn_start_hook::DaemonTurnStartHook::new(Arc::new(config.clone())),
+    ));
     tokio::spawn(async move {
         orchestrator.run().await;
     });

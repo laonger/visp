@@ -649,6 +649,13 @@ test(daemon): add context compaction acceptance coverage
 - 测试：`compaction_trigger_tests` / `compactor_tests` / `service_tests` 的 compact 6 例
 - 验收：workspace 全量 + clippy `-D warnings` + `fmt --check` 全绿
 
-**剩余（Wave 5）**
+### ✅ Wave 5（已完成）
 
-- 7b TUI pending 标志与状态行尚未接入；`docs/examples/daemon.example.toml` / README 的压缩说明待补。
+- 7b TUI pending/transient 状态行：`crates/visp-tui`（commit `82b012d`）
+- 7c 文档：`docs/examples/daemon.example.toml` 追加 `[compaction]` 示例段；README 新增「上下文压缩」小节（透明性、`/compact`、降级策略），并修正配置示例链接为 `docs/examples/daemon.example.toml`
+- 8 门禁：`cargo build` / `clippy -D warnings` / `fmt --check` / `test --workspace` 全绿
+- 采纳偏差：`TurnStartHook` trait 已导出但 orchestrator 侧未使用其注册路径，实际触发点为 `compaction_trigger::maybe_compact_at_turn_start` 的显式调用；trait 保留给后续 reractor，文档注释已注明 `/reload` 不重建 Orchestrator（改 `[compaction]` 需重启）
+
+**剩余（可选）**
+
+- 步骤 8 的 1/2/3/7 四条（200 条消息触发、occupied 下降、重启后折叠、切模型重算）目前由各 Wave 单测间接覆盖，尚未落 `crates/visp-daemon/tests/compaction_e2e.rs` 端到端用例。

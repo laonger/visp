@@ -15,4 +15,5 @@ pub mod hook_runtime;
 pub mod prompt_snapshot;
 pub mod pruning_assembly;
 pub mod reload;
+pub mod turn_start_hook;
 pub mod watch;

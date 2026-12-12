@@ -223,6 +223,7 @@ async fn run(
             template: &template(),
             language: SUMMARY_LANGUAGE,
             cancel,
+            force: false,
         },
         provider,
         store,

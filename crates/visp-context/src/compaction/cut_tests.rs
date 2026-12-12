@@ -22,6 +22,7 @@ fn policy(keep_recent_turns: usize, target_tokens: u64, current_tokens: u64) -> 
         keep_recent_turns,
         target_tokens,
         current_tokens,
+        force: false,
     }
 }
 

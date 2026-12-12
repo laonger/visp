@@ -4877,7 +4877,11 @@ async fn compact_nothing_to_do() {
     tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
     let frames = collect_compact_frames(&mut inbound).await;
 
-    assert_eq!(status_text(&frames), Some("无需压缩".to_string()));
+    assert_eq!(
+        status_text(&frames),
+        Some("没有可压缩的历史".to_string()),
+        "force compaction still reports the short-history path"
+    );
     assert!(matches!(
         frames.last().unwrap().payload,
         Some(proto::server_message::Payload::Done(_))

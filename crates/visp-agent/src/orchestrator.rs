@@ -44,6 +44,7 @@ use visp_hooks::{
 use visp_observability::{LangfuseSpanConfig, init_span};
 
 use crate::active_agent::{ActiveAgent, ActiveAgentRegistry};
+use crate::turn_start::TurnStartHook;
 
 /// 从 Daemon 配置提取 `MCP server 名 → allowed_agents` 映射（仅收录非空名单）。
 ///
@@ -261,6 +262,11 @@ pub struct Orchestrator {
     providers: HashMap<String, Arc<dyn LlmProvider>>,
     /// Daemon 配置（llm.models 等），用于解析 agent 模型 key → LlmModelConfig
     daemon_config: Arc<DaemonConfig>,
+    /// 回合起点钩子（daemon 注入；`None` 时跳过）。
+    ///
+    /// 每回合在 `run_agent_loop` 之前调用一次，供 daemon 注入 system token
+    /// 真值与执行自动压缩。
+    turn_start_hook: Option<Arc<dyn TurnStartHook>>,
     /// MCP `server 名 → allowed_agents`（仅非空名单），spawn 子 agent 时过滤工具可见性。
     /// 主 agent 不使用该映射，恒可见全部工具。
     mcp_allowed_agents: HashMap<String, Vec<String>>,
@@ -308,8 +314,14 @@ impl Orchestrator {
             context_trimmer,
             daemon_config,
             mcp_allowed_agents,
+            turn_start_hook: None,
             providers,
         }
+    }
+
+    /// 注入回合起点钩子（daemon 在配置 reload 后需重新注入）。
+    pub fn set_turn_start_hook(&mut self, hook: Arc<dyn TurnStartHook>) {
+        self.turn_start_hook = Some(hook);
     }
 
     // ── 主循环 ───────────────────────────────────────────────
@@ -693,6 +705,7 @@ impl Orchestrator {
         let tool_registry = self.tool_registry.clone();
         let rule_engine = self.rule_engine.clone();
         let session_mgr = self.session_mgr.clone();
+        let turn_start_hook = self.turn_start_hook.clone();
         let mut config = self.agent_config.clone();
 
         // Apply agent-level steps override as hard_limit
@@ -704,6 +717,11 @@ impl Orchestrator {
         }
 
         tokio::spawn(async move {
+            // 回合起点钩子：必须在 run_agent_loop（首次 LLM 请求）之前执行，
+            // 且拿到已应用模型覆盖的最终 ctx；失败由实现方自行吞掉。
+            if let Some(hook) = turn_start_hook {
+                hook.before_turn(&mut ctx, provider.clone()).await;
+            }
             run_agent_loop(
                 provider,
                 tool_registry,
@@ -1053,6 +1071,7 @@ impl Orchestrator {
         );
         let rule_engine = self.rule_engine.clone();
         let session_mgr = self.session_mgr.clone();
+        let turn_start_hook = self.turn_start_hook.clone();
         let mut config = self.agent_config.clone();
 
         // Apply agent-level steps override as hard_limit for this sub-agent
@@ -1106,6 +1125,11 @@ impl Orchestrator {
 
         let loop_handle = tokio::spawn(
             async move {
+                // 子 agent 同样经过回合起点钩子；是否跳过（通常跳过）由实现方
+                // 依据 `ctx.agent_kind` 判断。
+                if let Some(hook) = turn_start_hook {
+                    hook.before_turn(&mut ctx, provider.clone()).await;
+                }
                 run_agent_loop(
                     provider,
                     tool_registry,

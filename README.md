@@ -104,10 +104,20 @@ Agent 定义从 `.visp/agents/*.md` 加载（YAML frontmatter + Markdown），�
 独立会话生命周期（Idle → Running → Completed/Error），每个会话维护独立的对话历史和 LLM 配置。支持通过 SQLite 持久化保存和恢复会话，`-s <short-id>` 前缀匹配恢复，`/list` 和 `/sessions` 交互式选择。
 
 ### 多模型配置
-支持在配置文件中配置多个 LLM 模型，每个模型可独立指定 provider、api_key、base_url、temperature、max_output_tokens 等参数。通过 `/model` 交互式选择器实时切换，切换时自动更新 provider 驱动和全部参数。详见 [`docs/daemon.example.toml`](docs/daemon.example.toml)。
+支持在配置文件中配置多个 LLM 模型，每个模型可独立指定 provider、api_key、base_url、temperature、max_output_tokens 等参数。通过 `/model` 交互式选择器实时切换，切换时自动更新 provider 驱动和全部参数。详见 [`docs/examples/daemon.example.toml`](docs/examples/daemon.example.toml)。
 
 ### 上下文裁剪
 长对话自动管理 context window，通过三段式剪枝（HEAD/MIDDLE/TAIL）和工具输出压缩控制 token 用量。详见 [visp-context](crates/visp-context/README.md)。
+
+### 上下文压缩
+
+当历史占用接近上下文窗口时，较早的对话会被折叠成一份结构化摘要（checkpoint），之后只向模型发送「摘要 + 最近若干回合原文」，从而在不丢历史的前提下继续长会话。
+
+- **先剪裁、后压缩**：先走上面的三段式剪枝，仍超出 `available × trigger_ratio`（默认 0.75）才触发压缩
+- **对用户透明**：数据库与会话内存中的历史始终保留全量原文，压缩只影响「发给模型的视图」；`/sessions` 恢复、回溯都不会丢消息
+- **手动触发**：`/compact` 立即压缩一次，无需等待自动阈值
+- **配置**：`[compaction]` 节控制开关、阈值、保留回合数、摘要模型与模板（默认跟随会话模型，可指定更便宜的模型），全部字段有默认值，详见 [配置示例](docs/examples/daemon.example.toml)
+- **降级策略**：摘要调用超时/失败时本回合跳过并退避若干回合；checkpoint 缺失或与历史不匹配时自动回退为全量发送，不影响正常对话
 
 ### Skills 技能系统
 从 `.visp/skills/` 加载技能定义（YAML frontmatter + Markdown），通过 SkillTool 按需加载，自动注入 system prompt。内置 `delegation-workflow` 技能指导 Multi-Agent 委托策略。详见 [visp-core](crates/visp-core/README.md)。
@@ -234,7 +244,7 @@ on_full = "coalesce_latest"
 timeout_ms = 2000
 ```
 
-诊断命令：`visp hooks list | doctor | test <id|event> | logs`。字段全表与更多示例见 [`docs/daemon.example.toml`](docs/daemon.example.toml)，设计详见 [`docs/design/2026-09-27-visp-hooks-design.md`](docs/design/2026-09-27-visp-hooks-design.md)。
+诊断命令：`visp hooks list | doctor | test <id|event> | logs`。字段全表与更多示例见 [`docs/examples/daemon.example.toml`](docs/examples/daemon.example.toml)，设计详见 [`docs/design/2026-09-27-visp-hooks-design.md`](docs/design/2026-09-27-visp-hooks-design.md)。
 
 ### 可观测性
 内置 OpenTelemetry 集成，支持 OTLP 导出 trace 到 [Langfuse](https://langfuse.com/) 或任意 OTel 兼容后端。覆盖完整的 Agent 调用链：`agent.run` → `iteration` → `gen_ai.client.operation` → `tool.execute`，Sub-Agent 通过 `visp.subagent.spawn` span 建立父子关系。内置 PII 脱敏、`sample_rate` 采样控制、零采样快速路径。
@@ -291,7 +301,7 @@ model = "claude-sonnet-4-20250514"
 api_key = "sk-ant-..."          # 或设置 ANTHROPIC_API_KEY 环境变量
 ```
 
-不创建也能运行，仅配 `api_key` 和 `model` 即可。完整的注解模板见 [`docs/daemon.example.toml`](docs/daemon.example.toml)，完整结构见 [`config.rs`](crates/visp-daemon/src/config.rs)。
+不创建也能运行，仅配 `api_key` 和 `model` 即可。完整的注解模板见 [`docs/examples/daemon.example.toml`](docs/examples/daemon.example.toml)，完整结构见 [`config.rs`](crates/visp-config/src/config.rs)。
 
 ### 核心提示词（system prompt）
 
@@ -382,7 +392,7 @@ args = ["-e", "display notification \"visp 等待审批\""]
 timeout_ms = 3000
 ```
 
-规则支持 `id`/`order`/`event`/`matcher`/`command`/`args`/`env`/`cwd`/`timeout_ms`/`enabled`/`on_full`/`parallel`/`cooldown_ms`/`include` 等字段，逐字段说明与事件清单见 [`docs/daemon.example.toml`](docs/daemon.example.toml)，完整设计见 [`docs/design/2026-09-27-visp-hooks-design.md`](docs/design/2026-09-27-visp-hooks-design.md)。用 `visp hooks list | doctor | test <id|event> | logs` 诊断。
+规则支持 `id`/`order`/`event`/`matcher`/`command`/`args`/`env`/`cwd`/`timeout_ms`/`enabled`/`on_full`/`parallel`/`cooldown_ms`/`include` 等字段，逐字段说明与事件清单见 [`docs/examples/daemon.example.toml`](docs/examples/daemon.example.toml)，完整设计见 [`docs/design/2026-09-27-visp-hooks-design.md`](docs/design/2026-09-27-visp-hooks-design.md)。用 `visp hooks list | doctor | test <id|event> | logs` 诊断。
 
 ### 运行
 

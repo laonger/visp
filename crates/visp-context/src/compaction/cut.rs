@@ -14,6 +14,10 @@ pub struct CutPolicy {
     pub target_tokens: u64,
     /// 当前上下文的 token 估算总量。
     pub current_tokens: u64,
+    /// 强制压缩：即使当前占用已低于 `target_tokens` 也继续压缩。
+    ///
+    /// 手动 `/compact` 置 `true`（用户显式要求压缩），自动触发置 `false`。
+    pub force: bool,
 }
 
 /// 选择压缩切割点。
@@ -29,7 +33,9 @@ pub struct CutPolicy {
 /// - `skip_context` 消息不计入保留回合，也不计入尾部占用；
 /// - 没有可用候选（历史为空、全被前序 checkpoint 覆盖、回合不够）返回 `None`。
 ///
-/// `current_tokens <= target_tokens` 表示无需压缩，直接返回 `None`。
+/// `current_tokens <= target_tokens` 表示无需压缩，直接返回 `None`；
+/// 但 `policy.force` 为 `true` 时忽略该判断，折叠到最大压缩点（仅保留
+/// `keep_recent_turns` 个回合）。
 pub fn select_cut_point(
     history: &[Message],
     prev_up_to: usize,
@@ -39,7 +45,8 @@ pub fn select_cut_point(
     if len == 0 {
         return None;
     }
-    if policy.current_tokens > 0 && policy.target_tokens >= policy.current_tokens {
+    let below_target = policy.current_tokens > 0 && policy.target_tokens >= policy.current_tokens;
+    if below_target && !policy.force {
         // 已经低于目标占用，没有压缩必要。
         return None;
     }
@@ -59,6 +66,11 @@ pub fn select_cut_point(
         .rev()
         .copied()
         .find(|&cut| turns_after(history, cut) >= policy.keep_recent_turns)?;
+
+    if below_target {
+        // 只可能来自 `force`：没有触发压力，折叠到保留回合下限处的最大压缩点。
+        return Some(floor_cut);
+    }
 
     // target 高于当前总量时按当前总量处理，避免「目标比现在大」导致无意义的行为。
     let target = if policy.current_tokens > 0 {

@@ -43,21 +43,13 @@ use tokio_util::sync::CancellationToken;
 use visp_config::SummaryTemplate;
 use visp_core::compaction::CheckpointStore;
 use visp_daemon::compactor::{
-    CompactionGuard, CompactionJob, SUMMARY_LANGUAGE, policy_from_section, run_compaction,
+    CompactionGuard, CompactionJob, SUMMARY_LANGUAGE, compaction_guard, policy_from_section,
+    run_compaction,
 };
 
 type ResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<proto::ServerMessage, tonic::Status>> + Send>>;
 type CodeGraphMap = Arc<RwLock<HashMap<String, Arc<CodeGraph>>>>;
-
-/// 进程级压缩守卫（daemon 单例；内部按 session_id 隔离互斥与冷却）。
-///
-/// 自动触发与手动 `/compact` 共用同一实例，保证同一会话任一时刻最多一个
-/// 压缩执行。`OnceLock` 避免为每个 `CoderDaemonService` 增加构造字段。
-fn compaction_guard() -> &'static Arc<CompactionGuard> {
-    static GUARD: std::sync::OnceLock<Arc<CompactionGuard>> = std::sync::OnceLock::new();
-    GUARD.get_or_init(|| Arc::new(CompactionGuard::new()))
-}
 
 /// `Lagged` 回放的节流窗口：同一连接在窗口内最多回放一次，避免风暴下重复回放。
 const LAGGED_REPLAY_THROTTLE: Duration = Duration::from_millis(500);
@@ -1714,7 +1706,8 @@ fn session_error_msg(code: &str, message: &str, session_id: &str) -> proto::Serv
 /// 前置条件由调用方保证：会话已受理（主会话、无在途循环）。本函数：
 /// 1. 压缩开关关闭 → 错误帧；
 /// 2. 会话级 `compacting` 互斥被占用 → `SessionBusy`（不重复计费）；
-/// 3. 复用自动压缩执行器（跳过 trigger 判定）；
+/// 3. 复用自动压缩执行器，但强制压缩（`force = true`）：不因「当前占用
+///    低于目标」而跳过，尽量折叠到仅保留 `keep_recent_turns` 个回合；
 /// 4. 终态帧 `Done` + 一行 transient `StatusUpdate`（不落 DB、不进 history）。
 async fn handle_compact_command(
     session_mgr: &Arc<SessionManager>,
@@ -1814,6 +1807,7 @@ async fn handle_compact_command(
         template: &template,
         language: SUMMARY_LANGUAGE,
         cancel: &cancel,
+        force: true,
     };
 
     let result = run_compaction(
@@ -1835,7 +1829,8 @@ async fn handle_compact_command(
             );
         }
         Ok(None) => {
-            send_compact_status(response_tx, session_id, "无需压缩".to_string()).await;
+            // force 模式下唯一可能：历史太短，保留回合下限之外没有可折叠内容。
+            send_compact_status(response_tx, session_id, "没有可压缩的历史".to_string()).await;
             send_compact_done(response_tx, session_id).await;
         }
         Err(error) => {

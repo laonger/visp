@@ -101,6 +101,8 @@ pub struct CompactionJob<'a> {
     pub language: &'a str,
     /// 取消令牌。
     pub cancel: &'a CancellationToken,
+    /// 强制压缩：忽略「当前占用已低于目标」的跳过判断（手动 `/compact`）。
+    pub force: bool,
 }
 
 /// 把 `[compaction]` 配置节转换为运行期策略。
@@ -124,7 +126,7 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
 /// 返回：
 /// - `Ok(Some(cp))`：已写入（UPSERT）checkpoint；
 /// - `Ok(None)`：没有可用切割点（历史太短 / 已被前序 checkpoint 覆盖 /
-///   已在目标占用以下），不写库、不调用模型；
+///   已在目标占用以下且未强制），不写库、不调用模型；
 /// - `Err(_)`：失败，**任何错误路径都不写 checkpoint**。
 pub async fn run_compaction(
     job: CompactionJob<'_>,
@@ -139,6 +141,7 @@ pub async fn run_compaction(
         template,
         language,
         cancel,
+        force,
     } = job;
 
     // 持久化读回的消息没有运行时 message_id；补齐后才能计算边界指纹。
@@ -179,6 +182,7 @@ pub async fn run_compaction(
             keep_recent_turns: policy.keep_recent_turns,
             target_tokens,
             current_tokens,
+            force,
         },
     ) {
         Some(cut) => cut,
@@ -364,6 +368,16 @@ fn now_millis() -> i64 {
 }
 
 // ── 会话级互斥 + 失败冷却 ──────────────────────────────────────────────────
+
+/// 进程级压缩守卫（daemon 单例；内部按 session_id 隔离互斥与冷却）。
+///
+/// 自动触发与手动 `/compact` 共用同一实例，保证同一会话任一时刻最多一个
+/// 压缩执行。放在库层，使 [`crate::turn_start_hook`] 与二进制侧的 service 能
+/// 取自同一单例。
+pub fn compaction_guard() -> &'static Arc<CompactionGuard> {
+    static GUARD: std::sync::OnceLock<Arc<CompactionGuard>> = std::sync::OnceLock::new();
+    GUARD.get_or_init(|| Arc::new(CompactionGuard::new()))
+}
 
 /// 会话级压缩守卫：互斥锁（防重入）+ 失败冷却（退避）。
 ///

@@ -889,7 +889,7 @@ fn default_pruning_section() -> PruningSection {
 /// 即跟随；显式填写才覆盖对应维度。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionSection {
-    /// 压缩总开关：关闭后自动压缩与手动 `/compact` 均不可用。
+    /// 压缩总开关（默认开启）：关闭后自动压缩与手动 `/compact` 均不可用。
     #[serde(default = "default_compaction_enabled")]
     pub enabled: bool,
     /// 触发阈值：历史占用超过 `available × trigger_ratio` 时触发自动压缩。
@@ -943,7 +943,7 @@ impl Default for CompactionSection {
 }
 
 fn default_compaction_enabled() -> bool {
-    false
+    true
 }
 
 fn default_compaction_trigger_ratio() -> f32 {
@@ -5577,10 +5577,10 @@ mod tests_compaction {
     use std::io::Write;
 
     #[test]
-    fn compaction_default_enabled_false() {
-        // 缺省配置 → 默认值：关闭、触发/目标比为 0.75/0.30
+    fn compaction_default_enabled_true() {
+        // 缺省配置 → 默认值：开启、触发/目标比为 0.75/0.30
         let config: DaemonConfig = toml::from_str("").unwrap();
-        assert!(!config.compaction.enabled);
+        assert!(config.compaction.enabled);
         assert_eq!(config.compaction.trigger_ratio, 0.75);
         assert_eq!(config.compaction.target_ratio, 0.30);
         assert_eq!(config.compaction.keep_recent_turns, 3);
@@ -5632,7 +5632,7 @@ mod tests_compaction {
             global.target_ratio,
             CompactionSection::default().target_ratio
         );
-        assert!(!global.enabled);
+        assert!(global.enabled);
     }
 
     #[test]

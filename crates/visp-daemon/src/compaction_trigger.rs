@@ -196,6 +196,7 @@ pub async fn maybe_compact_at_turn_start(
         template,
         language: SUMMARY_LANGUAGE,
         cancel: &ctx.cancel_token,
+        force: false,
     };
     let result = run_compaction(job, provider, store).await;
 
