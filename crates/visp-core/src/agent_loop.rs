@@ -304,6 +304,10 @@ async fn setup_iteration(
         return Err(());
     }
 
+    // b2. 回合内压缩判定：取消/限制检查之后、视图组装之前。
+    // 折叠失败不阻断回合（详情见 `maybe_compact_in_turn`）。
+    let _in_turn_triggered = maybe_compact_in_turn(ctx, iteration, sid).await;
+
     // c. Build prompt
     let system_prompt_template = match sm.get_system_prompt(sid) {
         Ok(t) => t,
@@ -381,6 +385,61 @@ async fn setup_iteration(
     );
 
     Ok(IterationContext { messages, tools })
+}
+
+/// 回合内压缩触发判定（设计 §5.1）。
+///
+/// 执行顺序：取消检查 → 守卫（注入/开关/子 agent/iteration/次数/冷却）→
+/// 占用测量 → 触发线比较。返回 `true` 表示本次 iteration 应执行折叠例程。
+///
+/// 占用口径与回合起点压缩同源：
+/// - 有锚点：`anchor + pending − 净回收 + 摘要占用`（`turn_fold_state.fold` 存在时）；
+/// - 无锚点：发送视图（已串联 checkpoint 与回合内折叠）整段估算。
+///
+/// `available` 复用 [`crate::compaction::available_budget`]；`system_tokens`
+/// 沿用回合起点注入的 `system_tokens_override`（未注入时按 0）。
+async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: &str) -> bool {
+    // 取消检查先行：已取消时走既有取消路径，不发起摘要调用。
+    if ctx.cancel_token.is_cancelled() {
+        return false;
+    }
+
+    let available = crate::compaction::available_budget(
+        ctx.config.max_context_tokens,
+        ctx.config.max_output_tokens,
+        ctx.system_tokens_override.unwrap_or(0),
+    );
+    let view = crate::compaction::fold_history_with_turn(
+        &ctx.history,
+        ctx.checkpoint.as_ref(),
+        ctx.turn_fold_state.fold.as_ref(),
+        ctx.turn_start_index,
+    );
+    let decision = crate::compaction::evaluate_in_turn_trigger(
+        &crate::compaction::InTurnTriggerInput {
+            policy: &ctx.compaction.in_turn,
+            compactor_injected: ctx.in_turn_compactor.is_some(),
+            is_sub_agent: ctx.agent_kind == AgentKind::Sub,
+            iteration,
+            state: &ctx.turn_fold_state,
+            anchor_prompt_tokens: ctx.anchor_prompt_tokens,
+            pending_append_tokens: ctx.pending_append_tokens,
+            view_tokens: crate::compaction::view_tokens(&view.messages),
+            available_tokens: available,
+        },
+    );
+
+    tracing::debug!(
+        session_id = %sid,
+        iteration,
+        occupied = decision.occupied,
+        trigger_line = decision.trigger_line,
+        available,
+        triggered = decision.triggered,
+        "in-turn compaction trigger measured"
+    );
+
+    decision.triggered
 }
 
 /// 是否为可重试的 LLM 错误：RateLimit、Network、5xx 服务端错误。
@@ -2577,3 +2636,7 @@ pub async fn run_agent_loop(
 #[cfg(test)]
 #[path = "agent_loop_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "in_turn_compaction_tests.rs"]
+mod in_turn_compaction_tests;

@@ -132,22 +132,9 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
 
 /// 可用预算（token）：`max_context − max_output − system`。
 ///
-/// 异常配置防御：当 `max_output >= max_context`（输出预留吞掉整个窗口）时，
-/// 若仍按原公式 `saturating_sub` 会把预算归零，导致触发线为 0、每个回合起点
-/// 都触发压缩。此时退化为 `max_context − system`，即不扣输出预留。
-pub(crate) fn available_budget(
-    max_context_tokens: u32,
-    max_output_tokens: u32,
-    system_tokens: u64,
-) -> u64 {
-    let context = u64::from(max_context_tokens);
-    let output = u64::from(max_output_tokens);
-    if output >= context {
-        context.saturating_sub(system_tokens)
-    } else {
-        context.saturating_sub(output).saturating_sub(system_tokens)
-    }
-}
+/// 公式已上移至 `visp_core::compaction::available_budget`，回合起点压缩与
+/// 回合内压缩共用同一份实现；此处 re-export 保持 daemon 内既有调用路径。
+pub(crate) use visp_core::compaction::available_budget;
 
 /// 压缩目标线（token）：与自动触发线同基准，取 `available × target_ratio`。
 ///

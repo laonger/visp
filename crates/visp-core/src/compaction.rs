@@ -4,8 +4,13 @@
 //! 折叠视图与 checkpoint 存储抽象，不涉及数据库、LLM 或任何 IO。
 
 mod fold;
+pub mod in_turn;
 
 pub use fold::{FoldView, fold_history, fold_history_with_turn};
+pub use in_turn::{
+    InTurnTriggerDecision, InTurnTriggerInput, evaluate_in_turn_trigger, guards_allow,
+    occupied_tokens, trigger_line, view_tokens,
+};
 
 use std::fmt;
 
@@ -21,6 +26,27 @@ pub const SUMMARY_PREFIX: &str = "以下是此前对话的结构化摘要";
 
 /// 回合内摘要伪消息的固定前缀。
 pub const TURN_SUMMARY_PREFIX: &str = "以下是本回合已完成工作的阶段性摘要";
+
+/// 可用预算：`max_context − max_output − system_tokens`。
+///
+/// 回合起点压缩（daemon）与回合内压缩（core）共用同一公式，避免两处口径漂移。
+///
+/// 异常配置防御：当 `max_output >= max_context`（输出预留吞掉整个窗口）时，
+/// 若仍按原公式 `saturating_sub` 会把预算归零，导致触发线为 0、每个回合起点
+/// 都触发压缩。此时退化为 `max_context − system`，即不扣输出预留。
+pub fn available_budget(
+    max_context_tokens: u32,
+    max_output_tokens: u32,
+    system_tokens: u64,
+) -> u64 {
+    let context = u64::from(max_context_tokens);
+    let output = u64::from(max_output_tokens);
+    if output >= context {
+        context.saturating_sub(system_tokens)
+    } else {
+        context.saturating_sub(output).saturating_sub(system_tokens)
+    }
+}
 
 /// 回合内压缩的运行期策略（`[compaction.in_turn]` 配置解析结果）。
 ///
