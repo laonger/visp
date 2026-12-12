@@ -695,8 +695,10 @@ test(daemon): add context compaction acceptance coverage
 - **新增 `max_consecutive_compactions`**（默认 3，`0` = 不限制）：`CompactionSection` / `CompactionOverrides` / `CompactionPolicy` 全链路接通；`CompactionGuard::record_auto_success` 累计连续自动压缩成功次数，达上限置入一个 `failure_cooldown_turns` 冷却并清零；`record_below_trigger` 在未越线时清零计数。手动 `/compact` 不计入。
 - **新增防重复压缩回归测试**：`compaction_trigger_tests::consecutive_cap_prevents_repeated_compaction`（max=1，压缩后仍越线 → 第二次 `Cooldown`）；`compactor_tests::target_basis_aligns_with_available`、`consecutive_cap_enters_cooldown_and_below_trigger_resets`、`consecutive_cap_zero_means_unlimited`；`config.rs` 默认值/项目级覆盖/`0` 合法性用例。
 - 受 target 基准影响：`end_to_end_two_hundred_messages_trigger_and_shrink` 的切割点与折叠占用随之变化（old window target 900 → new available target 720），断言按新行为更新。
+- **手动路径对齐 system 真值**：`handle_compact_command` 改为按 `(provider, model, cwd)` 从 `prompt_snapshot` 读取 system token 数（短生命周期打开 sqlite store；非 sqlite 驱动或查询失败回退 0），`/compact` 的目标基准与自动路径一致。
 
 **已知待办（设计稿有、代码未落）**
 
 1. `min_messages`（历史条数门槛）未实现：目前由触发阈值 + `select_cut_point` 返回 `None`（无可压缩量）间接规避。（`max_consecutive_compactions` 已于 Wave 8 实现。）
 2. ~~target 基准不一致~~：已于 Wave 8 统一为 `available × target_ratio`。
+3. ~~软性范围约束未实现~~：已实现（见 Wave 8 记录），`keep_recent_turns < 1`、`max_summary_tokens < 256`、`timeout_secs == 0`、`failure_cooldown_turns > 100` 越界时回退默认值并产生 warning。

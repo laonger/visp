@@ -143,9 +143,11 @@ occupied  = 锚点(真实 usage) + pending(追加量)；无锚点时 = 全量估
 |---|---|---|
 | `0 < target_ratio < trigger_ratio <= 1` | 拒绝启动（配置错误） | ✅ `validate_compaction_section` |
 | `summary_model` 有值且 `summary_max_context_tokens == 0` | warning + 回退跟随会话窗口 | ✅ 同上 |
-| `keep_recent_turns >= 1` / `max_summary_tokens >= 256` / `timeout_secs > 0` / `failure_cooldown_turns <= 100` | 设计稿要求回退默认值 + warning | ❌ 未实现（按用户填写值直接使用） |
+| `keep_recent_turns >= 1` / `max_summary_tokens >= 256` / `timeout_secs > 0` / `failure_cooldown_turns <= 100` | 已实现：越界回退默认值 + warning | ✅ `normalize_compaction_section` |
 
 **target 基准（已统一）**：`select_cut_point` 的目标线取 `available × target_ratio`，与触发线 `available × trigger_ratio` 同基准（`available` 已扣 output/system token）。这样压缩后的占用必然低于触发线，不会出现「压完仍越线 → 下一回合立刻再压」的重复摘要调用。`available == 0`（异常配置：output + system 吃掉整个窗口）时退回窗口基准 `max_context_tokens × target_ratio`，避免 target=0 导致切到最前面。
+
+**手动路径同源**：手动 `/compact` 同样按 `(provider, model, cwd)` 读 `prompt_snapshot.tokens` 作为 `system_tokens`，使目标基准与自动路径一致；查询失败（且非 sqlite 驱动恒为 0）时回退 0，目标偏大。
 
 **连续自动压缩上限（已实现）**：`CompactionGuard` 按会话累计连续自动压缩成功次数，达到 `max_consecutive_compactions` 时用本次回合号置入一个 `failure_cooldown_turns` 长度的冷却并把计数清零；未越触发线的回合（`BelowTrigger`）同样把计数清零。手动 `/compact` 走 `record_success`，不计入该上限。
 

@@ -1984,14 +1984,36 @@ async fn handle_compact_command(
         );
         provider.read().unwrap().clone()
     });
+    // 手动压缩与自动路径同源：按 `(provider, model, cwd)` 读 `prompt_snapshot.tokens`
+    // 作为 system prompt 真值；非 sqlite 驱动或查询失败时回退 0（目标偏大，
+    // 不会因「压完仍越线」引发重复压缩）。
+    let system_tokens = if daemon_config.storage.driver == "sqlite" {
+        match SqliteSessionStore::open(&daemon_config.storage.path) {
+            Ok(store) => visp_daemon::prompt_snapshot::snapshot_estimated_tokens(
+                &store,
+                &session.config,
+                &session.project_path,
+            )
+            .unwrap_or(0),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    session_id,
+                    "compact: open store for system token snapshot failed"
+                );
+                0
+            }
+        }
+    } else {
+        0
+    };
+
     let cancel = CancellationToken::new();
     let job = CompactionJob {
         session_id,
         history: &session.history,
         session_config: &session.config,
-        // 手动压缩拿不到 system prompt 快照真值：不扣 system 预算，目标是保守值
-        // （偏大），不会因「压完仍越线」引发重复压缩。
-        system_tokens: 0,
+        system_tokens,
         policy: &policy,
         template: &template,
         language: SUMMARY_LANGUAGE,
