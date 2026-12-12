@@ -100,8 +100,6 @@ pub enum CompactionError {
     Provider(String),
     /// 摘要模型返回空正文（重试后仍为空）。
     EmptySummary,
-    /// provider 上报的输出 token 超过 `max_summary_tokens`（重试后仍超长）。
-    SummaryTooLong { tokens: u64, max: u32 },
     /// 模板渲染失败。
     Template(String),
     /// checkpoint 读写失败。
@@ -120,9 +118,6 @@ impl fmt::Display for CompactionError {
             Self::TimedOut => write!(f, "compaction summary call timed out"),
             Self::Provider(message) => write!(f, "compaction provider error: {message}"),
             Self::EmptySummary => write!(f, "summary model returned an empty summary"),
-            Self::SummaryTooLong { tokens, max } => {
-                write!(f, "summary too long: {tokens} tokens > {max}")
-            }
             Self::Template(message) => write!(f, "summary template error: {message}"),
             Self::Store(message) => write!(f, "checkpoint store error: {message}"),
             Self::NoFingerprint => write!(f, "cannot compute boundary fingerprint"),
@@ -341,24 +336,12 @@ pub async fn run_compaction_with_echo(
         )
         .await?;
         let summary = reply.text.trim().to_string();
-        // 长度校验以 provider 上报的 usage 为准；usage 缺失（0）时不校验：
-        // 字节/4 估算对中文偏差较大，宁可放行也不误判。
-        let summary_tokens = reply.output_tokens;
 
         if summary.is_empty() {
             if attempt + 1 < SUMMARY_MAX_ATTEMPTS {
                 continue;
             }
             return Err(CompactionError::EmptySummary);
-        }
-        if summary_tokens > u64::from(policy.max_summary_tokens) {
-            if attempt + 1 < SUMMARY_MAX_ATTEMPTS {
-                continue;
-            }
-            return Err(CompactionError::SummaryTooLong {
-                tokens: summary_tokens,
-                max: policy.max_summary_tokens,
-            });
         }
         accepted = Some((summary, reply.input_tokens, reply.output_tokens));
         // 本次摘要已被接受：发送块结束边界（显示层用于收束 assistant 块）。

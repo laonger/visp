@@ -252,8 +252,8 @@ max_context_tokens = 128000
 # 0 = 不设门槛；默认 6 避免刚开聊就把几句对话折叠成摘要
 # min_messages = 6
 
-# 摘要正文 token 上限，按 provider 上报的输出 usage 校验；超限视为不合格
-# （provider 未上报 usage 时不校验，直接接受）
+# 摘要正文的目标 token 数：仅作为模板提示传给摘要模型，不做验收校验
+# （超长摘要照常接受）
 # max_summary_tokens = 2000
 
 # 摘要 LLM 调用超时（秒）
@@ -267,8 +267,8 @@ max_context_tokens = 128000
 # （手动 /compact 不计入）
 # max_consecutive_compactions = 3
 
-# 摘要不合格（超 max_summary_tokens 或空/异常输出）会重试 1 次，
-# 仍不合格则放弃本次压缩，并进入 failure_cooldown_turns 退避。
+# 摘要为空/异常输出会重试 1 次，仍不合格则放弃本次压缩，
+# 并进入 failure_cooldown_turns 退避。
 # 压缩产物写入 session_checkpoint 表；DB 与内存历史始终保留全量原文，
 # 压缩只影响发给模型的视图。
 

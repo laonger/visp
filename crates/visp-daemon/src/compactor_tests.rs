@@ -547,20 +547,17 @@ async fn missing_usage_skips_length_check() {
 }
 
 #[tokio::test]
-async fn too_long_summary_retries_once_then_abort() {
+async fn too_long_summary_is_accepted_without_validation() {
     let history = turn_history();
     let too_long = "x".repeat(200);
-    // 正文长度不再参与判定，只有 provider 上报的 usage 才算数。
-    let provider = ScriptProvider::new(vec![
-        summary_events_with_output_tokens(&too_long, 11),
-        summary_events_with_output_tokens(&too_long, 11),
-    ]);
+    // 长度校验已移除：超长摘要直接接受，不做重试、不失败。
+    let provider = ScriptProvider::new(vec![summary_events_with_output_tokens(&too_long, 11)]);
     let store = MemoryStore::default();
     let cancel = CancellationToken::new();
     let mut policy = policy();
     policy.max_summary_tokens = 10;
 
-    let error = run(
+    let checkpoint = run(
         &history,
         &session_config(),
         &policy,
@@ -569,16 +566,15 @@ async fn too_long_summary_retries_once_then_abort() {
         &cancel,
     )
     .await
-    .expect_err("too long summary must abort after retry");
-    assert!(matches!(error, CompactionError::SummaryTooLong { .. }));
-    assert_eq!(
-        provider.calls(),
-        2,
-        "too long summary must retry exactly once"
-    );
+    .unwrap()
+    .expect("cut point exists");
+
+    assert_eq!(checkpoint.summary, too_long);
+    assert_eq!(checkpoint.output_tokens, 11);
+    assert_eq!(provider.calls(), 1, "over-length summary must not retry");
     assert!(
-        store.all().is_empty(),
-        "failed summary must not write checkpoint"
+        !store.all().is_empty(),
+        "accepted summary must write checkpoint"
     );
 }
 

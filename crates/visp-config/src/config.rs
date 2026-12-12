@@ -915,7 +915,8 @@ pub struct CompactionSection {
     /// `0` = 不设门槛。
     #[serde(default = "default_compaction_min_messages")]
     pub min_messages: usize,
-    /// 摘要正文 token 上限；超限视为输出不合格。
+    /// 摘要正文的目标 token 数：仅作为模板 `{target_tokens}` 提示传给摘要模型，
+    /// 不做验收校验（超长摘要照常接受）。
     #[serde(default = "default_compaction_max_summary_tokens")]
     pub max_summary_tokens: u32,
     /// 摘要 LLM 调用超时（秒）。
