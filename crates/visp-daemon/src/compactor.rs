@@ -24,7 +24,7 @@ use visp_context::compaction::{
     CutPolicy, build_summary_input, render_summary_prompt, select_cut_point,
 };
 use visp_core::compaction::{
-    CheckpointStore, CompactionCheckpoint, CompactionPolicy, boundary_fingerprint,
+    CheckpointStore, CompactionCheckpoint, CompactionPolicy, InTurnPolicy, boundary_fingerprint,
 };
 use visp_core::message::Message;
 use visp_core::provider::{ChatEvent, LlmProvider};
@@ -112,7 +112,24 @@ pub struct CompactionJob<'a> {
 }
 
 /// 把 `[compaction]` 配置节转换为运行期策略。
+///
+/// `[compaction.in_turn]` 子段全字段映射到 `CompactionPolicy.in_turn`。主开关
+/// `[compaction] enabled` 关闭时，回合内压缩一并停用（总开关语义），但子段
+/// 其它字段仍原样映射，便于诊断与 reload。
 pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
+    let mut in_turn = InTurnPolicy {
+        enabled: section.in_turn.enabled,
+        apply_to_sub_agents: section.in_turn.apply_to_sub_agents,
+        trigger_ratio: section.in_turn.trigger_ratio,
+        min_iteration: section.in_turn.min_iteration,
+        keep_recent_iterations: section.in_turn.keep_recent_iterations,
+        max_per_turn: section.in_turn.max_per_turn,
+        max_summary_tokens: section.in_turn.max_summary_tokens,
+        failure_cooldown_iterations: section.in_turn.failure_cooldown_iterations,
+    };
+    if !section.enabled {
+        in_turn.enabled = false;
+    }
     CompactionPolicy {
         enabled: section.enabled,
         trigger_ratio: section.trigger_ratio,
@@ -126,7 +143,7 @@ pub fn policy_from_section(section: &CompactionSection) -> CompactionPolicy {
         summary_provider: section.summary_provider.clone(),
         summary_model: section.summary_model.clone(),
         summary_max_context_tokens: section.summary_max_context_tokens,
-        in_turn: Default::default(),
+        in_turn,
     }
 }
 
@@ -427,15 +444,8 @@ pub(crate) async fn summarize_with_retry(
     echo: Option<&dyn CompactionEcho>,
 ) -> Result<(String, u64, u64), CompactionError> {
     for attempt in 0..SUMMARY_MAX_ATTEMPTS {
-        let reply = call_summary(
-            provider,
-            messages,
-            call_config,
-            cancel,
-            timeout_secs,
-            echo,
-        )
-        .await?;
+        let reply =
+            call_summary(provider, messages, call_config, cancel, timeout_secs, echo).await?;
         let summary = reply.text.trim().to_string();
 
         if summary.is_empty() {

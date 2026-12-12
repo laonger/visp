@@ -386,14 +386,18 @@ impl SessionManager {
             global_tx,
             permission_rules,
             true,
+            None,
         )
     }
 
-    /// 启动 agent 循环，并显式指定 `bash_confirm_mode`。
+    /// 启动 agent 循环，并显式指定 `bash_confirm_mode` 与回合内压缩执行器。
     ///
     /// `bash_confirm_mode=false` 时，agent loop 对 `bash` 工具跳过审批弹窗
     /// 直接执行；权限闸门（deny）与 bash 工具内部的 `is_blocked` 黑名单
     /// 仍然生效。
+    ///
+    /// `in_turn_compactor` 为 daemon 注入的回合内摘要执行器；`None` 时 core
+    /// 侧整体跳过回合内折叠（行为与现状一致），回合起点压缩不受影响。
     pub fn start_loop_with_bash_confirm_mode(
         &self,
         id: &str,
@@ -401,6 +405,7 @@ impl SessionManager {
         global_tx: Option<mpsc::Sender<Envelope>>,
         permission_rules: Option<Arc<Vec<PermissionRule>>>,
         bash_confirm_mode: bool,
+        in_turn_compactor: Option<Arc<dyn crate::compaction::InTurnCompactor + Send + Sync>>,
     ) -> Result<AgentLoopContext, SessionError> {
         let token = CancellationToken::new();
 
@@ -450,7 +455,7 @@ impl SessionManager {
             event_publisher: None,
             turn_start_index: 0,
             turn_fold_state: crate::compaction::TurnFoldState::default(),
-            in_turn_compactor: None,
+            in_turn_compactor,
         };
         // 恢复的历史消息 message_id 均为 0，启动时按顺序补齐并续上计数器。
         ctx.seed_message_ids();

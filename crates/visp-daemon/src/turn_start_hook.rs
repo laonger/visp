@@ -110,18 +110,20 @@ impl DaemonTurnStartHook {
 #[async_trait]
 impl TurnStartHook for DaemonTurnStartHook {
     async fn before_turn(&self, ctx: &mut AgentLoopContext, provider: Arc<dyn LlmProvider>) {
-        // 压缩关闭：完全不碰 ctx（system_tokens_override 也保持不变）。
+        // 先同步策略：回合内压缩对子 agent 同样需要 `in_turn` 子策略，
+        // 且子 agent 无回合起点压缩，不能因主压缩开关而丢失该策略。
+        // 主开关关闭时 `policy_from_section` 会把 `in_turn.enabled` 一并关掉。
+        ctx.compaction = policy_from_section(&self.config.compaction);
+
+        // 压缩关闭：主 agent 也不执行回合起点压缩。
         if !self.config.compaction.enabled {
             return;
         }
 
-        // 子 agent 不参与自动压缩。
+        // 子 agent 不参与回合起点自动压缩（回合内压缩由 core 按配置判定）。
         if ctx.agent_kind != AgentKind::Primary {
             return;
         }
-
-        // 先同步策略，maybe_compact_at_turn_start 内部依赖 ctx.compaction。
-        ctx.compaction = policy_from_section(&self.config.compaction);
 
         // checkpoint 与 prompt 快照都落在 sqlite；memory 驱动或无持久化时降级跳过。
         let store = match SqliteSessionStore::open(&self.config.storage.path) {
@@ -300,11 +302,15 @@ mod tests {
         let hook = DaemonTurnStartHook::new(Arc::new(config));
 
         let mut ctx = test_ctx(AgentKind::Primary);
-        let before = ctx.compaction.clone();
         hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
             .await;
 
-        assert_eq!(ctx.compaction, before, "disabled must not rewrite policy");
+        // 主开关关闭：策略仍会下发，但压缩（含回合内）一并停用。
+        assert!(!ctx.compaction.enabled, "disabled must map enabled=false");
+        assert!(
+            !ctx.compaction.in_turn.enabled,
+            "master switch off must also disable in-turn compaction"
+        );
         assert_eq!(
             ctx.system_tokens_override,
             Some(999),
@@ -313,18 +319,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sub_agent_is_skipped() {
-        // enabled=true，但非 Primary 必须在打开 store 之前直接返回。
+    async fn sub_agent_gets_in_turn_policy_but_skips_turn_start() {
+        // enabled=true，但非 Primary 必须在打开 store 之前直接返回；
+        // 回合内压缩策略仍需下发（子 agent 无回合起点压缩）。
         let mut config = DaemonConfig::default();
         config.compaction.enabled = true;
-        let hook = DaemonTurnStartHook::new(Arc::new(config));
+        let hook = DaemonTurnStartHook::new(Arc::new(config.clone()));
 
         let mut ctx = test_ctx(AgentKind::Sub);
-        let before = ctx.compaction.clone();
         hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
             .await;
 
-        assert_eq!(ctx.compaction, before, "sub agent must not rewrite policy");
+        assert_eq!(
+            ctx.compaction,
+            policy_from_section(&config.compaction),
+            "sub agent must receive in-turn policy"
+        );
+        assert!(
+            ctx.compaction.in_turn.enabled,
+            "in-turn policy reaches sub agent"
+        );
         assert_eq!(
             ctx.system_tokens_override,
             Some(999),

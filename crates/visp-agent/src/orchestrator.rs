@@ -26,6 +26,7 @@ use visp_core::agent_definition::{
 };
 use visp_core::agent_registry::AgentRegistry;
 use visp_core::bus::{BusEvent, EventPublisher};
+use visp_core::compaction::InTurnCompactor;
 use visp_core::context::ContextTrimmer;
 use visp_core::error::{AgentErrorCode, SessionError};
 use visp_core::message::Message;
@@ -267,6 +268,11 @@ pub struct Orchestrator {
     /// 每回合在 `run_agent_loop` 之前调用一次，供 daemon 注入 system token
     /// 真值与执行自动压缩。
     turn_start_hook: Option<Arc<dyn TurnStartHook>>,
+    /// 回合内压缩执行器（daemon 注入；`None` 时 core 整体跳过）。
+    ///
+    /// 注入到主 agent 与子 agent 的 loop context；子 agent 是否生效由
+    /// `CompactionPolicy.in_turn.apply_to_sub_agents` 在 core 内按 agent_kind 判定。
+    in_turn_compactor: Option<Arc<dyn InTurnCompactor + Send + Sync>>,
     /// MCP `server 名 → allowed_agents`（仅非空名单），spawn 子 agent 时过滤工具可见性。
     /// 主 agent 不使用该映射，恒可见全部工具。
     mcp_allowed_agents: HashMap<String, Vec<String>>,
@@ -315,6 +321,7 @@ impl Orchestrator {
             daemon_config,
             mcp_allowed_agents,
             turn_start_hook: None,
+            in_turn_compactor: None,
             providers,
         }
     }
@@ -322,6 +329,11 @@ impl Orchestrator {
     /// 注入回合起点钩子（daemon 在配置 reload 后需重新注入）。
     pub fn set_turn_start_hook(&mut self, hook: Arc<dyn TurnStartHook>) {
         self.turn_start_hook = Some(hook);
+    }
+
+    /// 注入回合内压缩执行器（daemon 启动期注入；未注入时 core 跳过回合内折叠）。
+    pub fn set_in_turn_compactor(&mut self, compactor: Arc<dyn InTurnCompactor + Send + Sync>) {
+        self.in_turn_compactor = Some(compactor);
     }
 
     // ── 主循环 ───────────────────────────────────────────────
@@ -588,6 +600,7 @@ impl Orchestrator {
             Some(self.global_tx.clone()),
             Some(Arc::new(permissions)),
             self.agent_config.bash_confirm_mode,
+            self.in_turn_compactor.clone(),
         ) {
             Ok(ctx) => ctx,
             Err(e) => {
@@ -982,6 +995,7 @@ impl Orchestrator {
             Some(self.global_tx.clone()),
             Some(Arc::new(merged_rules)),
             self.agent_config.bash_confirm_mode,
+            self.in_turn_compactor.clone(),
         ) {
             Ok(ctx) => ctx,
             Err(e) => {

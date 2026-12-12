@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use visp_core::{
     agent::{AgentConfig, AgentTool, Envelope},
     agent_registry::AgentRegistry,
+    compaction::InTurnCompactor,
     provider::{LlmConfig, LlmProvider},
     rules::RuleEngine,
     session::{InMemorySessionStore, SessionManager, SessionStatus, SessionStore},
@@ -86,6 +87,49 @@ fn default_llm_config(config: &DaemonConfig, model_configs: &[LlmModelConfig]) -
         .and_then(|key| model_configs.iter().position(|mc| mc.matches_key(key)))
         .unwrap_or(0);
     visp_config::build_llm_config_from_model(&model_configs[idx], Some(&config.observability))
+}
+
+/// 构造回合内压缩执行器（daemon 侧装配）。
+///
+/// 复用 daemon 默认 LLM 配置与对应 provider：`[compaction]` 的
+/// `summary_model` / `summary_provider` / `timeout_secs` 与模板覆盖沿用回合
+/// 起点压缩口径。provider 无法解析时返回 `None`，core 侧因此整体跳过回合内
+/// 折叠（不影响回合起点压缩）。
+fn build_in_turn_compactor(
+    config: &DaemonConfig,
+    model_configs: &[LlmModelConfig],
+    providers: &HashMap<String, Arc<dyn LlmProvider>>,
+    cwd: &Path,
+) -> Option<Arc<dyn InTurnCompactor + Send + Sync>> {
+    let session_config = default_llm_config(config, model_configs);
+    let key = visp_config::resolve_model_key(None, &session_config, config);
+    let Some(provider) = providers.get(&key).cloned() else {
+        tracing::warn!(
+            model_key = %key,
+            "in-turn compactor skipped: provider not resolved"
+        );
+        return None;
+    };
+
+    let template_path = config
+        .compaction
+        .summary_template_path
+        .as_ref()
+        .map(|relative| cwd.join(relative));
+    let (template, warnings) = visp_config::SummaryTemplate::load(template_path.as_deref());
+    for warning in warnings {
+        tracing::warn!(%warning, "in-turn summary template fallback");
+    }
+
+    let policy = visp_daemon::compactor::policy_from_section(&config.compaction);
+    Some(Arc::new(
+        visp_daemon::in_turn_compactor::DaemonInTurnCompactor::new(
+            provider,
+            &session_config,
+            &policy,
+            template,
+        ),
+    ))
 }
 
 #[tokio::main]
@@ -571,6 +615,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     orchestrator.set_turn_start_hook(Arc::new(
         visp_daemon::turn_start_hook::DaemonTurnStartHook::new(Arc::new(config.clone())),
     ));
+    // 回合内压缩执行器：与 TurnStartHook 相邻装配；未注入时 core 整体跳过。
+    if let Some(compactor) = build_in_turn_compactor(&config, &model_configs, &providers, &cwd) {
+        orchestrator.set_in_turn_compactor(compactor);
+    }
     tokio::spawn(async move {
         orchestrator.run().await;
     });

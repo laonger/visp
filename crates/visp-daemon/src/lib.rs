@@ -10,9 +10,9 @@ pub mod bus;
 pub mod compaction_trigger;
 pub mod compactor;
 pub mod config;
-pub mod in_turn_compactor;
 pub mod hook_map;
 pub mod hook_runtime;
+pub mod in_turn_compactor;
 pub mod prompt_snapshot;
 pub mod pruning_assembly;
 pub mod reload;
@@ -21,3 +21,5 @@ pub mod watch;
 
 #[cfg(test)]
 mod compaction_integration_tests;
+#[cfg(test)]
+mod in_turn_wiring_tests;
