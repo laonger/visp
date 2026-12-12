@@ -26,8 +26,8 @@ mod compaction_tests;
 // Re-export 常用类型
 pub use bus::{BusEvent, EventPublisher};
 pub use compaction::{
-    CheckpointStore, CompactionCheckpoint, SUMMARY_PREFIX, boundary_fingerprint,
-    summary_pseudo_message,
+    CheckpointStore, CompactionCheckpoint, CompactionPolicy, FoldView, SUMMARY_PREFIX,
+    boundary_fingerprint, fold_history, summary_pseudo_message,
 };
 pub use error::{CoreError, LlmError, SessionError};
 pub use message::{Message, MessageType, Role, ToolCallRequest, ToolDefinition};

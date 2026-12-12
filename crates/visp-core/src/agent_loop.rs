@@ -336,10 +336,14 @@ async fn setup_iteration(
          If all work is done, respond without making any tool calls.]",
         );
     }
+    // 折叠视图：有 checkpoint 时发送「摘要伪消息 + 未摘要尾部」，否则原样全量。
+    // 真实 history 不受影响（tool 执行、持久化仍走 `ctx.history`）。
+    let folded = crate::compaction::fold_history(&ctx.history, ctx.checkpoint.as_ref());
+
     let mut messages = PromptBuilder::build_with_ledger(
         &enriched_template,
         &rule_engine.get_active_rules(),
-        &ctx.history,
+        &folded.messages,
         &ctx.working_dir,
         &date_str,
         ctx.agent_kind,
@@ -350,6 +354,7 @@ async fn setup_iteration(
         ctx.anchor_prompt_tokens
             .map(|t| t.min(u64::from(u32::MAX)) as u32),
         ctx.pending_append_tokens,
+        ctx.system_tokens_override,
     );
 
     cleanup_orphan_tool_uses(&mut messages);

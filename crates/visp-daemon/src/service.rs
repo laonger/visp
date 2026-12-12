@@ -39,9 +39,25 @@ use crate::shutdown::{HOOK_DRAIN_BUDGET, HookDrainHost};
 use visp_daemon::hook_runtime::HookStatsSource;
 use visp_db::SqliteSessionStore;
 
+use tokio_util::sync::CancellationToken;
+use visp_config::SummaryTemplate;
+use visp_core::compaction::CheckpointStore;
+use visp_daemon::compactor::{
+    CompactionGuard, CompactionJob, SUMMARY_LANGUAGE, policy_from_section, run_compaction,
+};
+
 type ResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<proto::ServerMessage, tonic::Status>> + Send>>;
 type CodeGraphMap = Arc<RwLock<HashMap<String, Arc<CodeGraph>>>>;
+
+/// 进程级压缩守卫（daemon 单例；内部按 session_id 隔离互斥与冷却）。
+///
+/// 自动触发与手动 `/compact` 共用同一实例，保证同一会话任一时刻最多一个
+/// 压缩执行。`OnceLock` 避免为每个 `CoderDaemonService` 增加构造字段。
+fn compaction_guard() -> &'static Arc<CompactionGuard> {
+    static GUARD: std::sync::OnceLock<Arc<CompactionGuard>> = std::sync::OnceLock::new();
+    GUARD.get_or_init(|| Arc::new(CompactionGuard::new()))
+}
 
 /// `Lagged` 回放的节流窗口：同一连接在窗口内最多回放一次，避免风暴下重复回放。
 const LAGGED_REPLAY_THROTTLE: Duration = Duration::from_millis(500);
@@ -518,6 +534,9 @@ impl CoderDaemon for CoderDaemonService {
         let response_tx = tx.clone();
         let session_mgr = self.session_mgr.clone();
         let daemon_config = self.daemon_config.clone();
+        // 手动 `/compact` 在 inbound 任务内执行：共享 provider 与压缩互斥。
+        let provider_handle = self.provider.clone();
+        let compaction_guard = compaction_guard().clone();
         // ConfigUpdate 成功后的旁路快照捕获（见 `SnapshotCapture`）。
         let snapshot_capture = Arc::new(SnapshotCapture {
             daemon_config: daemon_config.clone(),
@@ -568,6 +587,20 @@ impl CoderDaemon for CoderDaemonService {
                             // replace the prompt (for /init) or execute file
                             // operations (for /init-agent, /init-skill).
                             let cmd = visp_command::parse(&input.text);
+                            // 手动压缩：受理守卫之后、斜杠解析分派之前拦截。
+                            // 会话空闲时复用自动压缩执行器（跳过 trigger 判定）。
+                            if cmd == visp_command::Command::Compact {
+                                handle_compact_command(
+                                    &session_mgr,
+                                    &provider_handle,
+                                    &compaction_guard,
+                                    &daemon_config,
+                                    &response_tx_inbound,
+                                    &session_id,
+                                )
+                                .await;
+                                continue;
+                            }
                             match visp_command::resolve(
                                 &cmd,
                                 &session_mgr
@@ -1666,6 +1699,172 @@ fn session_error_msg(code: &str, message: &str, session_id: &str) -> proto::Serv
             agent_name: String::new(),
         })),
     }
+}
+
+/// 手动 `/compact` 执行入口（inbound 任务内调用）。
+///
+/// 前置条件由调用方保证：会话已受理（主会话、无在途循环）。本函数：
+/// 1. 压缩开关关闭 → 错误帧；
+/// 2. 会话级 `compacting` 互斥被占用 → `SessionBusy`（不重复计费）；
+/// 3. 复用自动压缩执行器（跳过 trigger 判定）；
+/// 4. 终态帧 `Done` + 一行 transient `StatusUpdate`（不落 DB、不进 history）。
+async fn handle_compact_command(
+    session_mgr: &Arc<SessionManager>,
+    provider: &Arc<StdRwLock<Arc<dyn LlmProvider>>>,
+    compaction_guard: &Arc<CompactionGuard>,
+    daemon_config: &Arc<DaemonConfig>,
+    response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
+    session_id: &str,
+) {
+    let policy = policy_from_section(&daemon_config.compaction);
+    if !policy.enabled {
+        let _ = response_tx
+            .send(Ok(session_error_msg(
+                "CompactionDisabled",
+                "Compaction is disabled",
+                session_id,
+            )))
+            .await;
+        return;
+    }
+
+    // 兜底：即便上游守卫漏网，在途循环期间也绝不并发压缩。
+    if session_mgr.has_inflight_loop(session_id) {
+        let _ = response_tx
+            .send(Ok(session_error_msg(
+                SESSION_BUSY_CODE,
+                SESSION_BUSY_MESSAGE,
+                session_id,
+            )))
+            .await;
+        return;
+    }
+
+    // 会话级 compacting 互斥：执行期内第二个 `/compact` 直接忙拒绝。
+    let Some(_compaction_lock) = compaction_guard.try_lock(session_id) else {
+        let _ = response_tx
+            .send(Ok(session_error_msg(
+                SESSION_BUSY_CODE,
+                SESSION_BUSY_MESSAGE,
+                session_id,
+            )))
+            .await;
+        return;
+    };
+
+    let session = match session_mgr.get(session_id) {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = response_tx
+                .send(Ok(session_error_msg(
+                    SESSION_NOT_ACTIVE_CODE,
+                    &format!(
+                        "Session {} is not active",
+                        &session_id[..session_id.len().min(8)]
+                    ),
+                    session_id,
+                )))
+                .await;
+            tracing::warn!(session_id, %error, "compact command: session lookup failed");
+            return;
+        }
+    };
+
+    let template_path = daemon_config
+        .compaction
+        .summary_template_path
+        .as_ref()
+        .map(|relative| session.project_path.join(relative));
+    let (template, warnings) = SummaryTemplate::load(template_path.as_deref());
+    for warning in warnings {
+        tracing::warn!(session_id, %warning, "compaction summary template fallback");
+    }
+
+    let prev_up_to = CheckpointStore::latest_checkpoint(session_mgr.as_ref(), session_id)
+        .ok()
+        .flatten()
+        .map(|checkpoint| checkpoint.up_to_index)
+        .unwrap_or(0);
+
+    let provider = provider.read().unwrap().clone();
+    let cancel = CancellationToken::new();
+    let job = CompactionJob {
+        session_id,
+        history: &session.history,
+        session_config: &session.config,
+        policy: &policy,
+        template: &template,
+        language: SUMMARY_LANGUAGE,
+        cancel: &cancel,
+    };
+
+    let result = run_compaction(
+        job,
+        provider.as_ref(),
+        session_mgr.as_ref() as &dyn CheckpointStore,
+    )
+    .await;
+    match result {
+        Ok(Some(checkpoint)) => {
+            let covered = checkpoint.up_to_index.saturating_sub(prev_up_to);
+            send_compact_status(response_tx, session_id, format!("已压缩 {covered} 条消息")).await;
+            send_compact_done(response_tx, session_id).await;
+            tracing::info!(
+                session_id,
+                covered,
+                up_to_index = checkpoint.up_to_index,
+                "manual compaction completed"
+            );
+        }
+        Ok(None) => {
+            send_compact_status(response_tx, session_id, "无需压缩".to_string()).await;
+            send_compact_done(response_tx, session_id).await;
+        }
+        Err(error) => {
+            tracing::warn!(session_id, %error, "manual compaction failed");
+            // 终态：错误帧本身即可复位前端 generating（与 /init* 一致）。
+            let _ = response_tx
+                .send(Ok(session_error_msg(
+                    "CompactionFailed",
+                    &error.to_string(),
+                    session_id,
+                )))
+                .await;
+        }
+    }
+}
+
+/// 发送一行 transient 状态（前端按 `StatusUpdate.message` 显示，不入 history）。
+async fn send_compact_status(
+    response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
+    session_id: &str,
+    message: String,
+) {
+    let frame = proto::ServerMessage {
+        payload: Some(proto::server_message::Payload::StatusUpdate(
+            proto::StatusUpdate {
+                session_id: session_id.to_owned(),
+                message,
+                agent_name: String::new(),
+                user_inputs: vec![],
+                view_only: false,
+            },
+        )),
+    };
+    let _ = response_tx.send(Ok(frame)).await;
+}
+
+/// 发送终态帧 `Done`（复位前端 `generating` 门禁）。
+async fn send_compact_done(
+    response_tx: &mpsc::Sender<Result<proto::ServerMessage, Status>>,
+    session_id: &str,
+) {
+    let frame = proto::ServerMessage {
+        payload: Some(proto::server_message::Payload::Done(proto::Done {
+            session_id: session_id.to_owned(),
+        })),
+    };
+    let _ = response_tx.send(Ok(frame)).await;
 }
 
 /// BFS 收集 root_id 的所有后代 session（不含 root）。

@@ -119,7 +119,7 @@ fn fingerprint_ignores_far_messages() {
 fn fingerprint_rejects_edges() {
     let h = history();
     assert_eq!(boundary_fingerprint(&h, 0), None);
-    assert_eq!(boundary_fingerprint(&h, h.len()), None);
+    assert_eq!(boundary_fingerprint(&h, h.len() + 1), None);
 
     // 边界前一条缺少 message_id。
     let mut no_prev_id = h.clone();
@@ -130,6 +130,23 @@ fn fingerprint_rejects_edges() {
     let mut no_next_id = h.clone();
     no_next_id[3].message_id = 0;
     assert_eq!(boundary_fingerprint(&no_next_id, 3), None);
+}
+
+#[test]
+fn fingerprint_accepts_tail_boundary() {
+    let h = history();
+    // 摘要覆盖整个历史：cut == len 合法，锚定最后一条消息。
+    let tail = boundary_fingerprint(&h, h.len()).expect("tail boundary anchors last message");
+    let mut changed = h.clone();
+    let last = changed.len() - 1;
+    changed[last].content.push_str(" (edited)");
+    assert_ne!(tail, boundary_fingerprint(&changed, changed.len()).unwrap());
+
+    // 最后一条缺少 message_id 时无法锚定。
+    let mut no_tail_id = h.clone();
+    let last = no_tail_id.len() - 1;
+    no_tail_id[last].message_id = 0;
+    assert_eq!(boundary_fingerprint(&no_tail_id, no_tail_id.len()), None);
 }
 
 // ── 1a: 摘要伪消息与 token 估算 ──

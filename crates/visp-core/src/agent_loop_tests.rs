@@ -72,6 +72,9 @@ async fn test_call_llm_with_retry_cancels_during_sleep() {
         anchor_prompt_tokens: None,
         pending_append_tokens: 0,
         next_message_seq: 0,
+        checkpoint: None,
+        system_tokens_override: None,
+        compaction: crate::compaction::CompactionPolicy::default(),
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -158,6 +161,9 @@ async fn test_call_llm_with_retry_503_succeeds_after_retries() {
         anchor_prompt_tokens: None,
         pending_append_tokens: 0,
         next_message_seq: 0,
+        checkpoint: None,
+        system_tokens_override: None,
+        compaction: crate::compaction::CompactionPolicy::default(),
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -201,6 +207,9 @@ async fn test_call_llm_with_retry_emits_retry_event() {
         anchor_prompt_tokens: None,
         pending_append_tokens: 0,
         next_message_seq: 0,
+        checkpoint: None,
+        system_tokens_override: None,
+        compaction: crate::compaction::CompactionPolicy::default(),
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -246,6 +255,9 @@ async fn test_call_llm_with_retry_503_exhausted() {
         anchor_prompt_tokens: None,
         pending_append_tokens: 0,
         next_message_seq: 0,
+        checkpoint: None,
+        system_tokens_override: None,
+        compaction: crate::compaction::CompactionPolicy::default(),
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 3,
@@ -6544,4 +6556,657 @@ async fn overflow_retry_without_tool_messages_keeps_request_identical() {
         requests[0], requests[1],
         "无可清空的 tool 输出时，重试请求应与原请求一致"
     );
+}
+
+// ── 步骤 5：上下文压缩装配（折叠视图 / system 口径 / 恢复注入）───────────
+
+use crate::compaction::{
+    CheckpointStore, CompactionCheckpoint, SUMMARY_PREFIX, boundary_fingerprint,
+};
+
+/// 记录每次请求入参的 provider（用于断言「发送给 LLM 的 messages」）。
+struct CapturingProvider {
+    phases: Vec<Vec<ChatEvent>>,
+    seen: TMutex<Vec<Vec<Message>>>,
+    call_count: AtomicUsize,
+}
+
+impl CapturingProvider {
+    fn new(phases: Vec<Vec<ChatEvent>>) -> Self {
+        Self {
+            phases,
+            seen: TMutex::new(Vec::new()),
+            call_count: AtomicUsize::new(0),
+        }
+    }
+
+    /// 单轮即完成的 provider。
+    fn done() -> Self {
+        Self::new(vec![vec![ChatEvent::Done]])
+    }
+
+    fn first_request(&self) -> Vec<Message> {
+        self.seen
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("provider 应至少被调用一次")
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for CapturingProvider {
+    async fn chat_stream(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        self.seen.lock().unwrap().push(messages.to_vec());
+        let idx = self.call_count.fetch_add(1, Ordering::SeqCst);
+        let events = self
+            .phases
+            .get(idx)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(Ok);
+        Ok(Box::pin(stream::iter(events)))
+    }
+}
+
+/// 记录 `TrimContext` 关键字段的裁剪器（透传历史）。
+#[derive(Default)]
+struct TrimLog {
+    system_tokens: Vec<u32>,
+    history_lens: Vec<usize>,
+}
+
+struct RecordingTrimmer {
+    log: TArc<TMutex<TrimLog>>,
+}
+
+impl RecordingTrimmer {
+    fn new() -> (Self, TArc<TMutex<TrimLog>>) {
+        let log: TArc<TMutex<TrimLog>> = TArc::new(TMutex::new(TrimLog::default()));
+        (
+            Self {
+                log: TArc::clone(&log),
+            },
+            log,
+        )
+    }
+}
+
+impl crate::context::ContextTrimmer for RecordingTrimmer {
+    fn trim(&self, input: crate::context::TrimContext<'_>) -> Vec<Message> {
+        {
+            let mut log = self.log.lock().unwrap();
+            log.system_tokens.push(input.system_tokens);
+            log.history_lens.push(input.history.len());
+        }
+        input.history.to_vec()
+    }
+}
+
+/// 捕获 `tracing` 事件（级别 + target + message），用于断言恢复降级告警。
+#[derive(Debug, Clone)]
+struct CapturedEvent {
+    level: tracing::Level,
+    target: String,
+    message: String,
+}
+
+struct EventRecorder {
+    events: TArc<TMutex<Vec<CapturedEvent>>>,
+}
+
+impl<S> Layer<S> for EventRecorder
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        let mut visitor = SpanFieldVisitor { fields: Vec::new() };
+        event.record(&mut visitor);
+        let message = visitor
+            .fields
+            .iter()
+            .find(|(k, _)| k == "message")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        self.events.lock().unwrap().push(CapturedEvent {
+            level: *event.metadata().level(),
+            target: event.metadata().target().to_string(),
+            message,
+        });
+    }
+}
+
+fn capture_events() -> (
+    TArc<TMutex<Vec<CapturedEvent>>>,
+    tracing::subscriber::DefaultGuard,
+) {
+    let events: TArc<TMutex<Vec<CapturedEvent>>> = TArc::new(TMutex::new(Vec::new()));
+    let guard = tracing_subscriber::registry()
+        .with(EventRecorder {
+            events: TArc::clone(&events),
+        })
+        .set_default();
+    (events, guard)
+}
+
+/// 支持 checkpoint 的 SessionStore（内存会话 + 共享 checkpoint 列表）。
+type SharedCheckpoints = TArc<TMutex<Vec<CompactionCheckpoint>>>;
+
+struct CheckpointSessionStore {
+    inner: InMemorySessionStore,
+    cps: SharedCheckpoints,
+}
+
+impl CheckpointSessionStore {
+    fn new() -> (Self, SharedCheckpoints) {
+        let cps: SharedCheckpoints = TArc::new(TMutex::new(Vec::new()));
+        (
+            Self {
+                inner: InMemorySessionStore::new(),
+                cps: TArc::clone(&cps),
+            },
+            cps,
+        )
+    }
+}
+
+impl SessionStore for CheckpointSessionStore {
+    fn create(&mut self, session: Session) -> Result<(), SessionError> {
+        self.inner.create(session)
+    }
+    fn get(&self, session_id: &str) -> Result<Session, SessionError> {
+        self.inner.get(session_id)
+    }
+    fn list(&self) -> Result<Vec<Session>, SessionError> {
+        self.inner.list()
+    }
+    fn delete(&mut self, session_id: &str) -> Result<(), SessionError> {
+        self.inner.delete(session_id)
+    }
+    fn update(&mut self, session: Session) -> Result<(), SessionError> {
+        self.inner.update(session)
+    }
+    fn get_messages(&self, session_id: &str) -> Result<Vec<Message>, SessionError> {
+        self.inner.get_messages(session_id)
+    }
+    fn get_system_prompt(&self, session_id: &str) -> Result<String, SessionError> {
+        self.inner.get_system_prompt(session_id)
+    }
+    fn append_message(&mut self, session_id: &str, message: Message) -> Result<(), SessionError> {
+        self.inner.append_message(session_id, message)
+    }
+    fn list_by_project(&self, project_path: &str) -> Result<Vec<Session>, SessionError> {
+        self.inner.list_by_project(project_path)
+    }
+    fn list_child_sessions(&self, parent_id: &str) -> Result<Vec<Session>, SessionError> {
+        self.inner.list_child_sessions(parent_id)
+    }
+    fn checkpoint_store(&self) -> Option<&dyn CheckpointStore> {
+        Some(self)
+    }
+}
+
+impl CheckpointStore for CheckpointSessionStore {
+    fn latest_checkpoint(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CompactionCheckpoint>, SessionError> {
+        let mut list: Vec<CompactionCheckpoint> = self
+            .cps
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.session_id == session_id)
+            .cloned()
+            .collect();
+        list.sort_by_key(|c| c.up_to_index);
+        Ok(list.pop())
+    }
+
+    fn insert_checkpoint(&self, cp: &CompactionCheckpoint) -> Result<(), SessionError> {
+        let mut list = self.cps.lock().unwrap();
+        match list
+            .iter_mut()
+            .find(|c| c.session_id == cp.session_id && c.up_to_index == cp.up_to_index)
+        {
+            Some(existing) => *existing = cp.clone(),
+            None => list.push(cp.clone()),
+        }
+        Ok(())
+    }
+
+    fn list_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<CompactionCheckpoint>, SessionError> {
+        let mut list: Vec<CompactionCheckpoint> = self
+            .cps
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.session_id == session_id)
+            .cloned()
+            .collect();
+        list.sort_by_key(|c| c.up_to_index);
+        Ok(list)
+    }
+}
+
+/// 按历史顺序给 `message_id == 0` 的消息赋 1..n（等价于 `seed_message_ids`）。
+fn numbered(msgs: Vec<Message>) -> Vec<Message> {
+    let mut out = msgs;
+    let mut next = 1u64;
+    for msg in &mut out {
+        if msg.message_id == 0 {
+            msg.message_id = next;
+            next += 1;
+        }
+    }
+    out
+}
+
+fn checkpoint_at(
+    session_id: &str,
+    up_to_index: usize,
+    summary: &str,
+    fingerprint: String,
+) -> CompactionCheckpoint {
+    CompactionCheckpoint {
+        session_id: session_id.to_string(),
+        up_to_index,
+        summary: summary.to_string(),
+        prev_checkpoint_id: None,
+        boundary_fingerprint: fingerprint,
+        input_tokens: 0,
+        output_tokens: 0,
+        provider: "mock".to_string(),
+        model: "mock-model".to_string(),
+        template_version: "v1".to_string(),
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+/// 4 条消息的基准历史（q1/a1/q2/a2，id 1..4）。
+fn base_history() -> Vec<Message> {
+    numbered(vec![
+        Message::user("q1"),
+        Message::assistant("a1"),
+        Message::user("q2"),
+        Message::assistant("a2"),
+    ])
+}
+
+fn loop_env_with_trimmer(
+    trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync>,
+) -> (StdArc<SessionManager>, String, AgentLoopContext) {
+    let session_mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = session_mgr
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
+    (session_mgr, sid, ctx)
+}
+
+/// 跑一轮 agent loop（无工具、无审批），返回捕获到的事件。
+async fn run_one_round(
+    session_mgr: StdArc<SessionManager>,
+    ctx: AgentLoopContext,
+    provider: StdArc<CapturingProvider>,
+    user_text: &str,
+) -> Vec<AgentEvent> {
+    let provider_dyn: StdArc<dyn LlmProvider> = provider;
+    run_loop_capture(
+        provider_dyn,
+        StdArc::new(ToolRegistry::new()),
+        session_mgr,
+        ctx,
+        AgentConfig::default(),
+        Message::user(user_text),
+        ApprovalAction::Ignore,
+    )
+    .await
+}
+
+/// 测试 1：有 checkpoint 时，首次请求 = 伪消息 + `history[up_to_index..]` + 新用户消息。
+#[serial]
+#[tokio::test]
+async fn prompt_uses_folded_history() {
+    let (session_mgr, sid, mut ctx) = make_loop_env();
+    ctx.history = base_history();
+    ctx.seed_message_ids();
+    let fp = boundary_fingerprint(&ctx.history, 2).expect("边界应可锚定");
+    ctx.checkpoint = Some(checkpoint_at(&sid, 2, "FOLD-SUMMARY", fp));
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+
+    let req = provider.first_request();
+    assert_eq!(req.len(), 5, "system + 伪消息 + q2 + a2 + q3");
+    assert_eq!(req[0].role, Role::System);
+    assert_eq!(req[1].content, format!("{SUMMARY_PREFIX}\nFOLD-SUMMARY"));
+    assert_eq!(req[2].content, "q2");
+    assert_eq!(req[3].content, "a2");
+    assert_eq!(req[4].content, "q3");
+}
+
+/// 测试 2：无 checkpoint → 请求 messages 与接入前逐条一致（全量历史）。
+#[serial]
+#[tokio::test]
+async fn no_checkpoint_regression() {
+    let (session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.history = base_history();
+    ctx.seed_message_ids();
+    assert!(ctx.checkpoint.is_none());
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+
+    let req = provider.first_request();
+    let expected = [
+        (Role::User, "q1"),
+        (Role::Assistant, "a1"),
+        (Role::User, "q2"),
+        (Role::Assistant, "a2"),
+        (Role::User, "q3"),
+    ];
+    assert_eq!(req.len(), 1 + expected.len());
+    assert_eq!(req[0].role, Role::System);
+    for (idx, (role, content)) in expected.iter().enumerate() {
+        assert_eq!(req[idx + 1].role, *role, "第 {idx} 条角色不一致");
+        assert_eq!(req[idx + 1].content, *content, "第 {idx} 条内容不一致");
+    }
+}
+
+/// 测试 3：注入 `system_tokens_override = Some(5000)` → TrimContext 收到 5000。
+#[serial]
+#[tokio::test]
+async fn system_tokens_override_applied() {
+    let (trimmer, log) = RecordingTrimmer::new();
+    let (session_mgr, _sid, mut ctx) = loop_env_with_trimmer(StdArc::new(trimmer));
+    ctx.system_tokens_override = Some(5000);
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "hi").await;
+
+    assert_eq!(log.lock().unwrap().system_tokens[0], 5000);
+}
+
+/// 测试 4：未注入 → 沿用 `Message::system(...).estimated_tokens`。
+#[serial]
+#[tokio::test]
+async fn system_tokens_override_none_uses_estimate() {
+    let (trimmer, log) = RecordingTrimmer::new();
+    let (session_mgr, _sid, ctx) = loop_env_with_trimmer(StdArc::new(trimmer));
+    assert!(ctx.system_tokens_override.is_none());
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "hi").await;
+
+    let system_tokens = log.lock().unwrap().system_tokens[0];
+    let req = provider.first_request();
+    assert_eq!(req[0].role, Role::System);
+    assert_eq!(system_tokens, req[0].estimated_tokens);
+    assert!(system_tokens > 0);
+}
+
+/// 测试 5：`reset_usage_anchor` 清空锚点与追加计数器。
+#[tokio::test]
+async fn reset_usage_anchor_clears() {
+    let (_session_mgr, _sid, mut ctx) = make_loop_env();
+    ctx.record_usage_anchor(1200, 100, 50);
+    ctx.pending_append_tokens = 42;
+    assert_eq!(ctx.anchor_prompt_tokens, Some(1350));
+
+    assert!(ctx.reset_usage_anchor(), "首次重置应报告确有锚点被清空");
+    assert_eq!(ctx.anchor_prompt_tokens, None);
+    assert_eq!(ctx.pending_append_tokens, 0);
+    assert!(!ctx.reset_usage_anchor(), "无锚点时重置为 no-op");
+}
+
+/// 恢复用环境：会话已有 4 条历史 + 已落库 checkpoint（由调用方决定内容）。
+fn resume_env(
+    specs: &[(&str, bool)],
+    checkpoint: Option<(usize, &str, String)>,
+) -> (
+    StdArc<SessionManager>,
+    String,
+    TArc<TMutex<Vec<CompactionCheckpoint>>>,
+) {
+    let (store, cps) = CheckpointSessionStore::new();
+    let session_mgr = StdArc::new(SessionManager::new(store));
+    let session = session_mgr
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+
+    let history = numbered(
+        specs
+            .iter()
+            .map(|(text, skip)| {
+                let mut msg = if text.starts_with('q') {
+                    Message::user(*text)
+                } else {
+                    Message::assistant(*text)
+                };
+                msg.skip_context = *skip;
+                msg
+            })
+            .collect(),
+    );
+    for msg in &history {
+        session_mgr.append_message(&sid, msg.clone()).unwrap();
+    }
+
+    if let Some((up_to_index, summary, fingerprint)) = checkpoint {
+        cps.lock()
+            .unwrap()
+            .push(checkpoint_at(&sid, up_to_index, summary, fingerprint));
+    }
+    (session_mgr, sid, cps)
+}
+
+/// 测试 6：恢复会话（有效 checkpoint）→ 首轮请求即折叠视图，真实历史仍全量。
+#[serial]
+#[tokio::test]
+async fn resume_with_valid_checkpoint() {
+    let history = base_history();
+    let fp = boundary_fingerprint(&history, 2).expect("边界应可锚定");
+    let (session_mgr, sid, _cps) = resume_env(
+        &[("q1", false), ("a1", false), ("q2", false), ("a2", false)],
+        Some((2, "RESUMED-SUMMARY", fp)),
+    );
+
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
+    assert!(ctx.checkpoint.is_some(), "有效 checkpoint 应被注入");
+    assert_eq!(ctx.history.len(), 4, "真实 history 保持全量");
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+
+    let req = provider.first_request();
+    assert_eq!(req.len(), 5, "system + 伪消息 + q2 + a2 + q3");
+    assert_eq!(req[1].content, format!("{SUMMARY_PREFIX}\nRESUMED-SUMMARY"));
+    assert_eq!(req[2].content, "q2");
+    assert_eq!(req[3].content, "a2");
+    assert_eq!(req[4].content, "q3");
+}
+
+/// 测试 7：边界指纹不匹配 → 全量历史 + 一条告警。
+#[serial]
+#[tokio::test]
+async fn resume_fingerprint_mismatch_falls_back() {
+    let (events, _guard) = capture_events();
+    let (session_mgr, sid, _cps) = resume_env(
+        &[("q1", false), ("a1", false), ("q2", false), ("a2", false)],
+        Some((2, "STALE-SUMMARY", "0000000000000000".to_string())),
+    );
+
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
+    assert!(ctx.checkpoint.is_none(), "指纹不匹配必须回退全量历史");
+
+    let warns: Vec<CapturedEvent> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.level == tracing::Level::WARN && e.target == "visp_core::session")
+        .cloned()
+        .collect();
+    assert_eq!(warns.len(), 1, "应恰好一条降级告警: {warns:?}");
+    assert!(
+        warns[0].message.contains("fingerprint"),
+        "告警应说明指纹不匹配: {}",
+        warns[0].message
+    );
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+    let req = provider.first_request();
+    assert_eq!(req.len(), 6, "全量历史 = system + 4 条 + q3");
+    assert_eq!(req[1].content, "q1");
+}
+
+/// 测试 8：`up_to_index` 越界 → 全量历史 + 一条告警。
+#[serial]
+#[tokio::test]
+async fn resume_up_to_index_out_of_range() {
+    let (events, _guard) = capture_events();
+    let history = base_history();
+    let fp = boundary_fingerprint(&history, 2).expect("边界应可锚定");
+    let (session_mgr, sid, _cps) = resume_env(
+        &[("q1", false), ("a1", false), ("q2", false), ("a2", false)],
+        Some((99, "OUT-OF-RANGE", fp)),
+    );
+
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
+    assert!(ctx.checkpoint.is_none(), "越界 checkpoint 必须回退全量历史");
+
+    let warns: Vec<CapturedEvent> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.level == tracing::Level::WARN && e.target == "visp_core::session")
+        .cloned()
+        .collect();
+    assert_eq!(warns.len(), 1, "应恰好一条降级告警: {warns:?}");
+    assert!(
+        warns[0].message.contains("out of range"),
+        "告警应说明越界: {}",
+        warns[0].message
+    );
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+    assert_eq!(provider.first_request().len(), 6);
+}
+
+/// 测试 11：`up_to_index == history.len()`（摘要覆盖整个历史）是合法状态，
+/// 恢复后只发 system + 伪消息，不降级。
+#[serial]
+#[tokio::test]
+async fn resume_with_tail_checkpoint() {
+    let history = numbered(vec![
+        Message::user("q1"),
+        Message::assistant("a1"),
+        Message::user("q2"),
+        Message::assistant("a2"),
+    ]);
+    let fp = boundary_fingerprint(&history, history.len()).expect("尾部边界应可锚定");
+    let (session_mgr, sid, _cps) = resume_env(
+        &[("q1", false), ("a1", false), ("q2", false), ("a2", false)],
+        Some((4, "FULL-SUMMARY", fp)),
+    );
+
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let ctx = session_mgr
+        .start_loop(&sid, &trimmer, None, Some(allow_all_rules()))
+        .unwrap();
+    assert!(ctx.checkpoint.is_some(), "尾部边界 checkpoint 不应被降级");
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+    let req = provider.first_request();
+    assert_eq!(req.len(), 3, "system + 伪消息 + q3");
+    assert_eq!(req[1].content, format!("{SUMMARY_PREFIX}\nFULL-SUMMARY"));
+    assert_eq!(req[2].content, "q3");
+}
+
+/// 测试 9：checkpoint 折叠与 `skip_context` 过滤叠加。
+#[serial]
+#[tokio::test]
+async fn skip_context_plus_checkpoint() {
+    let (session_mgr, sid, mut ctx) = make_loop_env();
+    ctx.history = numbered(vec![
+        Message::user("q1"),
+        Message::assistant("a1"),
+        Message::user("SKIP-ME"),
+        Message::user("q2"),
+        Message::assistant("a2"),
+    ]);
+    ctx.history[2].skip_context = true;
+    ctx.seed_message_ids();
+    let fp = boundary_fingerprint(&ctx.history, 2).expect("边界应可锚定");
+    ctx.checkpoint = Some(checkpoint_at(&sid, 2, "FOLD-SUMMARY", fp));
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+
+    let req = provider.first_request();
+    assert_eq!(
+        req.len(),
+        5,
+        "system + 伪消息 + q2 + a2 + q3（跳过 SKIP-ME）"
+    );
+    assert_eq!(req[1].content, format!("{SUMMARY_PREFIX}\nFOLD-SUMMARY"));
+    assert_eq!(req[2].content, "q2");
+    assert_eq!(req[3].content, "a2");
+    assert_eq!(req[4].content, "q3");
+    assert!(
+        req.iter().all(|m| m.content != "SKIP-ME"),
+        "skip_context 消息不得出现在请求中"
+    );
+}
+
+/// 测试 10：`ContextTrimmer` 收到折叠后的 history（长度而非全量）。
+#[serial]
+#[tokio::test]
+async fn trimmer_sees_folded_len() {
+    let (trimmer, log) = RecordingTrimmer::new();
+    let (session_mgr, sid, mut ctx) = loop_env_with_trimmer(StdArc::new(trimmer));
+    ctx.history = base_history();
+    ctx.seed_message_ids();
+    let fp = boundary_fingerprint(&ctx.history, 2).expect("边界应可锚定");
+    ctx.checkpoint = Some(checkpoint_at(&sid, 2, "FOLD-SUMMARY", fp));
+
+    let provider = StdArc::new(CapturingProvider::done());
+    run_one_round(session_mgr, ctx, StdArc::clone(&provider), "q3").await;
+
+    let seen = log.lock().unwrap().history_lens[0];
+    // 折叠后：伪消息 + q2 + a2 + q3 = 4（全量历史会是 5）。
+    assert_eq!(seen, 4, "trim context 应基于折叠后长度");
+    assert_ne!(seen, 5, "不应收到全量历史长度");
 }

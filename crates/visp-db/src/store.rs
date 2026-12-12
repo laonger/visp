@@ -242,6 +242,11 @@ impl SessionStore for SqliteSessionStore {
         }
         Ok(sessions)
     }
+
+    fn checkpoint_store(&self) -> Option<&dyn CheckpointStore> {
+        // 同一 SQLite 连接同时承载 session 与 checkpoint，恢复时可直接读取。
+        Some(self)
+    }
 }
 
 #[cfg(test)]

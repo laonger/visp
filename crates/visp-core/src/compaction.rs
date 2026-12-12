@@ -1,7 +1,11 @@
 //! 上下文压缩（compaction）的基础契约。
 //!
-//! 本模块只提供纯类型与纯函数：checkpoint 记录、边界指纹、摘要伪消息与
-//! checkpoint 存储抽象，不涉及数据库、LLM 或任何 IO。
+//! 本模块只提供纯类型与纯函数：checkpoint 记录、边界指纹、摘要伪消息、
+//! 折叠视图与 checkpoint 存储抽象，不涉及数据库、LLM 或任何 IO。
+
+mod fold;
+
+pub use fold::{FoldView, fold_history};
 
 use sha2::{Digest, Sha256};
 
@@ -10,6 +14,51 @@ use crate::message::{Message, Role, estimate_message_tokens, estimate_tokens};
 
 /// 摘要伪消息的固定前缀。
 pub const SUMMARY_PREFIX: &str = "以下是此前对话的结构化摘要";
+
+/// 上下文压缩的运行期策略（daemon 解析 `[compaction]` 配置后的结果）。
+///
+/// 纯数据载体：不含 IO，也不做任何阈值校验；非法组合（如
+/// `target_ratio >= trigger_ratio`）由配置层负责拦截。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompactionPolicy {
+    /// 总开关
+    pub enabled: bool,
+    /// 占用达到该比例时触发压缩（相对 `max_context_tokens`）
+    pub trigger_ratio: f32,
+    /// 压缩后期望把占用降到该比例以下
+    pub target_ratio: f32,
+    /// 保留的最近轮次（不被摘要覆盖）
+    pub keep_recent_turns: usize,
+    /// 摘要输出 token 上限
+    pub max_summary_tokens: u32,
+    /// 摘要 LLM 调用超时（秒）
+    pub timeout_secs: u64,
+    /// 压缩失败后的冷却轮次
+    pub failure_cooldown_turns: u32,
+    /// 摘要专用 provider（`None` = 沿用会话 provider）
+    pub summary_provider: Option<String>,
+    /// 摘要专用模型（`None` = 沿用会话模型）
+    pub summary_model: Option<String>,
+    /// 摘要模型的上下文窗口（`0` = 未知）
+    pub summary_max_context_tokens: u64,
+}
+
+impl Default for CompactionPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trigger_ratio: 0.75,
+            target_ratio: 0.30,
+            keep_recent_turns: 3,
+            max_summary_tokens: 2000,
+            timeout_secs: 60,
+            failure_cooldown_turns: 3,
+            summary_provider: None,
+            summary_model: None,
+            summary_max_context_tokens: 0,
+        }
+    }
+}
 
 /// 一条上下文压缩 checkpoint。
 ///
@@ -72,25 +121,30 @@ pub trait CheckpointStore: Send + Sync {
 
 /// 计算 `history[cut]` 处的边界指纹。
 ///
-/// 取边界两侧的两条消息（`cut - 1` 与 `cut`），计算
+/// 以边界前一条消息（`cut - 1`）为主锚点，计算
 /// `hex(sha256("{role}\x1f{message_id}\x1f{sha256(content)}"))` 并截取前 16 个字符。
 /// 消息内容与序号、角色任一变化都会改变指纹。
 ///
+/// `cut == history.len()` 是合法状态（摘要覆盖整个历史），此时只校验前一条消息。
+///
 /// 以下情况返回 `None`：
 /// - `cut == 0`（没有前一条消息）；
-/// - `cut >= history.len()`（没有后一条消息）；
-/// - 任一消息的 `message_id == 0`（运行时编号缺失，无法稳定锚定）。
+/// - `cut > history.len()`（越界）；
+/// - `history[cut - 1]` 的 `message_id == 0`，或存在且 `history[cut]` 的
+///   `message_id == 0`（运行时编号缺失，无法稳定锚定）。
 pub fn boundary_fingerprint(history: &[Message], cut: usize) -> Option<String> {
-    if cut == 0 || cut >= history.len() {
+    if cut == 0 || cut > history.len() {
         return None;
     }
-    fingerprint_message_pair(&history[cut - 1], &history[cut])
+    fingerprint_message_pair(&history[cut - 1], history.get(cut))
 }
 
-fn fingerprint_message_pair(prev: &Message, next: &Message) -> Option<String> {
+fn fingerprint_message_pair(prev: &Message, next: Option<&Message>) -> Option<String> {
     let prev_id = usable_message_id(prev)?;
     // 后一条消息本身不参与哈希，但缺失运行时编号时同样无法锚定边界。
-    let _next_id = usable_message_id(next)?;
+    if let Some(next) = next {
+        usable_message_id(next)?;
+    }
 
     let payload = format!(
         "{}\x1f{}\x1f{}",

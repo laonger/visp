@@ -476,6 +476,9 @@ fn test_agent_loop_context_fields() {
         anchor_prompt_tokens: None,
         pending_append_tokens: 0,
         next_message_seq: 0,
+        checkpoint: None,
+        system_tokens_override: None,
+        compaction: crate::compaction::CompactionPolicy::default(),
     };
     assert_eq!(ctx.session_id, "sess-1");
     assert!(ctx.history.is_empty());

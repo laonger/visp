@@ -601,3 +601,54 @@ test(daemon): add context compaction acceptance coverage
 - **已确认不存在**：`system_tokens_override`、`CheckpointRepo`、`CompactionConfig`、任何 compaction 代码（全仓 grep 为空），均为纯新增。
 - **文档同步**：完成后在 `docs/examples/daemon.example.toml` 追加 `[compaction]` 示例段，README 中文说明压缩行为（对用户透明 + 手动 `/compact`）。
 - **风险点**：① `chat_stream` 只有流式接口，摘要需自行 `collect` 并处理错误帧；② prompt 组装路径有两处（真实对话 `agent_loop.rs:324` 与快照 `prompt_snapshot.rs:45`），折叠视图只应进入前者，快照仍需全量 system 文本与 hash，勿误改；③ `AgentLoopContext` 字段较多，新增 checkpoint/policy 时注意 `Default`/构造点（测试与 daemon 两侧）。
+
+---
+
+## 实施状态（滚动记录）
+
+### ✅ Wave 1（已完成）
+
+- 1a `CompactionCheckpoint` / 边界指纹：`crates/visp-core/src/compaction.rs`
+- 1b `CheckpointStore` trait：同上（UPSERT 语义写进 doc comment）
+- 4a `[compaction]` 配置节：`crates/visp-config`
+- 4b `SummaryTemplate` 加载
+- 7a `visp-command` 命令变体
+- 验收：`cargo build/clippy/fmt/test --workspace` 全绿
+
+### ✅ Wave 2（已完成）
+
+- 2a `select_cut_point` / 2b `build_summary_input` / 2d `render_summary_prompt`：`crates/visp-context/src/compaction/`
+- 2c `fold_history` **实际落在** `crates/visp-core/src/compaction/fold.rs`（而非计划的 visp-context）——`CompactionCheckpoint` 与 `Message` 都在 core，放在 core 可省一层转换与循环依赖，已接受该偏差。
+- 3a schema v8 `session_checkpoint` + `CheckpointRepo`：`crates/visp-db/src/store.rs`
+- 验收：全 workspace 测试绿
+
+### ✅ Wave 3（已完成）
+
+- 5a 恢复时 checkpoint 注入与降级：`SessionManager::start_loop`
+  - 三种降级（缺失 / 指纹不匹配 / `up_to_index` 越界）均回退全量历史 + 恰好一条 WARN
+  - `up_to_index == history.len()` 是合法尾部边界，不降级
+- 5b `setup_iteration` 折叠视图：`fold_history` → PromptBuilder，`ctx.history` 保持全量；折叠伪消息带 `skip_context` 语义之外的保留，`skip_context` 过滤在其后执行
+- 5c `system_tokens_override` 接入 `PromptBuilder::build_with_ledger`，替代 system 消息估算
+- 测试：`resume_with_valid_checkpoint` / `resume_fingerprint_mismatch_falls_back` / `resume_up_to_index_out_of_range` / `resume_with_tail_checkpoint` / `skip_context_plus_checkpoint` 等 11 例
+- 验收：`visp-core` 410 测试绿；workspace 全量 + clippy `-D warnings` + `fmt --check` 全绿
+
+**遗留到 Wave 4 的注意点**
+
+- `pending_append_tokens` 目前只在 `record_usage_anchor`（usage>0）与 `reset_usage_anchor` 中清零。压缩写入 checkpoint 后（6b/6c 触发点）**必须**调用 `reset_usage_anchor()`，否则旧锚点仍反映折叠前体积，会导致压缩在下一轮被重复触发。
+- 回合内语义上暂无二次压缩：一轮内折叠视图固定（设计稿 §9 明确范围外）。
+- `prompt_snapshot` 路径（`crates/visp-daemon/src/prompt_snapshot.rs`）不得使用折叠视图，仍需全量 system 文本与 md5 真值。
+
+### ✅ Wave 4（daemon 侧已完成）
+
+- 6a `Compactor` / `run_compaction`：`crates/visp-daemon/src/compactor.rs`
+- 6b 回合起点触发与互斥：`crates/visp-daemon/src/compaction_trigger.rs`
+  - 触发前按 `compute_deficit`（`safety_margin = 0`）判定，阈值 `available × trigger_ratio`
+  - 成功后写入 checkpoint、装入 ctx 并调用 `reset_usage_anchor()`；失败/冷却/占用仅 WARN，不阻断回合
+- 6c `/compact` 手动命令：`CoderDaemonService` 的 `handle_compact_command`，含 idle/busy/重复触发/失败帧处理
+- 4a `[compaction]` 配置节：`crates/visp-config`（daemon 侧接线完成）
+- 测试：`compaction_trigger_tests` / `compactor_tests` / `service_tests` 的 compact 6 例
+- 验收：workspace 全量 + clippy `-D warnings` + `fmt --check` 全绿
+
+**剩余（Wave 5）**
+
+- 7b TUI pending 标志与状态行尚未接入；`docs/examples/daemon.example.toml` / README 的压缩说明待补。

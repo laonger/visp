@@ -1,0 +1,493 @@
+//! `compactor` 测试（计划步骤 6a 的 10 条用例）。
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::stream;
+use tokio_util::sync::CancellationToken;
+
+use visp_config::{LlmConfig, SummaryTemplate};
+use visp_core::compaction::{CheckpointStore, CompactionCheckpoint, CompactionPolicy};
+use visp_core::error::{LlmError, SessionError};
+use visp_core::message::{Message, ToolDefinition};
+use visp_core::provider::{ChatEvent, LlmProvider};
+
+use super::*;
+
+// ── 测试替身 ──────────────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct MemoryStore {
+    checkpoints: Mutex<Vec<CompactionCheckpoint>>,
+    fail_insert: AtomicBool,
+}
+
+impl MemoryStore {
+    fn failing() -> Self {
+        Self {
+            checkpoints: Mutex::new(Vec::new()),
+            fail_insert: AtomicBool::new(true),
+        }
+    }
+
+    fn all(&self) -> Vec<CompactionCheckpoint> {
+        self.checkpoints.lock().unwrap().clone()
+    }
+}
+
+impl CheckpointStore for MemoryStore {
+    fn latest_checkpoint(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CompactionCheckpoint>, SessionError> {
+        Ok(self
+            .checkpoints
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|checkpoint| checkpoint.session_id == session_id)
+            .max_by_key(|checkpoint| checkpoint.up_to_index)
+            .cloned())
+    }
+
+    fn insert_checkpoint(&self, checkpoint: &CompactionCheckpoint) -> Result<(), SessionError> {
+        if self.fail_insert.load(Ordering::SeqCst) {
+            return Err(SessionError::Other("insert failed".into()));
+        }
+        let mut checkpoints = self.checkpoints.lock().unwrap();
+        if let Some(existing) = checkpoints.iter_mut().find(|candidate| {
+            candidate.session_id == checkpoint.session_id
+                && candidate.up_to_index == checkpoint.up_to_index
+        }) {
+            *existing = checkpoint.clone();
+        } else {
+            checkpoints.push(checkpoint.clone());
+        }
+        Ok(())
+    }
+
+    fn list_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<CompactionCheckpoint>, SessionError> {
+        let mut list: Vec<_> = self
+            .all()
+            .into_iter()
+            .filter(|checkpoint| checkpoint.session_id == session_id)
+            .collect();
+        list.sort_by_key(|checkpoint| checkpoint.up_to_index);
+        Ok(list)
+    }
+}
+
+enum Script {
+    Events(Vec<ChatEvent>),
+    Hang,
+}
+
+#[derive(Clone)]
+struct RecordedRequest {
+    tools: Vec<ToolDefinition>,
+    temperature: f64,
+    model: String,
+    provider: Option<String>,
+}
+
+struct ScriptProvider {
+    scripts: Mutex<VecDeque<Script>>,
+    requests: Mutex<Vec<RecordedRequest>>,
+}
+
+impl ScriptProvider {
+    fn new(scripts: Vec<Script>) -> Self {
+        Self {
+            scripts: Mutex::new(scripts.into()),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    fn requests(&self) -> Vec<RecordedRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl LlmProvider for ScriptProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        tools: &[ToolDefinition],
+        config: &LlmConfig,
+        _cancel: &CancellationToken,
+    ) -> Result<
+        std::pin::Pin<Box<dyn futures::Stream<Item = Result<ChatEvent, LlmError>> + Send>>,
+        LlmError,
+    > {
+        self.requests.lock().unwrap().push(RecordedRequest {
+            tools: tools.to_vec(),
+            temperature: config.temperature,
+            model: config.model.clone(),
+            provider: config.provider.clone(),
+        });
+
+        let script = self
+            .scripts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Script::Events(vec![ChatEvent::Done]));
+        match script {
+            Script::Events(events) => Ok(Box::pin(stream::iter(events.into_iter().map(Ok)))),
+            Script::Hang => Ok(Box::pin(stream::pending())),
+        }
+    }
+}
+
+fn session_config() -> LlmConfig {
+    LlmConfig {
+        model: "session-model".into(),
+        provider: Some("session-provider".into()),
+        max_context_tokens: 200,
+        max_output_tokens: 50,
+        ..Default::default()
+    }
+}
+
+fn policy() -> CompactionPolicy {
+    CompactionPolicy {
+        enabled: true,
+        trigger_ratio: 0.5,
+        target_ratio: 0.3,
+        keep_recent_turns: 2,
+        max_summary_tokens: 200,
+        timeout_secs: 1,
+        failure_cooldown_turns: 3,
+        summary_provider: None,
+        summary_model: None,
+        summary_max_context_tokens: 0,
+    }
+}
+
+/// 6 个完整回合（user/assistant 各 40 字符），足以产生切割点。
+fn turn_history() -> Vec<Message> {
+    let mut history = Vec::new();
+    for _ in 0..6 {
+        history.push(Message::user("u".repeat(40)));
+        history.push(Message::assistant("a".repeat(40)));
+    }
+    history
+}
+
+fn summary_events(text: &str) -> Script {
+    Script::Events(vec![
+        ChatEvent::TextDelta(text.to_string()),
+        ChatEvent::UsageInfo {
+            input_tokens: 10,
+            output_tokens: 5,
+            tool_calls: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            cost: None,
+            cache_creation_5m_input_tokens: None,
+            cache_creation_1h_input_tokens: None,
+        },
+        ChatEvent::Done,
+    ])
+}
+
+fn template() -> SummaryTemplate {
+    SummaryTemplate::builtin()
+}
+
+async fn run(
+    history: &[Message],
+    config: &LlmConfig,
+    policy: &CompactionPolicy,
+    provider: &dyn LlmProvider,
+    store: &dyn CheckpointStore,
+    cancel: &CancellationToken,
+) -> Result<Option<CompactionCheckpoint>, CompactionError> {
+    run_compaction(
+        CompactionJob {
+            session_id: "sess-1",
+            history,
+            session_config: config,
+            policy,
+            template: &template(),
+            language: SUMMARY_LANGUAGE,
+            cancel,
+        },
+        provider,
+        store,
+    )
+    .await
+}
+
+// ── 10 条用例 ─────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn success_writes_checkpoint() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("durable summary")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let checkpoint = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect("compaction succeeds")
+    .expect("cut point exists");
+
+    assert_eq!(checkpoint.session_id, "sess-1");
+    assert_eq!(checkpoint.summary, "durable summary");
+    assert!(checkpoint.up_to_index > 0 && checkpoint.up_to_index < history.len());
+    assert!(!checkpoint.boundary_fingerprint.is_empty());
+    assert_eq!(checkpoint.template_version, template().version_tag());
+    assert_eq!(checkpoint.input_tokens, 10);
+    assert_eq!(checkpoint.output_tokens, 5);
+
+    let stored = store.latest_checkpoint("sess-1").unwrap().unwrap();
+    assert_eq!(stored, checkpoint);
+}
+
+#[tokio::test]
+async fn no_tools_sent() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("summary")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].tools.is_empty(),
+        "summary call must send no tools"
+    );
+    assert_eq!(requests[0].temperature, 0.0);
+}
+
+#[tokio::test]
+async fn timeout_aborts() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![Script::Hang]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let error = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect_err("hanging provider must time out");
+    assert_eq!(error, CompactionError::TimedOut);
+    assert!(store.all().is_empty(), "timeout must not write checkpoint");
+}
+
+#[tokio::test]
+async fn cancel_aborts() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![Script::Hang]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let cancel_for_task = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cancel_for_task.cancel();
+    });
+
+    let error = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect_err("cancel must abort compaction");
+    assert_eq!(error, CompactionError::Cancelled);
+    assert!(store.all().is_empty(), "cancel must not write checkpoint");
+}
+
+#[tokio::test]
+async fn empty_summary_retries_once() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![
+        Script::Events(vec![ChatEvent::Done]),
+        summary_events("second attempt"),
+    ]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let checkpoint = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .unwrap()
+    .expect("cut point exists");
+
+    assert_eq!(checkpoint.summary, "second attempt");
+    assert_eq!(provider.calls(), 2, "empty summary must retry exactly once");
+}
+
+#[tokio::test]
+async fn too_long_summary_retries_once_then_abort() {
+    let history = turn_history();
+    let too_long = "x".repeat(200);
+    let provider = ScriptProvider::new(vec![summary_events(&too_long), summary_events(&too_long)]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    let mut policy = policy();
+    policy.max_summary_tokens = 10;
+
+    let error = run(
+        &history,
+        &session_config(),
+        &policy,
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect_err("too long summary must abort after retry");
+    assert!(matches!(error, CompactionError::SummaryTooLong { .. }));
+    assert_eq!(
+        provider.calls(),
+        2,
+        "too long summary must retry exactly once"
+    );
+    assert!(
+        store.all().is_empty(),
+        "failed summary must not write checkpoint"
+    );
+}
+
+#[tokio::test]
+async fn db_failure_keeps_memory_view() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("summary")]);
+    let store = MemoryStore::failing();
+    let cancel = CancellationToken::new();
+    let history_before = history.clone();
+
+    let error = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect_err("insert failure must surface");
+    assert!(matches!(error, CompactionError::Store(_)));
+    assert!(
+        store.all().is_empty(),
+        "failed insert must not persist a checkpoint"
+    );
+    assert_eq!(history, history_before, "real history must stay untouched");
+}
+
+#[test]
+fn cooldown_suppresses_retry() {
+    let guard = CompactionGuard::new();
+    let first = guard.begin_turn("sess-1", 3);
+    assert!(!first.cooldown_active, "first attempt is never in cooldown");
+    guard.record_failure("sess-1", first.turn);
+    assert_eq!(guard.consecutive_failures("sess-1"), 1);
+
+    // 冷却窗口内（turn 2、3）直接跳过。
+    assert!(guard.begin_turn("sess-1", 3).cooldown_active);
+    assert!(guard.begin_turn("sess-1", 3).cooldown_active);
+    // 到达窗口边界（turn 4）后允许重试。
+    assert!(!guard.begin_turn("sess-1", 3).cooldown_active);
+
+    // 成功清空冷却。
+    guard.record_success("sess-1");
+    assert_eq!(guard.consecutive_failures("sess-1"), 0);
+    assert!(!guard.begin_turn("sess-1", 3).cooldown_active);
+}
+
+#[tokio::test]
+async fn follows_session_model_by_default() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("summary")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    let config = session_config();
+
+    let checkpoint = run(&history, &config, &policy(), &provider, &store, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(checkpoint.provider, "session-provider");
+    assert_eq!(checkpoint.model, "session-model");
+    let requests = provider.requests();
+    assert_eq!(requests[0].model, "session-model");
+    assert_eq!(requests[0].provider.as_deref(), Some("session-provider"));
+}
+
+#[tokio::test]
+async fn explicit_summary_model_overrides() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![summary_events("summary")]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    let mut policy = policy();
+    policy.summary_provider = Some("summary-provider".into());
+    policy.summary_model = Some("summary-model".into());
+
+    let checkpoint = run(
+        &history,
+        &session_config(),
+        &policy,
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(checkpoint.provider, "summary-provider");
+    assert_eq!(checkpoint.model, "summary-model");
+    let requests = provider.requests();
+    assert_eq!(requests[0].model, "summary-model");
+    assert_eq!(requests[0].provider.as_deref(), Some("summary-provider"));
+}

@@ -77,6 +77,7 @@ impl PromptBuilder {
             trimmer,
             None,
             0,
+            None,
         )
     }
 
@@ -94,6 +95,7 @@ impl PromptBuilder {
         trimmer: &dyn crate::context::ContextTrimmer,
         anchor_prompt_tokens: Option<u32>,
         pending_append_tokens: i64,
+        system_tokens_override: Option<u64>,
     ) -> Vec<Message> {
         let kind_instruction = match agent_kind {
             AgentKind::Primary => USER_QUERY_INSTRUCTION,
@@ -115,7 +117,12 @@ impl PromptBuilder {
         system_content.push_str(&env_context);
 
         let system_msg = Message::system(system_content);
-        let system_tokens = system_msg.estimated_tokens;
+        // 折叠视图下 system 段可能被 checkpoint 摘要替代，调用方可显式覆盖
+        // system 段 token 口径；未覆盖时沿用 system 消息自身的估算值。
+        let system_tokens = match system_tokens_override {
+            Some(tokens) => tokens.min(u64::from(u32::MAX)) as u32,
+            None => system_msg.estimated_tokens,
+        };
 
         // 过滤 skip_context 消息
         let mut filtered: Vec<Message> = history

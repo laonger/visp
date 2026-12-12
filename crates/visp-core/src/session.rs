@@ -71,6 +71,14 @@ pub trait SessionStore: Send {
     fn list_by_project(&self, project_path: &str) -> Result<Vec<Session>, SessionError>;
     /// 获取指定父会话的所有子会话
     fn list_child_sessions(&self, parent_id: &str) -> Result<Vec<Session>, SessionError>;
+
+    /// 返回该 store 的 checkpoint 能力；不支持时返回 `None`（默认）。
+    ///
+    /// 恢复会话时用它读取 `latest_checkpoint`；内存/测试 store 不必实现，
+    /// SQLite 等持久化 store 返回 `Some(self)`。
+    fn checkpoint_store(&self) -> Option<&dyn crate::compaction::CheckpointStore> {
+        None
+    }
 }
 
 /// 内存会话存储
@@ -390,6 +398,11 @@ impl SessionManager {
         let mut updated = session.clone();
         updated.status = SessionStatus::Running;
         store.update(updated)?;
+        // checkpoint 读取与 SessionStore 共用同一把锁：先取能力再从持久化层读。
+        let loaded_checkpoint = match store.checkpoint_store() {
+            Some(cp_store) => cp_store.latest_checkpoint(id),
+            None => Ok(None),
+        };
         drop(store);
 
         self.running_tokens
@@ -413,9 +426,14 @@ impl SessionManager {
             anchor_prompt_tokens: None,
             pending_append_tokens: 0,
             next_message_seq: 0,
+            checkpoint: None,
+            system_tokens_override: None,
+            compaction: crate::compaction::CompactionPolicy::default(),
         };
         // 恢复的历史消息 message_id 均为 0，启动时按顺序补齐并续上计数器。
         ctx.seed_message_ids();
+        // message_id 补齐后边界指纹才可比对，故 checkpoint 注入放在 seed 之后。
+        apply_loaded_checkpoint(&mut ctx, loaded_checkpoint);
         Ok(ctx)
     }
 
@@ -515,6 +533,104 @@ impl SessionManager {
         let mut session = store.get(session_id)?;
         session.approved_tools.insert(tool_name.to_string());
         store.update(session)
+    }
+}
+
+/// `SessionManager` 直接作为 [`crate::compaction::CheckpointStore`] 使用。
+///
+/// daemon 侧压缩执行器需要一份 `Send + Sync` 的 checkpoint 句柄；底层
+/// `SessionStore` 若实现 `checkpoint_store()`（如 SQLite），这里转发；
+/// 不支持时读操作返回 `None`/空、写操作明确报错。
+impl crate::compaction::CheckpointStore for SessionManager {
+    fn latest_checkpoint(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::compaction::CompactionCheckpoint>, SessionError> {
+        let store = self.store.lock().unwrap();
+        match store.checkpoint_store() {
+            Some(checkpoint_store) => checkpoint_store.latest_checkpoint(session_id),
+            None => Ok(None),
+        }
+    }
+
+    fn insert_checkpoint(
+        &self,
+        checkpoint: &crate::compaction::CompactionCheckpoint,
+    ) -> Result<(), SessionError> {
+        let store = self.store.lock().unwrap();
+        match store.checkpoint_store() {
+            Some(checkpoint_store) => checkpoint_store.insert_checkpoint(checkpoint),
+            None => Err(SessionError::Other(
+                "session store does not support checkpoints".to_string(),
+            )),
+        }
+    }
+
+    fn list_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::compaction::CompactionCheckpoint>, SessionError> {
+        let store = self.store.lock().unwrap();
+        match store.checkpoint_store() {
+            Some(checkpoint_store) => checkpoint_store.list_checkpoints(session_id),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+/// 把恢复路径加载到的 checkpoint 应用到新建的 loop context。
+///
+/// 校验规则（任一不通过即回退全量历史，并清空账本锚点）：
+/// - `latest_checkpoint` 读取失败；
+/// - `up_to_index == 0` 或 `> history.len()`（越界 / 空摘要，无发送价值）；
+/// - 边界指纹缺失或不等于 `checkpoint.boundary_fingerprint`
+///   （历史被编辑、截断顺序变化等）。
+///
+/// 无 checkpoint 记录时保持现状，不产生告警。
+pub(crate) fn apply_loaded_checkpoint(
+    ctx: &mut crate::agent::AgentLoopContext,
+    loaded: Result<Option<crate::compaction::CompactionCheckpoint>, SessionError>,
+) {
+    let cp = match loaded {
+        Ok(Some(cp)) => cp,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(
+                session_id = %ctx.session_id,
+                error = %e,
+                "failed to load compaction checkpoint; falling back to full history"
+            );
+            ctx.reset_usage_anchor();
+            return;
+        }
+    };
+
+    if cp.up_to_index == 0 || cp.up_to_index > ctx.history.len() {
+        tracing::warn!(
+            session_id = %ctx.session_id,
+            up_to_index = cp.up_to_index,
+            history_len = ctx.history.len(),
+            "compaction checkpoint out of range; falling back to full history"
+        );
+        ctx.checkpoint = None;
+        ctx.reset_usage_anchor();
+        return;
+    }
+
+    let actual = crate::compaction::boundary_fingerprint(&ctx.history, cp.up_to_index);
+    match actual {
+        Some(fp) if fp == cp.boundary_fingerprint => ctx.checkpoint = Some(cp),
+        other => {
+            tracing::warn!(
+                session_id = %ctx.session_id,
+                up_to_index = cp.up_to_index,
+                expected = %cp.boundary_fingerprint,
+                actual = ?other,
+                "compaction checkpoint fingerprint mismatch; falling back to full history"
+            );
+            ctx.checkpoint = None;
+            ctx.reset_usage_anchor();
+        }
     }
 }
 

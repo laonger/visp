@@ -4717,3 +4717,291 @@ async fn pruning_recorder_failed_write_keeps_read_entry_active() {
     assert_eq!(read_entry.state, EntryState::Active);
     handle.abort();
 }
+
+// ── /compact（计划步骤 6c）─────────────────────────────────────────────────
+
+fn sqlite_manager() -> StdArc<SessionManager> {
+    StdArc::new(SessionManager::new(
+        SqliteSessionStore::open_in_memory().expect("in-memory sqlite"),
+    ))
+}
+
+/// 创建会话并写入 `turns` 个完整回合（user/assistant 各 40 字符）。
+fn compact_session(mgr: &SessionManager, turns: usize) -> (TempDir, String) {
+    let project = TempDir::new().unwrap();
+    let config = LlmConfig {
+        model: "session-model".into(),
+        provider: Some("session-provider".into()),
+        max_context_tokens: 200,
+        max_output_tokens: 50,
+        ..Default::default()
+    };
+    let session = mgr.create(project.path(), config).unwrap();
+    let session_id = session.id.clone();
+    for _ in 0..turns {
+        mgr.append_message(&session_id, Message::user("u".repeat(40)))
+            .unwrap();
+        mgr.append_message(&session_id, Message::assistant("a".repeat(40)))
+            .unwrap();
+    }
+    (project, session_id)
+}
+
+fn compact_service(
+    mgr: StdArc<SessionManager>,
+    provider: StdArc<dyn LlmProvider>,
+    enabled: bool,
+) -> CoderDaemonService {
+    let mut service = make_service(mgr);
+    service.provider = Arc::new(StdRwLock::new(provider));
+    service.daemon_config = Arc::new(visp_config::DaemonConfig {
+        compaction: visp_config::CompactionSection {
+            enabled,
+            trigger_ratio: 0.5,
+            target_ratio: 0.3,
+            keep_recent_turns: 2,
+            max_summary_tokens: 200,
+            timeout_secs: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    service
+}
+
+fn summary_provider() -> StdArc<dyn LlmProvider> {
+    StdArc::new(MockProvider::new(vec![
+        ChatEvent::TextDelta("summary text".into()),
+        ChatEvent::Done,
+    ])) as StdArc<dyn LlmProvider>
+}
+
+struct CompactionFailProvider;
+
+#[async_trait::async_trait]
+impl LlmProvider for CompactionFailProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &CancellationToken,
+    ) -> Result<
+        std::pin::Pin<Box<dyn futures::Stream<Item = Result<ChatEvent, LlmError>> + Send>>,
+        LlmError,
+    > {
+        Err(LlmError::Stream("boom".into()))
+    }
+}
+
+/// 读取到终态帧（Done / Error）为止。
+async fn collect_compact_frames(
+    stream: &mut Streaming<proto::ServerMessage>,
+) -> Vec<proto::ServerMessage> {
+    let mut frames = Vec::new();
+    loop {
+        let frame = next_frame(stream).await;
+        let terminal = matches!(
+            &frame.payload,
+            Some(proto::server_message::Payload::Done(_))
+                | Some(proto::server_message::Payload::Error(_))
+        );
+        frames.push(frame);
+        if terminal {
+            break;
+        }
+    }
+    frames
+}
+
+fn status_text(frames: &[proto::ServerMessage]) -> Option<String> {
+    frames.iter().find_map(|frame| match &frame.payload {
+        Some(proto::server_message::Payload::StatusUpdate(status)) => Some(status.message.clone()),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn compact_idle_success_status_line() {
+    let mgr = sqlite_manager();
+    let (_project, sid) = compact_session(&mgr, 6);
+    let service = compact_service(mgr.clone(), summary_provider(), true);
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
+    let frames = collect_compact_frames(&mut inbound).await;
+
+    let checkpoint = mgr
+        .latest_checkpoint(&sid)
+        .unwrap()
+        .expect("checkpoint should be written");
+    assert_eq!(
+        status_text(&frames),
+        Some(format!("已压缩 {} 条消息", checkpoint.up_to_index)),
+        "transient status must report the covered message count"
+    );
+    assert!(matches!(
+        frames.last().unwrap().payload,
+        Some(proto::server_message::Payload::Done(_))
+    ));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn compact_nothing_to_do() {
+    let mgr = sqlite_manager();
+    let (_project, sid) = compact_session(&mgr, 1);
+    let service = compact_service(mgr.clone(), summary_provider(), true);
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
+    let frames = collect_compact_frames(&mut inbound).await;
+
+    assert_eq!(status_text(&frames), Some("无需压缩".to_string()));
+    assert!(matches!(
+        frames.last().unwrap().payload,
+        Some(proto::server_message::Payload::Done(_))
+    ));
+    assert!(
+        mgr.latest_checkpoint(&sid).unwrap().is_none(),
+        "no-checkpoint path must not write"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn compact_busy_rejected() {
+    let mgr = sqlite_manager();
+    let (_project, sid) = compact_session(&mgr, 6);
+    let trimmer: Arc<dyn ContextTrimmer + Send + Sync> = Arc::new(visp_core::context::NoopTrimmer);
+    mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    let service = compact_service(mgr.clone(), summary_provider(), true);
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
+    expect_busy_error(&mut inbound).await;
+    assert!(
+        mgr.latest_checkpoint(&sid).unwrap().is_none(),
+        "busy rejection must not write a checkpoint"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn compact_double_rejected() {
+    let mgr = sqlite_manager();
+    let (_project, sid) = compact_session(&mgr, 6);
+    let service = compact_service(mgr.clone(), summary_provider(), true);
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    // 模拟「压缩执行期」：会话级 compacting 互斥已被占用。
+    let held = compaction_guard()
+        .try_lock(&sid)
+        .expect("session lock must be free");
+
+    tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
+    expect_busy_error(&mut inbound).await;
+    assert!(
+        mgr.latest_checkpoint(&sid).unwrap().is_none(),
+        "re-entry rejection must not write a checkpoint"
+    );
+
+    drop(held);
+    server.abort();
+}
+
+#[tokio::test]
+async fn compact_failure_error_frame() {
+    let mgr = sqlite_manager();
+    let (_project, sid) = compact_session(&mgr, 6);
+    let provider = StdArc::new(CompactionFailProvider) as StdArc<dyn LlmProvider>;
+    let service = compact_service(mgr.clone(), provider, true);
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
+    let frames = collect_compact_frames(&mut inbound).await;
+
+    match frames.last().unwrap().payload.as_ref() {
+        Some(proto::server_message::Payload::Error(error)) => {
+            assert_eq!(error.code, "CompactionFailed");
+            assert!(error.message.contains("boom"));
+        }
+        other => panic!("expected CompactionFailed error, got {other:?}"),
+    }
+    assert!(
+        mgr.latest_checkpoint(&sid).unwrap().is_none(),
+        "failure must not write a checkpoint"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn compact_transient_line_not_persisted() {
+    let mgr = sqlite_manager();
+    let (_project, sid) = compact_session(&mgr, 6);
+    let service = compact_service(mgr.clone(), summary_provider(), true);
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tx.send(user_input_msg(&sid, "/compact")).await.unwrap();
+    collect_compact_frames(&mut inbound).await;
+
+    // 状态文本只走 transient StatusUpdate，不落 DB、不进 history。
+    let session = mgr.get(&sid).unwrap();
+    assert_eq!(session.history.len(), 12, "history must be untouched");
+    assert!(
+        session
+            .history
+            .iter()
+            .all(|message| !message.content.contains("已压缩")),
+        "transient status must not be persisted as a message"
+    );
+
+    server.abort();
+}

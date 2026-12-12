@@ -447,6 +447,15 @@ pub struct AgentLoopContext {
     pub pending_append_tokens: i64,
     /// 下一个待分配的 message_id（自增，从 1 开始）。
     pub next_message_seq: u64,
+    /// 已加载的上下文压缩 checkpoint（`None` = 全量历史）。
+    ///
+    /// 由会话恢复路径在 seed 之后注入，并经边界指纹校验；仅供
+    /// [`crate::compaction::fold_history`] 构造发送视图使用，不影响真实 history。
+    pub checkpoint: Option<crate::compaction::CompactionCheckpoint>,
+    /// system 段 token 口径覆盖（`None` = 用 `Message::system(...).estimated_tokens`）。
+    pub system_tokens_override: Option<u64>,
+    /// 压缩策略（daemon 解析后的阈值；默认 `enabled = false`）。
+    pub compaction: crate::compaction::CompactionPolicy,
 }
 
 impl AgentLoopContext {
@@ -487,6 +496,18 @@ impl AgentLoopContext {
             self.anchor_prompt_tokens = Some(total);
             self.pending_append_tokens = 0;
         }
+    }
+
+    /// 清空占用账本锚点。
+    ///
+    /// 用于「发送视图发生结构性变化」之后（如恢复时回退全量历史、checkpoint
+    /// 失效），避免旧锚点把当前请求的占用估计带偏：锚点与追加计数器一起归零，
+    /// 下一轮占用估计回退到整段估算。返回 `true` 表示确有锚点被清空。
+    pub fn reset_usage_anchor(&mut self) -> bool {
+        let had_anchor = self.anchor_prompt_tokens.is_some() || self.pending_append_tokens != 0;
+        self.anchor_prompt_tokens = None;
+        self.pending_append_tokens = 0;
+        had_anchor
     }
 }
 

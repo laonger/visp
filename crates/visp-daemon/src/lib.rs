@@ -7,6 +7,8 @@
 //! The daemon binary (`main.rs`) is a separate target.
 
 pub mod bus;
+pub mod compaction_trigger;
+pub mod compactor;
 pub mod config;
 pub mod hook_map;
 pub mod hook_runtime;
