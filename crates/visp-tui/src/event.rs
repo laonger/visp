@@ -86,8 +86,11 @@ fn confirm_reply_echo(
     approval_options().into_iter().nth(selected_index as usize)
 }
 
-/// 在聊天区回显确认框回复（`LineType::User` 块），必须早于 `send_response`，
-/// 保证用户块排在助手后续输出之前；空文本不渲染。
+/// 在聊天区回显确认框回复，必须早于 `send_response`，保证回复块排在助手
+/// 后续输出之前；空文本不渲染。
+///
+/// 问题类回显为 `LineType::User` 块；工具审批（`options` 为空）回显为
+/// `LineType::Approval` 块，与回放的审批 notice 保持同样的视觉语义。
 fn echo_confirm_reply(
     app: &mut AppState,
     confirm: &ConfirmState,
@@ -97,7 +100,12 @@ fn echo_confirm_reply(
     if let Some(text) = confirm_reply_echo(confirm, selected_index, custom_text)
         && !text.trim().is_empty()
     {
-        app.add_message(LineType::User, text);
+        let line_type = if confirm.options.is_empty() {
+            LineType::Approval
+        } else {
+            LineType::User
+        };
+        app.add_message(line_type, text);
     }
 }
 
@@ -1400,6 +1408,12 @@ fn handle_grpc_message(
         Some(server_message::Payload::UserQuery(uq)) => {
             // 将已积累的 streaming text 刷入消息列表，使其走 markdown 渲染路径
             app.flush_streaming();
+            // 提问模式（非空 options）：先推问题块，保证答案 User 块排在其后。
+            // 工具审批（空 options）不额外加问题块——审批弹窗本身已是提示，
+            // 且回放侧没有对应的问题 notice，实时/回放保持对称。
+            if !uq.options.is_empty() {
+                app.push_question_block(&uq.message, &uq.options, uq.allow_other);
+            }
             app.confirm = Some(ConfirmState {
                 query_id: uq.query_id.clone(),
                 message: uq.message.clone(),

@@ -5,8 +5,8 @@ use crate::notify::{NotifyEngine, NotifyKind};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::time::Duration;
 use visp_proto::visp::{
-    Done, Error, ServerMessage, TextDelta, UsageDelta, UserMessage, UserQuery,
-    reload_config_response, server_message,
+    ApprovalDecisionNotice, Done, Error, ServerMessage, TextDelta, UsageDelta, UserMessage,
+    UserQuery, UserQueryNotice, reload_config_response, server_message,
 };
 
 fn make_done_msg(sid: &str) -> ServerMessage {
@@ -1105,7 +1105,7 @@ async fn test_predefined_option_echoes_option_text() {
     assert_eq!(last.content, "Blue", "内容应等于所选选项原文");
 }
 
-/// 工具审批选 Approve 后应回显 Approve 标签块。
+/// 工具审批选 Approve 后应回显 Approve 标签的审批块。
 #[tokio::test]
 async fn test_tool_approval_approve_echoes_label() {
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
@@ -1121,9 +1121,12 @@ async fn test_tool_approval_approve_echoes_label() {
 
     assert!(app.confirm.is_none(), "提交后确认框应关闭");
     let messages = app.messages();
-    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
-    let last = messages.last().expect("应新增用户块");
-    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(messages.len(), before + 1, "应只新增一个审批块");
+    let last = messages.last().expect("应新增审批块");
+    assert!(
+        matches!(last.line_type, LineType::Approval),
+        "应为 Approval 块"
+    );
     assert_eq!(last.content, crate::ui::APPROVE_LABEL);
 }
 
@@ -1143,13 +1146,16 @@ async fn test_tool_approval_deny_echoes_label() {
 
     assert!(app.confirm.is_none(), "提交后确认框应关闭");
     let messages = app.messages();
-    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
-    let last = messages.last().expect("应新增用户块");
-    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(messages.len(), before + 1, "应只新增一个审批块");
+    let last = messages.last().expect("应新增审批块");
+    assert!(
+        matches!(last.line_type, LineType::Approval),
+        "应为 Approval 块"
+    );
     assert_eq!(last.content, crate::ui::DENY_LABEL);
 }
 
-/// Esc 拒绝工具审批时也应回显 Deny 标签块。
+/// Esc 拒绝工具审批时也应回显 Deny 标签的审批块。
 #[tokio::test]
 async fn test_esc_reject_echoes_deny_label() {
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
@@ -1165,10 +1171,179 @@ async fn test_esc_reject_echoes_deny_label() {
 
     assert!(app.confirm.is_none(), "Esc 应关闭确认框");
     let messages = app.messages();
-    assert_eq!(messages.len(), before + 1, "应只新增一个用户块");
-    let last = messages.last().expect("应新增用户块");
-    assert!(matches!(last.line_type, LineType::User), "应为 User 块");
+    assert_eq!(messages.len(), before + 1, "应只新增一个审批块");
+    let last = messages.last().expect("应新增审批块");
+    assert!(
+        matches!(last.line_type, LineType::Approval),
+        "应为 Approval 块"
+    );
     assert_eq!(last.content, crate::ui::DENY_LABEL);
+}
+
+// ── 问题块与审批块的渲染（实时 + 回放） ───────────────────────
+
+/// 构造提问模式的 UserQuery（非空 options + allow_other）。
+fn make_question_query_msg(sid: &str) -> ServerMessage {
+    ServerMessage {
+        payload: Some(server_message::Payload::UserQuery(UserQuery {
+            query_id: "q-question".into(),
+            message: "Pick one".into(),
+            session_id: sid.into(),
+            options: vec!["A".into(), "B".into()],
+            allow_other: true,
+        })),
+    }
+}
+
+/// 实时提问：问题块先入对话区，答案 User 块紧随其后。
+#[tokio::test]
+async fn test_user_query_question_block_precedes_answer() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+
+    handle_grpc_message(make_question_query_msg("main"), &mut app, &chat);
+    assert!(app.confirm.is_some(), "提问模式应弹出确认框");
+
+    let messages = app.messages();
+    assert_eq!(messages.len(), 4, "问题块应有 1 行提问 + 2 选项 + 1 Other");
+    assert!(
+        messages
+            .iter()
+            .all(|m| matches!(m.line_type, LineType::Question)),
+        "问题块各行都应渲染为 Question"
+    );
+    assert_eq!(messages[0].content, "❓ Pick one");
+    assert_eq!(messages[1].content, "  • A");
+    assert_eq!(messages[2].content, "  • B");
+    assert_eq!(messages[3].content, "  • Other（自定义输入）");
+
+    // 回车选择第一项：答案 User 块必须排在问题块之后。
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+    let messages = app.messages();
+    assert_eq!(messages.len(), 5, "只新增一个答案块");
+    assert_eq!(messages[4].content, "A");
+    assert!(
+        matches!(messages[4].line_type, LineType::User),
+        "问题的答案应为 User 块"
+    );
+}
+
+/// 实时工具审批：不渲染问题块，决策回显为 Approval 块。
+#[tokio::test]
+async fn test_user_query_approval_has_no_question_block() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+
+    handle_grpc_message(
+        make_user_query_msg("main", "Allow tool: bash()?"),
+        &mut app,
+        &chat,
+    );
+    assert!(app.confirm.is_some(), "审批模式应弹出确认框");
+    assert!(
+        !app.messages()
+            .iter()
+            .any(|m| matches!(m.line_type, LineType::Question)),
+        "工具审批不应额外渲染问题块"
+    );
+    assert_eq!(app.messages().len(), 0);
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+    let last = app.messages().last().expect("应新增审批块");
+    assert!(
+        matches!(last.line_type, LineType::Approval),
+        "审批决策应为 Approval 块"
+    );
+    assert_eq!(last.content, crate::ui::APPROVE_LABEL);
+}
+
+/// 回放 UserQueryNotice：渲染只读问题块（含选项与 Other 行），不进入确认状态。
+#[test]
+fn test_replay_user_query_notice_renders_question_block() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+    let msg = ServerMessage {
+        payload: Some(server_message::Payload::UserQueryNotice(UserQueryNotice {
+            message: "Pick one".into(),
+            options: vec!["A".into(), "B".into()],
+            allow_other: true,
+            session_id: "main".into(),
+        })),
+    };
+
+    handle_grpc_message(msg, &mut app, &chat);
+
+    assert!(app.confirm.is_none(), "回放 notice 不得进入确认状态");
+    let messages = app.messages();
+    assert_eq!(messages.len(), 4, "应为 1 行提问 + 2 选项 + 1 Other");
+    assert!(
+        messages
+            .iter()
+            .all(|m| matches!(m.line_type, LineType::Question))
+    );
+    assert_eq!(messages[0].content, "❓ Pick one");
+    assert_eq!(messages[1].content, "  • A");
+    assert_eq!(messages[2].content, "  • B");
+    assert_eq!(messages[3].content, "  • Other（自定义输入）");
+}
+
+/// 回放 ApprovalDecisionNotice：渲染决策块，detail 以括号附加、工具名后缀。
+#[test]
+fn test_replay_approval_notice_renders_detail_and_tool() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+    let msg = ServerMessage {
+        payload: Some(server_message::Payload::ApprovalDecision(
+            ApprovalDecisionNotice {
+                tool_name: "bash".into(),
+                tool_call_id: "call-1".into(),
+                decision: "deny".into(),
+                detail: "timeout_or_cancel".into(),
+                session_id: "main".into(),
+            },
+        )),
+    };
+
+    handle_grpc_message(msg, &mut app, &chat);
+
+    let last = app.messages().last().expect("应新增审批块");
+    assert!(matches!(last.line_type, LineType::Approval));
+    assert_eq!(
+        last.content,
+        format!("⚖ {}（timeout_or_cancel） · bash", crate::ui::DENY_LABEL)
+    );
+}
+
+/// 回放未知 decision：原样显示在审批块中。
+#[test]
+fn test_replay_approval_notice_unknown_decision_is_raw() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+    let msg = ServerMessage {
+        payload: Some(server_message::Payload::ApprovalDecision(
+            ApprovalDecisionNotice {
+                tool_name: String::new(),
+                tool_call_id: String::new(),
+                decision: "maybe".into(),
+                detail: String::new(),
+                session_id: "main".into(),
+            },
+        )),
+    };
+
+    handle_grpc_message(msg, &mut app, &chat);
+
+    let last = app.messages().last().expect("应新增审批块");
+    assert!(matches!(last.line_type, LineType::Approval));
+    assert_eq!(last.content, "⚖ maybe");
 }
 
 /// Ctrl+C 是全局取消而非单纯拒绝：回复只用于解阻塞，daemon 以 Cancelled 收尾，

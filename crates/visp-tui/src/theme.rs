@@ -65,6 +65,12 @@ pub const STATUS_FG: Color = Color::DarkGray;
 /// 子 Agent 调用块文字（紫色调，与普通工具调用区分）
 pub const AGENT_CALL_FG: Color = Color::Magenta;
 
+/// 模型提问块（问题文本加粗）
+pub const QUESTION_FG: Color = Color::Cyan;
+
+/// 工具审批决策块（加粗）
+pub const APPROVAL_FG: Color = Color::Yellow;
+
 /// notice 文字
 pub const INPUT_NOTICE_FG: Color = Color::DarkGray;
 pub const INPUT_FG: Color = Color::White;
@@ -276,6 +282,8 @@ pub fn fg_for(line_type: LineType) -> Color {
         LineType::Error => ERROR_FG,
         LineType::Status => STATUS_FG,
         LineType::Usage => TOOL_RESULT_FG,
+        LineType::Question => QUESTION_FG,
+        LineType::Approval => APPROVAL_FG,
         LineType::Image { .. } => ASSISTANT_FG,
     }
 }
@@ -292,6 +300,7 @@ pub fn style_for(line_type: LineType) -> BlockStyle {
         LineType::AgentCall { .. } => AGENT_CALL_STYLE,
         LineType::Usage => USAGE_STYLE,
         LineType::Error | LineType::Status => TOOL_STYLE,
+        LineType::Question | LineType::Approval => TOOL_STYLE,
         LineType::Image { .. } => ASSISTANT_STYLE,
     }
 }

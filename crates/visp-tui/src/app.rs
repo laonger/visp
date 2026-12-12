@@ -3,7 +3,7 @@
 
 use ratatui::{
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::ListState,
 };
@@ -316,6 +316,11 @@ pub enum LineType {
     Error,
     Status,
     Usage,
+    /// 模型提问块（实时 UserQuery 提问模式 / 回放 UserQueryNotice）。
+    /// 文本由多行组成：首行 `❓ <提问>`，选项行前缀 `  • `。
+    Question,
+    /// 工具审批决策块（实时审批回显 / 回放 ApprovalDecisionNotice）。
+    Approval,
     Image {
         path: String,
         alt_text: String,
@@ -784,6 +789,26 @@ impl TabEntry {
                     let lines = crate::image::split_image_markers(&um.content, LineType::User);
                     self.push_chat_lines(lines);
                 }
+                Some(server_message::Payload::UserQueryNotice(n)) => {
+                    // 回放：只读展示模型当时提出的问题，绝不进入 pending/confirm
+                    // 状态。先 flush，保证问题块排在 assistant 文本之后。
+                    self.flush_streaming();
+                    for (line_type, content) in
+                        question_block_lines(&n.message, &n.options, n.allow_other)
+                    {
+                        self.push_chat_line(line_type, content, None);
+                    }
+                }
+                Some(server_message::Payload::ApprovalDecision(a)) => {
+                    // 回放：只读展示工具审批决策；位置由 daemon 保证（在
+                    // 对应 ToolResult 之前），TUI 无需排序。
+                    self.flush_streaming();
+                    self.push_chat_line(
+                        LineType::Approval,
+                        approval_block_text(&a.decision, &a.detail, &a.tool_name),
+                        None,
+                    );
+                }
                 Some(server_message::Payload::Error(err)) => {
                     if err.code == "SessionBusy" {
                         // 忙拒绝不代表本轮失败：不置 Error、不 flush 在途流式内容、
@@ -1184,6 +1209,44 @@ pub struct MessageCache {
     pub image_state: Option<ImageState>, // None for non-image messages
 }
 
+/// 构造问题块的逐行内容：首行为提问文本，随后每个选项一行（`  • ` 前缀），
+/// `allow_other` 时追加「Other（自定义输入）」行。实时路径与回放路径共用，
+/// 保证两处渲染一致。
+pub(crate) fn question_block_lines(
+    message: &str,
+    options: &[String],
+    allow_other: bool,
+) -> Vec<(LineType, String)> {
+    let mut lines = vec![(LineType::Question, format!("❓ {message}"))];
+    for option in options {
+        lines.push((LineType::Question, format!("  • {option}")));
+    }
+    if allow_other {
+        lines.push((LineType::Question, "  • Other（自定义输入）".to_string()));
+    }
+    lines
+}
+
+/// 构造审批块文本：`⚖ <决策标签>[（detail）][ · 工具名]`。
+/// `decision` 复用 daemon 侧的 `approve | deny | always_allow` 取值，
+/// 未知值原样显示。
+pub(crate) fn approval_block_text(decision: &str, detail: &str, tool_name: &str) -> String {
+    let label = match decision {
+        "approve" => crate::ui::APPROVE_LABEL,
+        "deny" => crate::ui::DENY_LABEL,
+        "always_allow" => crate::ui::ALWAYS_ALLOW_LABEL,
+        other => other,
+    };
+    let mut text = format!("⚖ {label}");
+    if !detail.is_empty() {
+        text.push_str(&format!("（{detail}）"));
+    }
+    if !tool_name.is_empty() {
+        text.push_str(&format!(" · {tool_name}"));
+    }
+    text
+}
+
 impl MessageCache {
     pub fn from_message(
         msg: &ChatLine,
@@ -1367,6 +1430,66 @@ impl MessageCache {
             }
             LineType::ToolError { .. } => {
                 let lines = crate::tool_ui::render_tool_error(msg, width);
+                let line_count = lines.len() as u16;
+                return Self {
+                    msg_id: msg.id,
+                    msg_version: msg.version,
+                    width,
+                    expanded,
+                    raw_mode,
+                    lines,
+                    line_count,
+                    image_state: None,
+                };
+            }
+            LineType::Question => {
+                // 问题块：提问行加粗强调；选项行（以 `  • ` 开头）暗淡。
+                // 选项行是独立 ChatLine，按整条内容判定样式，折行后仍保持一致。
+                let is_option = msg.content.starts_with("  • ");
+                let style = if is_option {
+                    Style::default()
+                        .fg(theme::TOOL_RESULT_FG)
+                        .add_modifier(Modifier::DIM)
+                } else {
+                    Style::default()
+                        .fg(theme::QUESTION_FG)
+                        .add_modifier(Modifier::BOLD)
+                };
+                let mut lines = Vec::new();
+                for dl in wrap_text(&msg.content, width) {
+                    let content = if dl.is_empty() {
+                        " ".repeat(width as usize)
+                    } else {
+                        pad_to_width(&dl, width as usize)
+                    };
+                    lines.push(Line::styled(content, style));
+                }
+                let line_count = lines.len() as u16;
+                return Self {
+                    msg_id: msg.id,
+                    msg_version: msg.version,
+                    width,
+                    expanded,
+                    raw_mode,
+                    lines,
+                    line_count,
+                    image_state: None,
+                };
+            }
+            LineType::Approval => {
+                // 审批块：单行 `⚖ <决策>`，加粗黄色以示醒目。
+                let style = Style::default()
+                    .fg(theme::APPROVAL_FG)
+                    .add_modifier(Modifier::BOLD);
+                let mut lines = Vec::new();
+                for dl in wrap_text(&msg.content, width) {
+                    let content = if dl.is_empty() {
+                        " ".repeat(width as usize)
+                    } else {
+                        pad_to_width(&dl, width as usize)
+                    };
+                    lines.push(Line::styled(content, style));
+                }
                 let line_count = lines.len() as u16;
                 return Self {
                     msg_id: msg.id,
@@ -1774,6 +1897,14 @@ impl AppState {
         // 包含 <image: ...> 标记时拆分为多条 ChatLine（文本 + 图片）
         let lines = crate::image::split_image_markers(&content, line_type);
         self.tab_bar.tabs[0].push_chat_lines(lines);
+    }
+
+    /// 实时 UserQuery（提问模式）：在确认框弹出前把问题块推进对话区，
+    /// 保证随后回显的答案 User 块排在其后。
+    pub fn push_question_block(&mut self, message: &str, options: &[String], allow_other: bool) {
+        for (line_type, content) in question_block_lines(message, options, allow_other) {
+            self.add_message(line_type, content);
+        }
     }
 
     /// 类型 B：按 session_id 路由
