@@ -16,6 +16,8 @@ use visp_core::error::LlmError;
 use visp_core::message::{Message, ToolDefinition};
 use visp_core::provider::{ChatEvent, LlmProvider};
 
+use crate::compactor::EchoTranscript;
+
 use super::*;
 
 // ── 测试替身 ──────────────────────────────────────────────────────────────
@@ -109,7 +111,49 @@ fn compactor(provider: Arc<ScriptProvider>) -> DaemonInTurnCompactor {
         &session_config(),
         &policy(),
         SummaryTemplate::builtin(),
+        new_echo_slot(),
     )
+}
+
+#[derive(Default)]
+struct RecordingEcho {
+    statuses: Mutex<Vec<String>>,
+    deltas: Mutex<Vec<String>>,
+    finished: Mutex<bool>,
+    transcript: Mutex<EchoTranscript>,
+}
+
+#[async_trait]
+impl CompactionEcho for RecordingEcho {
+    async fn system(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().system = text.to_string();
+        Ok(())
+    }
+
+    async fn user(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().user = text.to_string();
+        Ok(())
+    }
+
+    async fn assistant_delta(&self, text: &str) -> Result<(), String> {
+        self.transcript.lock().unwrap().assistant.push_str(text);
+        self.deltas.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+
+    async fn finish_assistant(&self) -> Result<(), String> {
+        *self.finished.lock().unwrap() = true;
+        Ok(())
+    }
+
+    fn transcript(&self) -> EchoTranscript {
+        self.transcript.lock().unwrap().clone()
+    }
+
+    async fn status(&self, text: &str) -> Result<(), String> {
+        self.statuses.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
 }
 
 fn request() -> TurnSummaryRequest {
@@ -231,4 +275,39 @@ async fn cancel_aborts_promptly() {
         matches!(result, Err(CompactionError::Cancelled)),
         "取消应返回 Cancelled: {result:?}"
     );
+}
+
+#[tokio::test]
+async fn echo_receives_summary_stream() {
+    let provider = Arc::new(ScriptProvider::new(vec![text_events("folded summary")]));
+    let echo = Arc::new(RecordingEcho::default());
+    let echo_dyn: Arc<dyn CompactionEcho> = echo.clone();
+    let slot: InTurnEchoSlot = Arc::new(Mutex::new(Some(echo_dyn)));
+    let compactor = DaemonInTurnCompactor::new(
+        provider,
+        &session_config(),
+        &policy(),
+        SummaryTemplate::builtin(),
+        slot,
+    );
+    let cancel = CancellationToken::new();
+
+    let summary = compactor
+        .summarize(request(), &cancel)
+        .await
+        .expect("summary succeeds");
+
+    assert_eq!(summary.text, "folded summary");
+    assert_eq!(
+        echo.statuses.lock().unwrap().as_slice(),
+        ["正在折叠本回合上下文…"],
+        "摘要开始前应发一行状态"
+    );
+    assert_eq!(
+        echo.deltas.lock().unwrap().concat(),
+        "folded summary",
+        "assistant 正文应逐增量透传"
+    );
+    assert!(*echo.finished.lock().unwrap(), "接受后应发送块结束边界");
+    assert_eq!(echo.transcript().assistant, "folded summary");
 }

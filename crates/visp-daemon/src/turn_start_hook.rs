@@ -29,6 +29,7 @@ use crate::compactor::{
     CompactionEcho, EchoTranscript, SUMMARY_SYSTEM_ECHO_TITLE, compaction_guard,
     policy_from_section,
 };
+use crate::in_turn_compactor::InTurnEchoSlot;
 use crate::prompt_snapshot::snapshot_estimated_tokens;
 
 /// 自动压缩回显出口：发布到事件总线（仅显示域）。
@@ -99,11 +100,17 @@ impl CompactionEcho for BusEcho {
 /// 才生效（与其他启动期配置一致）。
 pub struct DaemonTurnStartHook {
     config: Arc<DaemonConfig>,
+    /// 回合内摘要回显槽位：每回合在此填入当前回合的 echo，
+    /// 供 [`crate::in_turn_compactor::DaemonInTurnCompactor`] 读取。
+    in_turn_echo: InTurnEchoSlot,
 }
 
 impl DaemonTurnStartHook {
-    pub fn new(config: Arc<DaemonConfig>) -> Self {
-        Self { config }
+    pub fn new(config: Arc<DaemonConfig>, in_turn_echo: InTurnEchoSlot) -> Self {
+        Self {
+            config,
+            in_turn_echo,
+        }
     }
 }
 
@@ -114,6 +121,20 @@ impl TurnStartHook for DaemonTurnStartHook {
         // 且子 agent 无回合起点压缩，不能因主压缩开关而丢失该策略。
         // 主开关关闭时 `policy_from_section` 会把 `in_turn.enabled` 一并关掉。
         ctx.compaction = policy_from_section(&self.config.compaction);
+
+        // 回合内摘要回显：在早退分支之前设置，使主/子 agent 的回合内折叠
+        // 都能把摘要流推给 TUI（无事件总线时清空槽位）。
+        let echo: Option<Arc<dyn CompactionEcho>> =
+            ctx.event_publisher
+                .clone()
+                .map(|publisher| -> Arc<dyn CompactionEcho> {
+                    Arc::new(BusEcho {
+                        publisher,
+                        session_id: ctx.session_id.clone(),
+                        transcript: Mutex::new(EchoTranscript::default()),
+                    })
+                });
+        *self.in_turn_echo.lock().unwrap() = echo;
 
         // 压缩关闭：主 agent 也不执行回合起点压缩。
         if !self.config.compaction.enabled {
@@ -299,7 +320,8 @@ mod tests {
     async fn disabled_leaves_ctx_untouched() {
         let mut config = DaemonConfig::default();
         config.compaction.enabled = false;
-        let hook = DaemonTurnStartHook::new(Arc::new(config));
+        let hook =
+            DaemonTurnStartHook::new(Arc::new(config), crate::in_turn_compactor::new_echo_slot());
 
         let mut ctx = test_ctx(AgentKind::Primary);
         hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
@@ -324,7 +346,10 @@ mod tests {
         // 回合内压缩策略仍需下发（子 agent 无回合起点压缩）。
         let mut config = DaemonConfig::default();
         config.compaction.enabled = true;
-        let hook = DaemonTurnStartHook::new(Arc::new(config.clone()));
+        let hook = DaemonTurnStartHook::new(
+            Arc::new(config.clone()),
+            crate::in_turn_compactor::new_echo_slot(),
+        );
 
         let mut ctx = test_ctx(AgentKind::Sub);
         hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
@@ -344,5 +369,49 @@ mod tests {
             Some(999),
             "sub agent must not touch system_tokens_override"
         );
+    }
+
+    #[derive(Default)]
+    struct RecordingPublisher {
+        events: Mutex<Vec<AgentEvent>>,
+    }
+
+    impl EventPublisher for RecordingPublisher {
+        fn publish(&self, event: BusEvent) {
+            if let BusEvent::Frame(frame) = event {
+                self.events.lock().unwrap().push(frame.event);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_populates_echo_slot() {
+        let mut config = DaemonConfig::default();
+        // 关闭压缩以走早退分支：验证槽位在 disabled/子 agent 早退之前写入。
+        config.compaction.enabled = false;
+        let slot = crate::in_turn_compactor::new_echo_slot();
+        let hook = DaemonTurnStartHook::new(Arc::new(config.clone()), slot.clone());
+
+        let mut ctx = test_ctx(AgentKind::Primary);
+        let publisher = Arc::new(RecordingPublisher::default());
+        ctx.event_publisher = Some(publisher.clone());
+        hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
+            .await;
+
+        let echo = slot.lock().unwrap().clone().expect("echo slot populated");
+        assert_eq!(echo.transcript(), EchoTranscript::default());
+        echo.status("折叠中").await.expect("status reachable");
+        assert!(matches!(
+            publisher.events.lock().unwrap().as_slice(),
+            [AgentEvent::StatusUpdate(text)] if text == "折叠中"
+        ));
+
+        // 无事件总线：槽位为 None（且不残留上一回合的 echo）。
+        let empty_slot = crate::in_turn_compactor::new_echo_slot();
+        let hook = DaemonTurnStartHook::new(Arc::new(config), empty_slot.clone());
+        let mut ctx = test_ctx(AgentKind::Primary);
+        hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
+            .await;
+        assert!(empty_slot.lock().unwrap().is_none());
     }
 }
