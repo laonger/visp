@@ -4,7 +4,11 @@ use visp_core::message::Role;
 use visp_core::message::ToolCallRequest;
 use visp_core::message::estimate_message_tokens;
 
-const TOOL_OUTPUT_MAX_CHARS: usize = 8_000;
+/// 上下文层工具输出截断上限（字符）：每条 Tool 消息进入 prompt 前最多保留 8000 字符。
+///
+/// 与工具层 `visp-tools::truncate` 的字节上限（100KB）分属两层；Daemon 装配复用本常量，
+/// 不再单独定义（P0-4 起「上下文层 8000 字符」为唯一口径）。
+pub const TOOL_OUTPUT_MAX_CHARS: usize = 8_000;
 const PROTECTED_HEAD_TURNS: usize = 5;
 const PROTECTED_TAIL_TURNS: usize = 10;
 
@@ -34,69 +38,59 @@ impl ContextTrimmer for DefaultContextTrimmer {
     fn trim(&self, input: visp_core::context::TrimContext<'_>) -> Vec<Message> {
         // 兜底回退：只做「保留 HEAD/TAIL 保护轮次 + 工具输出截断」，
         // 中间轮次全部丢弃；不再做按轮次逐步回收的三段式策略。
-        let history = input.history;
         let max_context_tokens = input.max_context_tokens;
         let system_overhead = input.system_tokens;
         let output_tokens = input.output_reserve;
 
-        if history.is_empty() {
+        if input.history.is_empty() {
             return vec![];
         }
+
+        // 先截断、再判预算：预算与发送视图都基于截断后的实际内容。
+        let mut truncated = input.history.to_vec();
+        truncate_tool_messages(&mut truncated, self.tool_output_max_chars);
+        let history: &[Message] = &truncated;
 
         let available = calculate_available(max_context_tokens, output_tokens);
         let budget = available.saturating_sub(system_overhead);
 
-        let result = if budget == 0 {
-            keep_head_and_tail(history, 0, self.tool_output_max_chars)
-        } else {
-            let total_tokens =
-                estimate_messages_tokens_for_prompt(history, self.tool_output_max_chars);
-            if total_tokens <= budget {
-                history.to_vec()
-            } else {
-                let head_end = find_head_end(history, self.head_turns);
-                let tail_start = find_tail_start(history, self.tail_turns);
-
-                // HEAD 和 TAIL 重叠 → 直接使用 keep_head_and_tail。
-                if head_end >= tail_start {
-                    keep_head_and_tail(history, budget, self.tool_output_max_chars)
-                } else {
-                    let head = &history[..head_end];
-                    let tail = &history[tail_start..];
-
-                    let head_tokens: u32 = head
-                        .iter()
-                        .map(|m| estimate_message_tokens_for_prompt(m, self.tool_output_max_chars))
-                        .sum();
-                    let tail_tokens: u32 = tail
-                        .iter()
-                        .map(|m| estimate_message_tokens_for_prompt(m, self.tool_output_max_chars))
-                        .sum();
-
-                    // 保护轮次自身已超预算 → 继续退化到 keep_head_and_tail。
-                    if head_tokens + tail_tokens > budget {
-                        keep_head_and_tail(history, budget, self.tool_output_max_chars)
-                    } else {
-                        let mut result = Vec::with_capacity(head.len() + tail.len());
-                        result.extend_from_slice(head);
-                        result.extend_from_slice(tail);
-                        result
-                    }
-                }
-            }
-        };
-
-        // 裁剪完成后，对 Tool 消息执行输出截断
-        let mut result = result;
-        for msg in &mut result {
-            if msg.role == Role::Tool {
-                let truncated = truncate_tool_output(&msg.content, self.tool_output_max_chars);
-                if truncated != msg.content {
-                    msg.content = truncated;
-                    msg.estimated_tokens = estimate_message_tokens(msg);
-                }
-            }
+        if budget == 0 {
+            return keep_head_and_tail(history, 0, self.tool_output_max_chars);
         }
+
+        let total_tokens = estimate_messages_tokens_for_prompt(history, self.tool_output_max_chars);
+        if total_tokens <= budget {
+            return history.to_vec();
+        }
+
+        let head_end = find_head_end(history, self.head_turns);
+        let tail_start = find_tail_start(history, self.tail_turns);
+
+        // HEAD 和 TAIL 重叠 → 直接使用 keep_head_and_tail。
+        if head_end >= tail_start {
+            return keep_head_and_tail(history, budget, self.tool_output_max_chars);
+        }
+
+        let head = &history[..head_end];
+        let tail = &history[tail_start..];
+
+        let head_tokens: u32 = head
+            .iter()
+            .map(|m| estimate_message_tokens_for_prompt(m, self.tool_output_max_chars))
+            .sum();
+        let tail_tokens: u32 = tail
+            .iter()
+            .map(|m| estimate_message_tokens_for_prompt(m, self.tool_output_max_chars))
+            .sum();
+
+        // 保护轮次自身已超预算 → 继续退化到 keep_head_and_tail。
+        if head_tokens + tail_tokens > budget {
+            return keep_head_and_tail(history, budget, self.tool_output_max_chars);
+        }
+
+        let mut result = Vec::with_capacity(head.len() + tail.len());
+        result.extend_from_slice(head);
+        result.extend_from_slice(tail);
         result
     }
 }
@@ -139,6 +133,27 @@ pub(crate) fn truncate_tool_output(content: &str, max_chars: usize) -> String {
         let truncated: String = content.chars().take(max_chars).collect();
         format!("{}... (truncated)", truncated)
     }
+}
+
+/// 对超长 Tool 消息应用上下文层截断，并同步 `estimated_tokens` 为截断后口径。
+///
+/// `DefaultContextTrimmer` 与 `PruningTrimmer` 的快/慢路径共用：先截断、再判预算，
+/// 保证「每条工具输出 ≤ 8000 字符」在常态快路径上同样成立（P0-4）。
+/// 返回是否至少截断了一条消息。
+pub(crate) fn truncate_tool_messages(history: &mut [Message], max_chars: usize) -> bool {
+    let mut truncated_any = false;
+    for message in history.iter_mut() {
+        if message.role != Role::Tool {
+            continue;
+        }
+        let truncated = truncate_tool_output(&message.content, max_chars);
+        if truncated != message.content {
+            message.content = truncated;
+            message.estimated_tokens = estimate_message_tokens(message);
+            truncated_any = true;
+        }
+    }
+    truncated_any
 }
 
 /// 返回第 n+1 轮起点索引（轮次由 User 消息位置识别）

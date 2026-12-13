@@ -83,14 +83,28 @@ impl PruningTrimmer {
 
 impl ContextTrimmer for PruningTrimmer {
     fn trim(&self, input: TrimContext<'_>) -> Vec<Message> {
-        let Some(deficit) = compute_deficit(&input, self.engine.safety_margin_tokens) else {
-            // 不超预算：原样返回副本，不触碰 history 原件。
-            return input.history.to_vec();
+        // 先截断、再判预算：快路径同样执行 8000 字符工具输出截断（P0-4），
+        // 预算/锚点口径基于截断后的实际发送内容。
+        let mut truncated = input.history.to_vec();
+        crate::truncate_tool_messages(&mut truncated, self.fallback.tool_output_max_chars);
+
+        let view = TrimContext {
+            history: &truncated,
+            anchor_prompt_tokens: input.anchor_prompt_tokens,
+            pending_append_tokens: input.pending_append_tokens,
+            system_tokens: input.system_tokens,
+            max_context_tokens: input.max_context_tokens,
+            output_reserve: input.output_reserve,
         };
 
-        let plan = self.engine.prune(&input, &self.index, input.history);
+        let Some(deficit) = compute_deficit(&view, self.engine.safety_margin_tokens) else {
+            // 不超预算：返回截断后的副本，不触碰 history 原件。
+            return truncated;
+        };
 
-        let mut result = input.history.to_vec();
+        let plan = self.engine.prune(&view, &self.index, &truncated);
+
+        let mut result = truncated;
         let pruned = self.apply_replacements(&mut result, &plan.replacements);
         self.index.mark_pruned(&pruned);
 

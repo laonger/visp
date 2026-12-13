@@ -413,3 +413,33 @@ fn test_trim_truncates_tool_output_custom_max_chars() {
     assert!(!tool_result.content.contains(&"x".repeat(101)));
     assert!(tool_result.content.contains("truncated"));
 }
+
+/// A1/P0-4 回归：慢路径（超预算丢中间轮次）的截断行为保持不变。
+#[test]
+fn slow_path_behavior_unchanged() {
+    let trimmer = DefaultContextTrimmer::default();
+
+    // 60 轮、每轮 ~52 token：HEAD(5 轮)+TAIL(10 轮) 可容纳，中间 45 轮在慢路径被丢弃。
+    let mut history: Vec<Message> = Vec::new();
+    for i in 1..=60 {
+        history.push(Message::user(format!("u{i:0>100}")));
+        history.push(Message::assistant(format!("a{i:0>100}")));
+    }
+    // 尾部挂一条超长工具输出：慢路径仍须截断到 8000 字符。
+    history.push(Message::tool("y".repeat(20_000), "call_big"));
+
+    // available = 10_000 - 4_000 = 6_000；budget = 6_000 - 1_000 = 5_000。
+    let result = trim(&trimmer, &history, 10_000, 1_000, 0);
+
+    assert!(result.len() < history.len(), "慢路径应丢弃中间轮次");
+    let tool = result
+        .iter()
+        .find(|message| message.role == Role::Tool)
+        .expect("尾部工具结果应被保留");
+    assert!(tool.content.contains("truncated"));
+    assert_eq!(
+        tool.content.chars().count(),
+        8_000 + "... (truncated)".chars().count()
+    );
+    assert_eq!(tool.estimated_tokens, estimate_message_tokens(tool));
+}

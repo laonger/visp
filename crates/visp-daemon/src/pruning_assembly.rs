@@ -17,13 +17,11 @@ use std::sync::Arc;
 
 use visp_config::PruningSection;
 use visp_context::DefaultContextTrimmer;
+use visp_context::TOOL_OUTPUT_MAX_CHARS;
 use visp_context::engine::PruningEngine;
 use visp_context::index::{ContextEvent, ContextIndex};
 use visp_context::trimmer::PruningTrimmer;
 use visp_core::context::ContextTrimmer;
-
-/// 兜底 trimmer 的工具输出截断上限（与 `DefaultContextTrimmer` 默认值一致）。
-const TOOL_OUTPUT_MAX_CHARS: usize = 8_000;
 
 /// 裁剪器槽位：决定装配出的具体实现。
 enum TrimmerSlot {

@@ -283,3 +283,46 @@ fn pruning_trimmer_is_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<PruningTrimmer>();
 }
+
+// ── A1/P0-4：快路径也执行 8000 字符工具输出截断 ──────────────────────────
+
+#[test]
+fn fast_path_truncates_oversized_tool_output() {
+    let trimmer = PruningTrimmer::new(ContextIndex::new(), engine());
+    let history = vec![Message::user("q"), tool_msg(1, 20_000)];
+
+    // 锚点 8_000 未超触发线 → 走快路径；但超长工具输出仍必须截断。
+    let result = trimmer.trim(input(&history, Some(8_000), 0));
+
+    let tool = &result[1];
+    assert!(tool.content.contains("truncated"), "快路径应截断工具输出");
+    assert_eq!(
+        tool.content.chars().count(),
+        8_000 + "... (truncated)".chars().count()
+    );
+    assert_eq!(tool.estimated_tokens, estimate_message_tokens(tool));
+    // 输入原件不被修改。
+    assert_eq!(history[1].content, "x".repeat(20_000));
+}
+
+#[test]
+fn fast_path_anchors_truncated_tokens() {
+    let trimmer = PruningTrimmer::new(ContextIndex::new(), engine());
+    let history = vec![Message::user("q"), tool_msg(1, 40_000)];
+    let raw_tokens: u32 = history.iter().map(estimate_message_tokens).sum();
+    assert!(raw_tokens > BUDGET_LINE, "原文口径会触发剪裁");
+
+    // 无锚点：预算按「截断后视图」估算 → 截断后不超线，快路径只截断、不剪裁。
+    let result = trimmer.trim(input(&history, None, 0));
+    assert_eq!(result.len(), history.len(), "截断后未超预算，不应删除消息");
+    let truncated_tokens: u32 = result.iter().map(estimate_message_tokens).sum();
+    assert!(
+        truncated_tokens < BUDGET_LINE,
+        "锚点口径应按截断后 token 计入: {truncated_tokens}"
+    );
+    assert_eq!(
+        result[1].estimated_tokens,
+        estimate_message_tokens(&result[1])
+    );
+    assert!(!result[1].content.contains("pruned"));
+}
