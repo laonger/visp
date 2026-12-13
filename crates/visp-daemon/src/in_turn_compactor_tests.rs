@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use futures::stream;
 use tokio_util::sync::CancellationToken;
 
-use visp_config::{LlmConfig, SummaryTemplate};
+use visp_config::LlmConfig;
 use visp_core::compaction::{
     CompactionError, CompactionPolicy, InTurnCompactor, TurnSummaryRequest,
 };
@@ -106,12 +106,7 @@ fn policy() -> CompactionPolicy {
 }
 
 fn compactor(provider: Arc<ScriptProvider>) -> DaemonInTurnCompactor {
-    DaemonInTurnCompactor::new(
-        provider,
-        &session_config(),
-        &policy(),
-        SummaryTemplate::builtin(),
-    )
+    DaemonInTurnCompactor::new(provider, &session_config(), &policy(), None)
 }
 
 #[derive(Default)]
@@ -157,6 +152,8 @@ impl CompactionEcho for RecordingEcho {
 
 fn request() -> TurnSummaryRequest {
     TurnSummaryRequest {
+        session_id: "sess-1".into(),
+        project_root: std::env::temp_dir(),
         turn_user_request: "do the thing".into(),
         segment: "[turn] user: do the thing\n[2] assistant: step-one".into(),
         prev_turn_summary: None,
@@ -301,4 +298,104 @@ async fn echo_receives_summary_stream() {
     );
     assert!(*echo.finished.lock().unwrap(), "接受后应发送块结束边界");
     assert_eq!(echo.transcript().assistant, "folded summary");
+}
+
+// ── P1-18 / P2-22：模板按项目根解析、按会话缓存 ─────────────────────────
+
+fn write_template(root: &std::path::Path, relative: &str, marker: &str) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!(
+            "=== system ===\n{marker}\n\n\
+             === user ===\n{{prev_summary}}\n{{messages}}\n\
+             {{target_tokens}}\n{{language}}\n"
+        ),
+    )
+    .unwrap();
+}
+
+async fn summarize_with_project_root(
+    compactor: &DaemonInTurnCompactor,
+    request: TurnSummaryRequest,
+) -> visp_core::compaction::TurnSummary {
+    compactor
+        .summarize(request, &CancellationToken::new(), None)
+        .await
+        .expect("summary succeeds")
+}
+
+#[tokio::test]
+async fn in_turn_template_resolves_from_project_root() {
+    // 会话项目根与进程 cwd 无关：请求携带 project_root，模板必须在这里解析。
+    let project_root = tempfile::TempDir::new().unwrap();
+    write_template(
+        project_root.path(),
+        "config/summary.md",
+        "PROJECT-ROOT-MARKER",
+    );
+
+    let provider = Arc::new(ScriptProvider::new(vec![text_events("summary")]));
+    let compactor = DaemonInTurnCompactor::new(
+        provider.clone(),
+        &session_config(),
+        &policy(),
+        Some("config/summary.md".into()),
+    );
+
+    let mut req = request();
+    req.project_root = project_root.path().to_path_buf();
+    summarize_with_project_root(&compactor, req).await;
+
+    let recorded = &provider.requests()[0];
+    assert!(
+        recorded.messages[0].content.contains("PROJECT-ROOT-MARKER"),
+        "in-turn 应加载项目根下的自定义模板而非内置模板"
+    );
+}
+
+#[tokio::test]
+async fn template_path_helper_consistent_across_entries() {
+    use crate::turn_start_hook::DaemonTurnStartHook;
+    use visp_config::{DaemonConfig, load_summary_template};
+
+    let project_root = tempfile::TempDir::new().unwrap();
+    write_template(project_root.path(), "summary.md", "SHARED-MARKER");
+
+    let mut config = DaemonConfig::default();
+    config.compaction.summary_template_path = Some("summary.md".into());
+
+    // 入口 1：turn-start 钩子。
+    let hook = DaemonTurnStartHook::new(Arc::new(config.clone()));
+    let (hook_template, warnings) = hook.template_for(project_root.path());
+    assert!(warnings.is_empty());
+    assert!(hook_template.system.contains("SHARED-MARKER"));
+
+    // 入口 2：手动压缩（`load_summary_template`）。
+    let (manual_template, warnings) = load_summary_template(
+        project_root.path(),
+        config.compaction.summary_template_path.as_deref(),
+    );
+    assert!(warnings.is_empty());
+    assert_eq!(manual_template.version_tag(), hook_template.version_tag());
+
+    // 入口 3：in-turn 执行器。
+    let provider = Arc::new(ScriptProvider::new(vec![text_events("summary")]));
+    let compactor = DaemonInTurnCompactor::new(
+        provider.clone(),
+        &session_config(),
+        &policy(),
+        config.compaction.summary_template_path.clone(),
+    );
+    let mut req = request();
+    req.session_id = "sess-1".into();
+    req.project_root = project_root.path().to_path_buf();
+    summarize_with_project_root(&compactor, req).await;
+    assert!(
+        provider.requests()[0].messages[0]
+            .content
+            .contains("SHARED-MARKER"),
+        "三个入口必须解析到同一份项目根模板"
+    );
 }

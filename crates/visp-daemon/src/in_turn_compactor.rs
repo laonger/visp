@@ -20,7 +20,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use visp_config::{LlmConfig, SummaryTemplate};
+use visp_config::{LlmConfig, load_summary_template};
 use visp_context::compaction::render_summary_prompt;
 use visp_core::compaction::{
     CompactionEcho, CompactionError, CompactionPolicy, InTurnCompactor, SummaryInput, TurnSummary,
@@ -36,7 +36,8 @@ use crate::compactor::{
 /// daemon 侧的回合内摘要执行器。
 ///
 /// 构造时固定 provider、摘要调用配置（含 `[compaction]` 的 model/provider
-/// 覆盖与 `temperature = 0`）、超时与模板；不持有会话可变状态，可安全共享。
+/// 覆盖与 `temperature = 0`）、超时与模板路径；模板每次按会话项目根解析
+/// （P1-18），不持有其它可变状态。
 pub struct DaemonInTurnCompactor {
     provider: Arc<dyn LlmProvider>,
     /// 摘要调用配置（已应用 `summary_model` / `summary_provider` 覆盖）。
@@ -44,8 +45,8 @@ pub struct DaemonInTurnCompactor {
     /// 摘要调用空闲超时（复用 `[compaction] timeout_secs`；距上一个流事件
     /// 超过该秒数即失败）。
     timeout_secs: u64,
-    /// 摘要模板（复用回合起点压缩的内置模板 / 覆盖文件）。
-    template: SummaryTemplate,
+    /// 配置里的模板相对路径（相对会话项目根）。
+    summary_template_path: Option<String>,
     /// 摘要输出语言。
     language: String,
 }
@@ -56,13 +57,13 @@ impl DaemonInTurnCompactor {
         provider: Arc<dyn LlmProvider>,
         session_config: &LlmConfig,
         policy: &CompactionPolicy,
-        template: SummaryTemplate,
+        summary_template_path: Option<String>,
     ) -> Self {
         Self {
             provider,
             call_config: summary_call_config(session_config, policy),
             timeout_secs: policy.timeout_secs,
-            template,
+            summary_template_path,
             language: SUMMARY_LANGUAGE.to_string(),
         }
     }
@@ -79,6 +80,16 @@ impl InTurnCompactor for DaemonInTurnCompactor {
         // `segment` 已由 core 的 `build_turn_summary_input` 序列化（含本回合
         // user 请求与上一份回合摘要）；`prev_turn_summary` 仍传入模板的
         // `{prev_summary}` 占位符，与回合起点压缩对 `prev_summary` 的处理一致。
+        let (template, warnings) =
+            load_summary_template(&request.project_root, self.summary_template_path.as_deref());
+        for warning in warnings {
+            tracing::warn!(
+                session_id = %request.session_id,
+                %warning,
+                "in-turn summary template fallback"
+            );
+        }
+
         let input = SummaryInput {
             prev_summary: request.prev_turn_summary,
             messages_text: request.segment,
@@ -86,8 +97,8 @@ impl InTurnCompactor for DaemonInTurnCompactor {
             estimated_tokens: 0,
         };
         let prompt = render_summary_prompt(
-            &self.template.system,
-            &self.template.user,
+            &template.system,
+            &template.user,
             &input,
             &self.language,
             u64::from(request.target_tokens),

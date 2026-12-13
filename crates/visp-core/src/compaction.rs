@@ -17,6 +17,7 @@ pub use summary_input::{SummaryInput, build_summary_input, build_turn_summary_in
 pub use turn_cut::{TurnCutPolicy, select_turn_cut_point};
 
 use std::fmt;
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -227,6 +228,10 @@ pub struct TurnFoldState {
 /// 回合段摘要请求（core 组装，序列化规则由 visp-context 提供）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnSummaryRequest {
+    /// 会话 ID：模板按会话缓存（P2-22）。
+    pub session_id: String,
+    /// 会话项目根：模板相对路径的解析基准（P1-18）。
+    pub project_root: PathBuf,
     /// 本回合 user 请求原文。
     pub turn_user_request: String,
     /// 待折叠消息的序列化文本。

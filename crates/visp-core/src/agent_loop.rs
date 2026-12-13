@@ -514,6 +514,8 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
     let target_tokens =
         cut_policy.summary_target_tokens(folded_tokens, ctx.compaction.in_turn.max_summary_tokens);
     let request = crate::compaction::TurnSummaryRequest {
+        session_id: sid.to_string(),
+        project_root: ctx.working_dir.clone(),
         turn_user_request: ctx
             .history
             .get(turn_start)

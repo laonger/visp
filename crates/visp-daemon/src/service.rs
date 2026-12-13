@@ -41,7 +41,6 @@ use visp_daemon::hook_runtime::HookStatsSource;
 use visp_db::SqliteSessionStore;
 
 use tokio_util::sync::CancellationToken;
-use visp_config::SummaryTemplate;
 use visp_core::compaction::CheckpointStore;
 use visp_daemon::compactor::{
     CompactionEcho, CompactionGuard, CompactionJob, EchoTranscript, SUMMARY_LANGUAGE,
@@ -2170,12 +2169,11 @@ async fn handle_compact_command(
         }
     };
 
-    let template_path = daemon_config
-        .compaction
-        .summary_template_path
-        .as_ref()
-        .map(|relative| session.project_path.join(relative));
-    let (template, warnings) = SummaryTemplate::load(template_path.as_deref());
+    // 手动压缩与自动路径同源：模板相对会话项目根解析（P1-18）。
+    let (template, warnings) = visp_config::load_summary_template(
+        &session.project_path,
+        daemon_config.compaction.summary_template_path.as_deref(),
+    );
     for warning in warnings {
         tracing::warn!(session_id, %warning, "compaction summary template fallback");
     }

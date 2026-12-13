@@ -132,3 +132,66 @@ fn no_path_uses_builtin() {
     assert_eq!(template, SummaryTemplate::builtin());
     assert!(warnings.is_empty());
 }
+
+// ── P1-18：模板路径按项目根解析 ──────────────────────────────────────────
+
+fn write_template(root: &std::path::Path, relative: &str, marker: &str) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!(
+            "=== system ===\n{marker}\n\n\
+             === user ===\n{{prev_summary}}\n{{messages}}\n\
+             {{target_tokens}}\n{{language}}\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn template_resolved_from_project_root() {
+    let project_root = tempfile::TempDir::new().unwrap();
+    write_template(
+        project_root.path(),
+        "config/summary.md",
+        "PROJECT-ROOT-MARKER",
+    );
+
+    // 相对路径以项目根为基准拼接，与进程当前目录无关。
+    let resolved = crate::summary_template::resolve_summary_template_path(
+        project_root.path(),
+        Some("config/summary.md"),
+    );
+    assert_eq!(
+        resolved.as_deref(),
+        Some(project_root.path().join("config/summary.md").as_path())
+    );
+
+    let (template, warnings) = crate::summary_template::load_summary_template(
+        project_root.path(),
+        Some("config/summary.md"),
+    );
+    assert!(
+        warnings.is_empty(),
+        "合法模板不应产生 warning: {warnings:?}"
+    );
+    assert!(
+        template.system.contains("PROJECT-ROOT-MARKER"),
+        "应读到项目根下的自定义模板，而非内置模板"
+    );
+
+    // 绝对路径原样使用；未配置时走内置模板。
+    let absolute = project_root.path().join("config/summary.md");
+    assert_eq!(
+        crate::summary_template::resolve_summary_template_path(
+            project_root.path(),
+            Some(absolute.to_str().unwrap()),
+        )
+        .as_deref(),
+        Some(absolute.as_path())
+    );
+    assert!(
+        crate::summary_template::resolve_summary_template_path(project_root.path(), None).is_none()
+    );
+}

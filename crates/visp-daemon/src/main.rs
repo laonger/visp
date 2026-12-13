@@ -99,7 +99,6 @@ fn build_in_turn_compactor(
     config: &DaemonConfig,
     model_configs: &[LlmModelConfig],
     providers: &HashMap<String, Arc<dyn LlmProvider>>,
-    cwd: &Path,
 ) -> Option<Arc<dyn InTurnCompactor + Send + Sync>> {
     let session_config = default_llm_config(config, model_configs);
     let key = visp_config::resolve_model_key(None, &session_config, config);
@@ -111,23 +110,13 @@ fn build_in_turn_compactor(
         return None;
     };
 
-    let template_path = config
-        .compaction
-        .summary_template_path
-        .as_ref()
-        .map(|relative| cwd.join(relative));
-    let (template, warnings) = visp_config::SummaryTemplate::load(template_path.as_deref());
-    for warning in warnings {
-        tracing::warn!(%warning, "in-turn summary template fallback");
-    }
-
     let policy = visp_daemon::compactor::policy_from_section(&config.compaction);
     Some(Arc::new(
         visp_daemon::in_turn_compactor::DaemonInTurnCompactor::new(
             provider,
             &session_config,
             &policy,
-            template,
+            config.compaction.summary_template_path.clone(),
         ),
     ))
 }
@@ -634,7 +623,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         visp_daemon::turn_start_hook::DaemonTurnStartHook::new(Arc::new(config.clone())),
     ));
     // 回合内压缩执行器：与 TurnStartHook 相邻装配；未注入时 core 整体跳过。
-    if let Some(compactor) = build_in_turn_compactor(&config, &model_configs, &providers, &cwd) {
+    if let Some(compactor) = build_in_turn_compactor(&config, &model_configs, &providers) {
         orchestrator.set_in_turn_compactor(compactor);
     }
     tokio::spawn(async move {

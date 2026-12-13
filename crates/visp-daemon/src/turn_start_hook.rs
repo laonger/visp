@@ -12,12 +12,13 @@
 //! 由 [`maybe_compact_at_turn_start`] 内部吞掉并返回 [`TriggerOutcome::Failed`]。
 //! 子 agent（`AgentKind::Sub`）直接跳过，不参与压缩。
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
 use visp_agent::turn_start::TurnStartHook;
-use visp_config::{DaemonConfig, SummaryTemplate};
+use visp_config::{DaemonConfig, SummaryTemplate, load_summary_template};
 use visp_core::agent::{AgentEvent, AgentEventFrame, AgentKind, AgentLoopContext};
 use visp_core::bus::{BusEvent, EventPublisher};
 use visp_core::provider::LlmProvider;
@@ -105,6 +106,14 @@ impl DaemonTurnStartHook {
     pub fn new(config: Arc<DaemonConfig>) -> Self {
         Self { config }
     }
+
+    /// 按会话项目根取模板（P1-18）。
+    pub(crate) fn template_for(&self, project_root: &Path) -> (SummaryTemplate, Vec<String>) {
+        load_summary_template(
+            project_root,
+            self.config.compaction.summary_template_path.as_deref(),
+        )
+    }
 }
 
 #[async_trait]
@@ -152,14 +161,8 @@ impl TurnStartHook for DaemonTurnStartHook {
             }
         };
 
-        // 模板路径相对项目根（与会话 project_path 对齐，这里用工作目录）。
-        let template_path = self
-            .config
-            .compaction
-            .summary_template_path
-            .as_ref()
-            .map(|relative| ctx.working_dir.join(relative));
-        let (template, warnings) = SummaryTemplate::load(template_path.as_deref());
+        // 模板路径相对项目根（P1-18）：`ctx.working_dir` 即会话 project_path。
+        let (template, warnings) = self.template_for(&ctx.working_dir);
         for warning in warnings {
             tracing::warn!(
                 session_id = %ctx.session_id,

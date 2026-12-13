@@ -9,7 +9,7 @@
 //! [`crate::config::validate_compaction_section`] 一样以 `Vec<String>` 形式返回，
 //! 便于调用方统一写入日志通道。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -146,6 +146,28 @@ impl SummaryTemplate {
     pub fn version_tag(&self) -> String {
         self.version.clone()
     }
+}
+
+/// 按项目根解析摘要模板路径（P1-18）。
+///
+/// `relative` 为 `[compaction].summary_template_path` 原文：相对路径以
+/// `project_root` 为基准，绝对路径原样使用（`Path::join` 语义）；`None`
+/// 表示不覆盖，返回 `None`（使用内置模板）。
+pub fn resolve_summary_template_path(
+    project_root: &Path,
+    relative: Option<&str>,
+) -> Option<PathBuf> {
+    relative.map(|relative| project_root.join(relative))
+}
+
+/// 按项目根加载摘要模板：三处调用入口（回合起点、回合内、手动压缩）的
+/// 统一入口，先经 [`resolve_summary_template_path`] 解析再交给
+/// [`SummaryTemplate::load`]。
+pub fn load_summary_template(
+    project_root: &Path,
+    relative: Option<&str>,
+) -> (SummaryTemplate, Vec<String>) {
+    SummaryTemplate::load(resolve_summary_template_path(project_root, relative).as_deref())
 }
 
 /// 拆分 `=== system ===` / `=== user ===` 两段并去除首尾空白。
