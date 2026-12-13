@@ -137,8 +137,7 @@ pub struct CoderDaemonService {
     default_llm_config: LlmConfig,
     /// 完整 daemon 配置（visp_config 运行时函数使用）
     daemon_config: Arc<DaemonConfig>,
-    /// 上下文裁剪器
-    #[allow(dead_code)]
+    /// 上下文裁剪器（会话维度工厂）
     context_trimmer: Arc<dyn ContextTrimmer + Send + Sync>,
     /// MCP 服务器管理器
     mcp_manager: Arc<McpManager>,
@@ -182,7 +181,7 @@ impl CoderDaemonService {
         session_mgr: Arc<SessionManager>,
         #[allow(dead_code)] agent_config: AgentConfig,
         daemon_config: Arc<DaemonConfig>,
-        #[allow(dead_code)] context_trimmer: Arc<dyn ContextTrimmer + Send + Sync>,
+        context_trimmer: Arc<dyn ContextTrimmer + Send + Sync>,
         mcp_manager: Arc<McpManager>,
         available_models: Vec<String>,
         cancel_tx: mpsc::Sender<visp_agent::orchestrator::CancelSignal>,
@@ -510,6 +509,8 @@ impl CoderDaemon for CoderDaemonService {
         self.session_mgr
             .delete(&session_id)
             .map_err(|e| Status::internal(e.to_string()))?;
+        // 索引生命周期跟随会话：删除成功后丢弃该会话的剪裁状态（P0-2）。
+        self.context_trimmer.remove_session(&session_id);
         // 删除成功后发布会话级 `SessionEnd`（设计 §6.4）；终止态下跳过（幂等抑制）。
         if !self.is_shutting_down() {
             self.publish_session_deleted(&session_id);
@@ -1554,10 +1555,15 @@ pub fn spawn_pruning_recorder(
                             ..
                         } => {
                             let arguments = args_by_call
-                                .remove(&(frame.session_id, call_id))
+                                .remove(&(frame.session_id.clone(), call_id))
                                 .unwrap_or_default();
                             assembly.record_tool_result(
-                                message_id, &tool_name, &arguments, &content, is_error,
+                                &frame.session_id,
+                                message_id,
+                                &tool_name,
+                                &arguments,
+                                &content,
+                                is_error,
                             );
                         }
                         _ => {}

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::message::{Message, Role, estimate_message_tokens};
 
 /// 裁剪入参：一次性传入历史、占用账本与预算信息。
@@ -95,6 +97,17 @@ pub trait ContextTrimmer: Send + Sync {
     fn take_writebacks(&self) -> Vec<TrimWriteback> {
         Vec::new()
     }
+
+    /// 会话维度的裁剪器实例。
+    ///
+    /// 共享实例作为「工厂」注入时（如 daemon 的剪裁装配），返回该会话专属实例，
+    /// 使索引等可变状态按 session 隔离；默认返回 `None`，调用方复用共享实例。
+    fn session_trimmer(&self, _session_id: &str) -> Option<Arc<dyn ContextTrimmer + Send + Sync>> {
+        None
+    }
+
+    /// 会话结束时丢弃该会话的裁剪状态（默认无状态实现，无需清理）。
+    fn remove_session(&self, _session_id: &str) {}
 }
 
 /// 无操作裁剪器：直接返回原始历史，不进行任何裁剪。

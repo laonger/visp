@@ -433,13 +433,19 @@ impl SessionManager {
             .unwrap()
             .insert(id.to_string(), token.clone());
 
+        // 会话维度裁剪器：共享实例作为工厂时取该会话专属实例（索引按 session 隔离），
+        // 否则复用传入的共享实例。
+        let context_trimmer = context_trimmer
+            .session_trimmer(id)
+            .unwrap_or_else(|| Arc::clone(context_trimmer));
+
         let mut ctx = AgentLoopContext {
             session_id: id.to_string(),
             history: session.history,
             working_dir: session.project_path,
             config: session.config,
             cancel_token: token,
-            context_trimmer: Arc::clone(context_trimmer),
+            context_trimmer,
             global_tx,
             permission_rules,
             bash_confirm_mode,

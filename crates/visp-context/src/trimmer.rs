@@ -10,7 +10,7 @@
 //!
 //! 设计见 `docs/design/2026-12-10-context-pruning-design.md` §5.4。
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use visp_core::context::{ContextTrimmer, TrimContext, TrimWriteback};
 use visp_core::message::{Message, Role, estimate_message_tokens};
@@ -22,7 +22,7 @@ use crate::index::{ContextIndex, EntryId};
 /// 基于索引的剪裁器：优先以占位符替换过期工具输出，回收不足时回退到
 /// [`DefaultContextTrimmer`]（仅截断 + keep_head_and_tail）。
 pub struct PruningTrimmer {
-    index: ContextIndex,
+    index: Arc<ContextIndex>,
     engine: PruningEngine,
     fallback: DefaultContextTrimmer,
     /// 本次 `trim` 产生、待调用方回写 history 原件的占位符替换。
@@ -32,6 +32,11 @@ pub struct PruningTrimmer {
 impl PruningTrimmer {
     /// 使用默认兜底 trimmer 构造。
     pub fn new(index: ContextIndex, engine: PruningEngine) -> Self {
+        Self::from_shared(Arc::new(index), engine)
+    }
+
+    /// 与事件记录侧共享同一索引句柄的构造方式（per-session 装配使用）。
+    pub fn from_shared(index: Arc<ContextIndex>, engine: PruningEngine) -> Self {
         Self {
             index,
             engine,
@@ -47,7 +52,7 @@ impl PruningTrimmer {
         fallback: DefaultContextTrimmer,
     ) -> Self {
         Self {
-            index,
+            index: Arc::new(index),
             engine,
             fallback,
             writebacks: Mutex::new(Vec::new()),
@@ -56,7 +61,12 @@ impl PruningTrimmer {
 
     /// 关联的索引句柄。
     pub fn index(&self) -> &ContextIndex {
-        &self.index
+        self.index.as_ref()
+    }
+
+    /// 共享的索引句柄（事件记录侧与裁剪器共用同一实例）。
+    pub fn index_arc(&self) -> Arc<ContextIndex> {
+        Arc::clone(&self.index)
     }
 
     /// 收集实际生效的占位符替换，供调用方回写 history 原件（P0-1）。

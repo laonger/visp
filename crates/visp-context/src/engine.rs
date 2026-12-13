@@ -32,6 +32,7 @@ pub struct PruneReplacement {
 }
 
 /// 剪裁引擎参数。
+#[derive(Debug, Clone, Copy)]
 pub struct PruningEngine {
     /// 触发剪裁的额外安全余量（token）。
     pub safety_margin_tokens: u32,

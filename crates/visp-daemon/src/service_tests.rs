@@ -4677,7 +4677,11 @@ fn tool_result_frame(
 /// 等待记录器把索引条目数推进到 `n`（总线投递是异步的）。
 async fn wait_for_entries(assembly: &ContextTrimmerAssembly, n: usize) {
     for _ in 0..200 {
-        if assembly.index().map(|index| index.entries().len()) == Some(n) {
+        if assembly
+            .index_for_session("s-1")
+            .map(|index| index.entries().len())
+            == Some(n)
+        {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -4708,7 +4712,7 @@ async fn pruning_recorder_creates_tool_completed_entry() {
     )));
     wait_for_entries(&assembly, 1).await;
 
-    let entries = assembly.index().unwrap().entries();
+    let entries = assembly.index_for_session("s-1").unwrap().entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].message_id, 7);
     assert_eq!(entries[0].tool_name, "read_file");
@@ -4751,7 +4755,7 @@ async fn pruning_recorder_write_result_stales_read_entry() {
     )));
     wait_for_entries(&assembly, 2).await;
 
-    let index = assembly.index().unwrap();
+    let index = assembly.index_for_session("s-1").unwrap();
     assert_eq!(index.current_revision().0, 1, "成功写入应递增 revision");
     let read_entry = index
         .entries()
@@ -4771,7 +4775,10 @@ async fn pruning_recorder_disabled_is_noop() {
         spawn_pruning_recorder(&bus, assembly.clone()).is_none(),
         "enabled=false 不应订阅总线"
     );
-    assert!(assembly.index().is_none(), "enabled=false 不应创建索引");
+    assert!(
+        assembly.index_for_session("s-1").is_none(),
+        "enabled=false 不应创建索引"
+    );
 
     bus.publish(BusEvent::Frame(tool_request_frame(
         "c1",
@@ -4786,7 +4793,7 @@ async fn pruning_recorder_disabled_is_noop() {
         1,
     )));
     tokio::task::yield_now().await;
-    assert!(assembly.index().is_none());
+    assert!(assembly.index_for_session("s-1").is_none());
 }
 
 /// 4. 失败的 write_file 仍建 ToolCompleted，但不发 FileWritten（读取条目保持 Active）。
@@ -4824,7 +4831,7 @@ async fn pruning_recorder_failed_write_keeps_read_entry_active() {
     )));
     wait_for_entries(&assembly, 2).await;
 
-    let index = assembly.index().unwrap();
+    let index = assembly.index_for_session("s-1").unwrap();
     assert_eq!(index.current_revision().0, 0, "失败写不应递增 revision");
     let read_entry = index
         .entries()
