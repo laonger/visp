@@ -20,7 +20,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use visp_config::{LlmConfig, load_summary_template};
+use visp_config::{LlmConfig, SummaryTemplateCache};
 use visp_context::compaction::render_summary_prompt;
 use visp_core::compaction::{
     CompactionEcho, CompactionError, CompactionPolicy, InTurnCompactor, SummaryInput, TurnSummary,
@@ -36,8 +36,8 @@ use crate::compactor::{
 /// daemon 侧的回合内摘要执行器。
 ///
 /// 构造时固定 provider、摘要调用配置（含 `[compaction]` 的 model/provider
-/// 覆盖与 `temperature = 0`）、超时与模板路径；模板每次按会话项目根解析
-/// （P1-18），不持有其它可变状态。
+/// 覆盖与 `temperature = 0`）、超时与模板路径；模板按会话解析并缓存
+/// （P1-18 项目根基准、P2-22 会话生命周期内复用），不持有其它可变状态。
 pub struct DaemonInTurnCompactor {
     provider: Arc<dyn LlmProvider>,
     /// 摘要调用配置（已应用 `summary_model` / `summary_provider` 覆盖）。
@@ -47,6 +47,8 @@ pub struct DaemonInTurnCompactor {
     timeout_secs: u64,
     /// 配置里的模板相对路径（相对会话项目根）。
     summary_template_path: Option<String>,
+    /// 会话级模板缓存（可与回合起点钩子共享）。
+    templates: Arc<SummaryTemplateCache>,
     /// 摘要输出语言。
     language: String,
 }
@@ -59,11 +61,30 @@ impl DaemonInTurnCompactor {
         policy: &CompactionPolicy,
         summary_template_path: Option<String>,
     ) -> Self {
+        Self::with_template_cache(
+            provider,
+            session_config,
+            policy,
+            summary_template_path,
+            Arc::new(SummaryTemplateCache::new()),
+        )
+    }
+
+    /// 与 [`Self::new`] 相同，但复用外部模板缓存（daemon 装配时与钩子共享，
+    /// 保证同一会话的模板只加载一次、fallback warning 只出现一次）。
+    pub fn with_template_cache(
+        provider: Arc<dyn LlmProvider>,
+        session_config: &LlmConfig,
+        policy: &CompactionPolicy,
+        summary_template_path: Option<String>,
+        templates: Arc<SummaryTemplateCache>,
+    ) -> Self {
         Self {
             provider,
             call_config: summary_call_config(session_config, policy),
             timeout_secs: policy.timeout_secs,
             summary_template_path,
+            templates,
             language: SUMMARY_LANGUAGE.to_string(),
         }
     }
@@ -80,8 +101,11 @@ impl InTurnCompactor for DaemonInTurnCompactor {
         // `segment` 已由 core 的 `build_turn_summary_input` 序列化（含本回合
         // user 请求与上一份回合摘要）；`prev_turn_summary` 仍传入模板的
         // `{prev_summary}` 占位符，与回合起点压缩对 `prev_summary` 的处理一致。
-        let (template, warnings) =
-            load_summary_template(&request.project_root, self.summary_template_path.as_deref());
+        let (template, warnings) = self.templates.get_or_load(
+            &request.session_id,
+            &request.project_root,
+            self.summary_template_path.as_deref(),
+        );
         for warning in warnings {
             tracing::warn!(
                 session_id = %request.session_id,

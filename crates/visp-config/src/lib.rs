@@ -32,7 +32,7 @@ pub use skills::{
 };
 pub use summary_template::{
     DEFAULT_SUMMARY_TEMPLATE, DEFAULT_SUMMARY_TEMPLATE_VERSION, REQUIRED_PLACEHOLDERS,
-    SummaryTemplate, load_summary_template, resolve_summary_template_path,
+    SummaryTemplate, SummaryTemplateCache, load_summary_template, resolve_summary_template_path,
 };
 pub use trust::{HookTrustRecord, HookTrustStore, TrustError, TrustReason, TrustStatus, verify};
 

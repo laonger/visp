@@ -195,3 +195,72 @@ fn template_resolved_from_project_root() {
         crate::summary_template::resolve_summary_template_path(project_root.path(), None).is_none()
     );
 }
+
+// ── P2-22：模板按会话缓存 ────────────────────────────────────────────────
+
+#[test]
+fn template_cached_per_session() {
+    use crate::summary_template::SummaryTemplateCache;
+
+    let project_root = tempfile::TempDir::new().unwrap();
+    write_template(project_root.path(), "summary.md", "VERSION-ONE");
+    let cache = SummaryTemplateCache::new();
+
+    let (first, warnings) = cache.get_or_load("sess-1", project_root.path(), Some("summary.md"));
+    assert!(warnings.is_empty());
+    assert!(first.system.contains("VERSION-ONE"));
+
+    // 会话内改文件不生效：第二次命中缓存，不重新读盘。
+    write_template(project_root.path(), "summary.md", "VERSION-TWO");
+    let (second, warnings) = cache.get_or_load("sess-1", project_root.path(), Some("summary.md"));
+    assert!(warnings.is_empty(), "命中缓存不应重复返回 warning");
+    assert!(
+        second.system.contains("VERSION-ONE"),
+        "同一会话应复用首次加载的模板"
+    );
+
+    // 另一个会话独立加载：不是进程级单份缓存。
+    let (other, _) = cache.get_or_load("sess-2", project_root.path(), Some("summary.md"));
+    assert!(other.system.contains("VERSION-TWO"));
+}
+
+#[test]
+fn template_reloaded_when_session_restarts() {
+    use crate::summary_template::SummaryTemplateCache;
+
+    let project_root = tempfile::TempDir::new().unwrap();
+    write_template(project_root.path(), "summary.md", "VERSION-ONE");
+
+    let first_cache = SummaryTemplateCache::new();
+    let (first, _) = first_cache.get_or_load("sess-1", project_root.path(), Some("summary.md"));
+    assert!(first.system.contains("VERSION-ONE"));
+
+    // 重开会话 = 新缓存实例（daemon 重启 / 会话生命周期结束）：重新读盘。
+    write_template(project_root.path(), "summary.md", "VERSION-TWO");
+    let restarted = SummaryTemplateCache::new();
+    let (reloaded, _) = restarted.get_or_load("sess-1", project_root.path(), Some("summary.md"));
+    assert!(
+        reloaded.system.contains("VERSION-TWO"),
+        "会话重启后应重新加载当前模板"
+    );
+}
+
+#[test]
+fn broken_template_warns_once() {
+    use crate::summary_template::SummaryTemplateCache;
+
+    let project_root = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        project_root.path().join("broken.md"),
+        "not a valid template",
+    )
+    .unwrap();
+
+    let cache = SummaryTemplateCache::new();
+    let (first, warnings) = cache.get_or_load("sess-1", project_root.path(), Some("broken.md"));
+    assert_eq!(*first, SummaryTemplate::builtin(), "损坏模板应回退内置");
+    assert_eq!(warnings.len(), 1, "首次加载应报告一次 fallback warning");
+
+    let (_, warnings) = cache.get_or_load("sess-1", project_root.path(), Some("broken.md"));
+    assert!(warnings.is_empty(), "同一会话后续回合不得重复告警");
+}

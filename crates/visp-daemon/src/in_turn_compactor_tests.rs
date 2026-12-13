@@ -356,19 +356,64 @@ async fn in_turn_template_resolves_from_project_root() {
 }
 
 #[tokio::test]
+async fn in_turn_template_cached_per_session() {
+    let project_root = tempfile::TempDir::new().unwrap();
+    write_template(project_root.path(), "summary.md", "VERSION-ONE");
+    let provider = Arc::new(ScriptProvider::new(vec![
+        text_events("s1"),
+        text_events("s1-again"),
+        text_events("s2"),
+    ]));
+    let compactor = DaemonInTurnCompactor::new(
+        provider.clone(),
+        &session_config(),
+        &policy(),
+        Some("summary.md".into()),
+    );
+
+    let mut s1 = request();
+    s1.session_id = "sess-1".into();
+    s1.project_root = project_root.path().to_path_buf();
+    summarize_with_project_root(&compactor, s1.clone()).await;
+
+    // 会话内改模板不生效：第二次摘要仍用首次加载的模板。
+    write_template(project_root.path(), "summary.md", "VERSION-TWO");
+    summarize_with_project_root(&compactor, s1).await;
+
+    let s2 = TurnSummaryRequest {
+        session_id: "sess-2".into(),
+        project_root: project_root.path().to_path_buf(),
+        ..request()
+    };
+    summarize_with_project_root(&compactor, s2).await;
+
+    let requests = provider.requests();
+    assert!(requests[0].messages[0].content.contains("VERSION-ONE"));
+    assert!(
+        requests[1].messages[0].content.contains("VERSION-ONE"),
+        "同一会话应复用缓存模板"
+    );
+    assert!(
+        requests[2].messages[0].content.contains("VERSION-TWO"),
+        "新会话按自己的生命周期加载当前模板"
+    );
+}
+
+#[tokio::test]
 async fn template_path_helper_consistent_across_entries() {
     use crate::turn_start_hook::DaemonTurnStartHook;
-    use visp_config::{DaemonConfig, load_summary_template};
+    use visp_config::{DaemonConfig, SummaryTemplateCache, load_summary_template};
 
     let project_root = tempfile::TempDir::new().unwrap();
     write_template(project_root.path(), "summary.md", "SHARED-MARKER");
 
     let mut config = DaemonConfig::default();
     config.compaction.summary_template_path = Some("summary.md".into());
+    let cache = Arc::new(SummaryTemplateCache::new());
 
     // 入口 1：turn-start 钩子。
-    let hook = DaemonTurnStartHook::new(Arc::new(config.clone()));
-    let (hook_template, warnings) = hook.template_for(project_root.path());
+    let hook = DaemonTurnStartHook::with_template_cache(Arc::new(config.clone()), cache.clone());
+    let (hook_template, warnings) = hook.template_for("sess-1", project_root.path());
     assert!(warnings.is_empty());
     assert!(hook_template.system.contains("SHARED-MARKER"));
 
@@ -380,13 +425,14 @@ async fn template_path_helper_consistent_across_entries() {
     assert!(warnings.is_empty());
     assert_eq!(manual_template.version_tag(), hook_template.version_tag());
 
-    // 入口 3：in-turn 执行器。
+    // 入口 3：in-turn 执行器（与钩子共享缓存）。
     let provider = Arc::new(ScriptProvider::new(vec![text_events("summary")]));
-    let compactor = DaemonInTurnCompactor::new(
+    let compactor = DaemonInTurnCompactor::with_template_cache(
         provider.clone(),
         &session_config(),
         &policy(),
         config.compaction.summary_template_path.clone(),
+        cache,
     );
     let mut req = request();
     req.session_id = "sess-1".into();

@@ -9,7 +9,9 @@
 //! [`crate::config::validate_compaction_section`] 一样以 `Vec<String>` 形式返回，
 //! 便于调用方统一写入日志通道。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -168,6 +170,42 @@ pub fn load_summary_template(
     relative: Option<&str>,
 ) -> (SummaryTemplate, Vec<String>) {
     SummaryTemplate::load(resolve_summary_template_path(project_root, relative).as_deref())
+}
+
+/// 会话级摘要模板缓存（P2-22）。
+///
+/// 模板是配置资产：会话内首个回合加载一次后复用，运行中修改模板需重开
+/// 会话生效。缓存以会话 id 为键（不是进程级单份），多项目 daemon 下各会话
+/// 按各自项目根解析。仅首次加载返回 warnings，避免每回合重复告警。
+#[derive(Default)]
+pub struct SummaryTemplateCache {
+    templates: Mutex<HashMap<String, Arc<SummaryTemplate>>>,
+}
+
+impl SummaryTemplateCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 取会话模板；未命中时按项目根加载并缓存。
+    ///
+    /// 返回值中的 warnings 仅在真正读盘的那次调用非空，后续命中返回空列表。
+    pub fn get_or_load(
+        &self,
+        session_id: &str,
+        project_root: &Path,
+        relative: Option<&str>,
+    ) -> (Arc<SummaryTemplate>, Vec<String>) {
+        let mut templates = self.templates.lock().unwrap();
+        if let Some(template) = templates.get(session_id) {
+            return (Arc::clone(template), Vec::new());
+        }
+
+        let (template, warnings) = load_summary_template(project_root, relative);
+        let template = Arc::new(template);
+        templates.insert(session_id.to_string(), Arc::clone(&template));
+        (template, warnings)
+    }
 }
 
 /// 拆分 `=== system ===` / `=== user ===` 两段并去除首尾空白。

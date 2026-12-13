@@ -99,6 +99,7 @@ fn build_in_turn_compactor(
     config: &DaemonConfig,
     model_configs: &[LlmModelConfig],
     providers: &HashMap<String, Arc<dyn LlmProvider>>,
+    templates: Arc<visp_config::SummaryTemplateCache>,
 ) -> Option<Arc<dyn InTurnCompactor + Send + Sync>> {
     let session_config = default_llm_config(config, model_configs);
     let key = visp_config::resolve_model_key(None, &session_config, config);
@@ -112,11 +113,12 @@ fn build_in_turn_compactor(
 
     let policy = visp_daemon::compactor::policy_from_section(&config.compaction);
     Some(Arc::new(
-        visp_daemon::in_turn_compactor::DaemonInTurnCompactor::new(
+        visp_daemon::in_turn_compactor::DaemonInTurnCompactor::with_template_cache(
             provider,
             &session_config,
             &policy,
             config.compaction.summary_template_path.clone(),
+            templates,
         ),
     ))
 }
@@ -617,13 +619,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         providers.clone(),
         bus.clone(),
     );
+    // 摘要模板按会话缓存（P2-22）：钩子与回合内执行器共享，同一会话只读盘
+    // 一次、fallback warning 只出现一次；解析基准分别取会话项目根（P1-18）。
+    let summary_templates = Arc::new(visp_config::SummaryTemplateCache::new());
     // 回合起点自动压缩：注入 daemon 侧钩子（持有配置快照）。
     // 回合内摘要回显按回合写入 `AgentLoopContext.in_turn_echo`，不再有全局槽位。
     orchestrator.set_turn_start_hook(Arc::new(
-        visp_daemon::turn_start_hook::DaemonTurnStartHook::new(Arc::new(config.clone())),
+        visp_daemon::turn_start_hook::DaemonTurnStartHook::with_template_cache(
+            Arc::new(config.clone()),
+            summary_templates.clone(),
+        ),
     ));
     // 回合内压缩执行器：与 TurnStartHook 相邻装配；未注入时 core 整体跳过。
-    if let Some(compactor) = build_in_turn_compactor(&config, &model_configs, &providers) {
+    if let Some(compactor) =
+        build_in_turn_compactor(&config, &model_configs, &providers, summary_templates)
+    {
         orchestrator.set_in_turn_compactor(compactor);
     }
     tokio::spawn(async move {

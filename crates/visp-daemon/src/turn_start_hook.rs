@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use visp_agent::turn_start::TurnStartHook;
-use visp_config::{DaemonConfig, SummaryTemplate, load_summary_template};
+use visp_config::{DaemonConfig, SummaryTemplate, SummaryTemplateCache};
 use visp_core::agent::{AgentEvent, AgentEventFrame, AgentKind, AgentLoopContext};
 use visp_core::bus::{BusEvent, EventPublisher};
 use visp_core::provider::LlmProvider;
@@ -100,16 +100,32 @@ impl CompactionEcho for BusEcho {
 /// 才生效（与其他启动期配置一致）。
 pub struct DaemonTurnStartHook {
     config: Arc<DaemonConfig>,
+    /// 会话级模板缓存（P2-22）：与回合内执行器共享同一实例。
+    templates: Arc<SummaryTemplateCache>,
 }
 
 impl DaemonTurnStartHook {
     pub fn new(config: Arc<DaemonConfig>) -> Self {
-        Self { config }
+        Self::with_template_cache(config, Arc::new(SummaryTemplateCache::new()))
     }
 
-    /// 按会话项目根取模板（P1-18）。
-    pub(crate) fn template_for(&self, project_root: &Path) -> (SummaryTemplate, Vec<String>) {
-        load_summary_template(
+    /// 与 [`Self::new`] 相同，但复用外部模板缓存（daemon 装配时与回合内
+    /// 执行器共享，保证同一会话模板只加载一次）。
+    pub fn with_template_cache(
+        config: Arc<DaemonConfig>,
+        templates: Arc<SummaryTemplateCache>,
+    ) -> Self {
+        Self { config, templates }
+    }
+
+    /// 按会话项目根取模板（P1-18），命中缓存时不重复读盘（P2-22）。
+    pub(crate) fn template_for(
+        &self,
+        session_id: &str,
+        project_root: &Path,
+    ) -> (Arc<SummaryTemplate>, Vec<String>) {
+        self.templates.get_or_load(
+            session_id,
             project_root,
             self.config.compaction.summary_template_path.as_deref(),
         )
@@ -161,8 +177,9 @@ impl TurnStartHook for DaemonTurnStartHook {
             }
         };
 
-        // 模板路径相对项目根（P1-18）：`ctx.working_dir` 即会话 project_path。
-        let (template, warnings) = self.template_for(&ctx.working_dir);
+        // 模板路径相对项目根（P1-18）：`ctx.working_dir` 即会话 project_path；
+        // 模板按会话缓存（P2-22），首个回合读盘，后续回合命中缓存。
+        let (template, warnings) = self.template_for(&ctx.session_id, &ctx.working_dir);
         for warning in warnings {
             tracing::warn!(
                 session_id = %ctx.session_id,
@@ -187,7 +204,7 @@ impl TurnStartHook for DaemonTurnStartHook {
             ctx,
             provider.as_ref(),
             &sessions,
-            &template,
+            template.as_ref(),
             system_tokens,
             compaction_guard(),
             echo.as_ref().map(|echo| echo as &dyn CompactionEcho),
