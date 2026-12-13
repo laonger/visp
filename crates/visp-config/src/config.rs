@@ -695,6 +695,37 @@ fn merge_compaction_section(global: &mut CompactionSection, project: &Compaction
     if let Some(ref summary_template_path) = project.summary_template_path {
         global.summary_template_path = Some(summary_template_path.clone());
     }
+    if let Some(ref in_turn) = project.in_turn {
+        merge_in_turn_section(&mut global.in_turn, in_turn);
+    }
+}
+
+/// 将项目级 `[compaction.in_turn]` 逐字段合并到全局子段。
+fn merge_in_turn_section(global: &mut InTurnSection, project: &InTurnOverrides) {
+    if let Some(enabled) = project.enabled {
+        global.enabled = enabled;
+    }
+    if let Some(apply_to_sub_agents) = project.apply_to_sub_agents {
+        global.apply_to_sub_agents = apply_to_sub_agents;
+    }
+    if let Some(trigger_ratio) = project.trigger_ratio {
+        global.trigger_ratio = trigger_ratio;
+    }
+    if let Some(min_iteration) = project.min_iteration {
+        global.min_iteration = min_iteration;
+    }
+    if let Some(keep_recent_iterations) = project.keep_recent_iterations {
+        global.keep_recent_iterations = keep_recent_iterations;
+    }
+    if let Some(max_per_turn) = project.max_per_turn {
+        global.max_per_turn = max_per_turn;
+    }
+    if let Some(max_summary_tokens) = project.max_summary_tokens {
+        global.max_summary_tokens = max_summary_tokens;
+    }
+    if let Some(failure_cooldown_iterations) = project.failure_cooldown_iterations {
+        global.failure_cooldown_iterations = failure_cooldown_iterations;
+    }
 }
 
 /// 项目级 [compaction] 的局部覆盖（Option 用于区分「未声明」与「声明为默认值」）。
@@ -725,6 +756,30 @@ struct CompactionOverrides {
     summary_max_context_tokens: Option<u64>,
     #[serde(default)]
     summary_template_path: Option<String>,
+    /// 项目级 `[compaction.in_turn]` 子段覆盖（P1-7）。
+    #[serde(default)]
+    in_turn: Option<InTurnOverrides>,
+}
+
+/// 项目级 `[compaction.in_turn]` 的局部覆盖（逐字段合并，未写字段保留全局值）。
+#[derive(Debug, Default, Deserialize)]
+struct InTurnOverrides {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    apply_to_sub_agents: Option<bool>,
+    #[serde(default)]
+    trigger_ratio: Option<f32>,
+    #[serde(default)]
+    min_iteration: Option<u32>,
+    #[serde(default)]
+    keep_recent_iterations: Option<u32>,
+    #[serde(default)]
+    max_per_turn: Option<u32>,
+    #[serde(default)]
+    max_summary_tokens: Option<u32>,
+    #[serde(default)]
+    failure_cooldown_iterations: Option<u32>,
 }
 
 /// 从项目配置文件中提取显式声明的 [compaction] 字段。
@@ -5782,6 +5837,46 @@ mod tests_compaction {
             config.compaction.keep_recent_turns,
             default_compaction_keep_recent_turns(),
             "回退默认值后仍应沿用全局配置的默认值"
+        );
+    }
+
+    #[test]
+    fn project_level_in_turn_disable_works() {
+        // 项目级 [compaction.in_turn] enabled=false 必须真正关闭 in-turn（P1-7）。
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "[compaction.in_turn]\nenabled = false").unwrap();
+
+        let mut global = CompactionSection::default();
+        assert!(global.in_turn.enabled, "全局缺省应开启");
+        let overrides = compaction_overrides(file.path()).expect("项目声明了 [compaction]");
+        merge_compaction_section(&mut global, &overrides);
+
+        assert!(!global.in_turn.enabled, "项目级 enabled=false 应生效");
+    }
+
+    #[test]
+    fn project_fields_merge_individually() {
+        // in_turn 各字段逐字段覆盖：只写 max_per_turn 时其余字段保留全局值。
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "[compaction.in_turn]\nmax_per_turn = 5").unwrap();
+
+        let mut global = CompactionSection {
+            in_turn: InTurnSection {
+                trigger_ratio: 0.9,
+                min_iteration: 7,
+                ..InTurnSection::default()
+            },
+            ..CompactionSection::default()
+        };
+        let overrides = compaction_overrides(file.path()).expect("项目声明了 [compaction]");
+        merge_compaction_section(&mut global, &overrides);
+
+        assert_eq!(global.in_turn.max_per_turn, 5);
+        assert_eq!(global.in_turn.trigger_ratio, 0.9, "未写字段保留全局值");
+        assert_eq!(global.in_turn.min_iteration, 7, "未写字段保留全局值");
+        assert_eq!(
+            global.in_turn.failure_cooldown_iterations,
+            InTurnSection::default().failure_cooldown_iterations
         );
     }
 
