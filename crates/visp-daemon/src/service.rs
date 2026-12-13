@@ -789,7 +789,11 @@ impl CoderDaemon for CoderDaemonService {
                             Ok(session) => session
                                 .history
                                 .iter()
-                                .filter(|m| m.role == Role::User)
+                                .filter(|m| {
+                                    m.role == Role::User
+                                        && !m.skip_context
+                                        && !m.content.trim().is_empty()
+                                })
                                 .map(|m| m.content.clone())
                                 .collect(),
                             Err(_) => vec![],
@@ -2253,11 +2257,11 @@ async fn replay_session_history_from(
     let session_id = session.id.clone();
     let agent_name = session.agent_name.clone();
 
-    // 收集所有 Role::User 消息作为 user_inputs
+    // 收集所有 Role::User 消息作为 user_inputs（排除 skip_context 与空白内容）
     let user_inputs: Vec<String> = session
         .history
         .iter()
-        .filter(|m| m.role == Role::User)
+        .filter(|m| m.role == Role::User && !m.skip_context && !m.content.trim().is_empty())
         .map(|m| m.content.clone())
         .collect();
 

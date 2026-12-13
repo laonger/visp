@@ -279,6 +279,23 @@ fn test_tool_calls_json_v1_fallback() {
 }
 
 #[test]
+fn last_user_message_skips_skip_context() {
+    let conn = setup();
+    insert_session(&conn, "ses-last-skip");
+
+    MessageRepo::insert(&conn, "ses-last-skip", &Message::user("real question")).unwrap();
+    // /compact 摘要指令以 skip_context=true 落库，不应被当成用户最后一句话。
+    let summary = Message {
+        skip_context: true,
+        ..Message::user("summarize the conversation")
+    };
+    MessageRepo::insert(&conn, "ses-last-skip", &summary).unwrap();
+
+    let last = MessageRepo::get_last_user_message(&conn, "ses-last-skip").unwrap();
+    assert_eq!(last, Some("real question".to_string()));
+}
+
+#[test]
 fn test_get_last_user_message() {
     let conn = setup();
     insert_session(&conn, "ses-last-msg");

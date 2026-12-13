@@ -1488,7 +1488,7 @@ async fn simulate_join_session(
     };
     let user_inputs: Vec<String> = history
         .iter()
-        .filter(|m| m.role == Role::User)
+        .filter(|m| m.role == Role::User && !m.skip_context && !m.content.trim().is_empty())
         .map(|m| m.content.clone())
         .collect();
     {
@@ -1845,6 +1845,43 @@ async fn test_join_session_soft_limit_warning_emitted_to_main() {
         warning_found,
         "should emit warning TextDelta when >50 descendants"
     );
+}
+
+#[tokio::test]
+async fn user_inputs_excludes_skip_context() {
+    let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = mgr.create(Path::new("/tmp"), LlmConfig::default()).unwrap();
+    let sid = session.id.clone();
+    mgr.append_message(&sid, Message::user("real question"))
+        .unwrap();
+    // /compact 摘要提示词：skip_context=true，不得进入输入历史。
+    mgr.append_message(
+        &sid,
+        Message {
+            skip_context: true,
+            ..Message::user("summarize the conversation")
+        },
+    )
+    .unwrap();
+    // 空白用户消息也不应进入输入历史。
+    mgr.append_message(&sid, Message::user("   ")).unwrap();
+    mgr.append_message(&sid, Message::assistant("answer"))
+        .unwrap();
+
+    let (tx, mut rx) = mpsc::channel(16);
+    simulate_join_session(&mgr, &tx, &sid).await;
+
+    let f1 = rx.recv().await.unwrap().unwrap();
+    match f1.payload {
+        Some(proto::server_message::Payload::StatusUpdate(ref s)) => {
+            assert_eq!(
+                s.user_inputs,
+                vec!["real question"],
+                "user_inputs 应排除 skip_context 与空白内容"
+            );
+        }
+        _ => panic!("frame 0 should be StatusUpdate"),
+    }
 }
 
 #[tokio::test]

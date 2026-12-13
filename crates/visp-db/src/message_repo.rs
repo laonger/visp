@@ -240,7 +240,7 @@ impl MessageRepo {
     /// 获取某个 session 的最后一条用户消息内容（截断到 80 字符）
     pub fn get_last_user_message(conn: &Connection, session_id: &str) -> Result<Option<String>> {
         let mut stmt = conn.prepare(
-            "SELECT content FROM message WHERE session_id = ?1 AND role = 'user' ORDER BY id DESC LIMIT 1",
+            "SELECT content FROM message WHERE session_id = ?1 AND role = 'user' AND skip_context = 0 ORDER BY id DESC LIMIT 1",
         )?;
         let result: Option<String> = stmt
             .query_row(params![session_id], |row| row.get(0))
