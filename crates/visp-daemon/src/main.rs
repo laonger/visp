@@ -567,6 +567,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if config.storage.driver == "sqlite" {
         match visp_db::SqliteSessionStore::open(&config.storage.path) {
             Ok(store) => {
+                // 8.7.6a. 启动刷新存量主会话的 system prompt 模板（设计
+                // 2026-12-13 §3.2）：必须在 from_config move 掉 store 之前、
+                // 同步执行；先刷新后捕获，保证快照与存量会话同周期口径一致。
+                // 失败仅告警，不阻塞启动（与快照旁路语义一致）。
+                match store.refresh_system_prompt_templates(&cwd) {
+                    Ok(report) => {
+                        tracing::debug!(
+                            scanned = report.scanned,
+                            refreshed = report.refreshed,
+                            skipped = report.skipped,
+                            "refreshed system prompt templates for existing sessions"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "skip system prompt template refresh on startup");
+                    }
+                }
                 let llm = default_llm_config(&config, &model_configs);
                 let provider =
                     visp_daemon::prompt_snapshot::resolve_snapshot_provider(&config, &llm);
