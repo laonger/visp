@@ -100,6 +100,7 @@ async fn test_call_llm_with_retry_cancels_during_sleep() {
         turn_start_index: 0,
         turn_fold_state: crate::compaction::TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -193,6 +194,7 @@ async fn test_call_llm_with_retry_503_succeeds_after_retries() {
         turn_start_index: 0,
         turn_fold_state: crate::compaction::TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -243,6 +245,7 @@ async fn test_call_llm_with_retry_emits_retry_event() {
         turn_start_index: 0,
         turn_fold_state: crate::compaction::TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 5,
@@ -295,6 +298,7 @@ async fn test_call_llm_with_retry_503_exhausted() {
         turn_start_index: 0,
         turn_fold_state: crate::compaction::TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     };
     let cfg = AgentConfig {
         llm_retry_attempts: 3,

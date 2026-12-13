@@ -518,11 +518,15 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
         target_tokens: ctx.compaction.in_turn.max_summary_tokens,
     };
 
-    // 执行器 Arc 先克隆出来：await 期间不再借用 ctx 内部数据。
+    // 执行器与回显 Arc 先克隆出来：await 期间不再借用 ctx 内部数据。
     let Some(compactor) = ctx.in_turn_compactor.clone() else {
         return false;
     };
-    let summary = match compactor.summarize(request, &ctx.cancel_token).await {
+    let echo = ctx.in_turn_echo.clone();
+    let summary = match compactor
+        .summarize(request, &ctx.cancel_token, echo.as_deref())
+        .await
+    {
         Ok(summary) => summary,
         Err(err) => {
             if ctx.cancel_token.is_cancelled()

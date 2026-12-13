@@ -484,6 +484,11 @@ pub struct AgentLoopContext {
     pub turn_fold_state: TurnFoldState,
     /// 回合内摘要执行器（daemon 注入；`None` = 回合内压缩整体跳过）。
     pub in_turn_compactor: Option<Arc<dyn InTurnCompactor + Send + Sync>>,
+    /// 本回合的压缩回显出口（daemon 钩子每回合注入；`None` = 不回显）。
+    ///
+    /// 按会话/回合维度挂在上下文上，随 `ctx` 在本回合结束时一并释放；不存
+    /// 在任何跨会话共享槽位，因此并发回合之间不会互相覆盖或串流。
+    pub in_turn_echo: Option<Arc<dyn crate::compaction::CompactionEcho>>,
 }
 
 impl AgentLoopContext {

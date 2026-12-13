@@ -5,9 +5,9 @@
 use super::*;
 use crate::agent::{AgentKind, AgentLoopContext};
 use crate::compaction::{
-    CompactionError, InTurnCompactor, InTurnPolicy, InTurnTriggerInput, TURN_SUMMARY_PREFIX,
-    TurnFold, TurnFoldState, TurnSummary, TurnSummaryRequest, deduct_ledger,
-    evaluate_in_turn_trigger, guards_allow, occupied_tokens,
+    CompactionEcho, CompactionError, EchoTranscript, InTurnCompactor, InTurnPolicy,
+    InTurnTriggerInput, TURN_SUMMARY_PREFIX, TurnFold, TurnFoldState, TurnSummary,
+    TurnSummaryRequest, deduct_ledger, evaluate_in_turn_trigger, guards_allow, occupied_tokens,
 };
 use crate::context::NoopTrimmer;
 use crate::message::{Message, Role, ToolCallRequest};
@@ -50,6 +50,7 @@ pub(super) fn test_ctx(history: Vec<Message>) -> AgentLoopContext {
         turn_start_index: 0,
         turn_fold_state: TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     }
 }
 
@@ -185,6 +186,7 @@ impl InTurnCompactor for RecordingCompactor {
         &self,
         request: TurnSummaryRequest,
         cancel: &CancellationToken,
+        _echo: Option<&dyn CompactionEcho>,
     ) -> Result<TurnSummary, CompactionError> {
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request);
@@ -649,4 +651,118 @@ async fn can_retrigger_after_deduction() {
     // max_per_turn 用尽后不再触发（即使占用仍越线）。
     assert!(!maybe_compact_in_turn(&mut ctx, 5, "sess-in-turn").await);
     assert_eq!(compactor.calls(), 2);
+}
+
+// ── 3d：回显出口按会话上下文携带（P0-3）──────────────────────────────────────
+
+#[derive(Default)]
+struct EchoRecorder {
+    deltas: StdMutex<Vec<String>>,
+    finished: StdMutex<bool>,
+}
+
+#[async_trait::async_trait]
+impl CompactionEcho for EchoRecorder {
+    async fn system(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn user(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn assistant_delta(&self, text: &str) -> Result<(), String> {
+        self.deltas.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+
+    async fn finish_assistant(&self) -> Result<(), String> {
+        *self.finished.lock().unwrap() = true;
+        Ok(())
+    }
+
+    fn transcript(&self) -> EchoTranscript {
+        EchoTranscript::default()
+    }
+}
+
+/// 把本回合 user 请求写进收到的 echo，并延迟写回以强制并发交错。
+struct EchoingCompactor;
+
+#[async_trait::async_trait]
+impl InTurnCompactor for EchoingCompactor {
+    async fn summarize(
+        &self,
+        request: TurnSummaryRequest,
+        _cancel: &CancellationToken,
+        echo: Option<&dyn CompactionEcho>,
+    ) -> Result<TurnSummary, CompactionError> {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        if let Some(echo) = echo {
+            echo.assistant_delta(&request.turn_user_request)
+                .await
+                .unwrap();
+            echo.finish_assistant().await.unwrap();
+        }
+        Ok(TurnSummary {
+            text: format!("S-{}", request.turn_user_request),
+            input_tokens: 1,
+            output_tokens: 1,
+        })
+    }
+}
+
+fn ctx_with_echo(session: &str, user_request: &str) -> (AgentLoopContext, StdArc<EchoRecorder>) {
+    let mut history = turn_history(4, 2_000);
+    history[0].content = user_request.to_string();
+    let mut ctx = test_ctx(history);
+    ctx.session_id = session.to_string();
+    enable_in_turn(&mut ctx);
+    let echo = StdArc::new(EchoRecorder::default());
+    ctx.in_turn_echo = Some(echo.clone());
+    let compactor: StdArc<dyn InTurnCompactor + Send + Sync> = StdArc::new(EchoingCompactor);
+    ctx.in_turn_compactor = Some(compactor);
+    (ctx, echo)
+}
+
+#[tokio::test]
+async fn echo_slots_isolated_between_sessions() {
+    let (mut ctx_a, echo_a) = ctx_with_echo("sess-a", "SESSION-A");
+    let (mut ctx_b, echo_b) = ctx_with_echo("sess-b", "SESSION-B");
+
+    let (folded_a, folded_b) = tokio::join!(
+        maybe_compact_in_turn(&mut ctx_a, 3, "sess-a"),
+        maybe_compact_in_turn(&mut ctx_b, 3, "sess-b"),
+    );
+
+    assert!(folded_a && folded_b, "两个会话都应完成回合内折叠");
+    assert_eq!(
+        echo_a.deltas.lock().unwrap().as_slice(),
+        ["SESSION-A"],
+        "A 的回显只能收到 A 会话的摘要流"
+    );
+    assert_eq!(
+        echo_b.deltas.lock().unwrap().as_slice(),
+        ["SESSION-B"],
+        "B 的回显只能收到 B 会话的摘要流"
+    );
+    assert!(*echo_a.finished.lock().unwrap(), "A 的摘要块应正常收束");
+    assert!(*echo_b.finished.lock().unwrap(), "B 的摘要块应正常收束");
+}
+
+#[tokio::test]
+async fn slot_cleaned_after_turn() {
+    let (mut ctx, echo) = ctx_with_echo("sess-a", "SESSION-A");
+    let weak = StdArc::downgrade(&echo);
+    drop(echo);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-a").await);
+    assert!(weak.upgrade().is_some(), "回合进行中 ctx 持有 echo");
+
+    // 回合结束 = ctx 栈展开：echo 由所有权释放，无需显式清理。
+    drop(ctx);
+    assert!(
+        weak.upgrade().is_none(),
+        "回合结束后不得残留 echo（无泄漏）"
+    );
 }

@@ -38,42 +38,11 @@ pub const SUMMARY_LANGUAGE: &str = "中文";
 /// 压缩回显 system 段的首行标题（`TextDelta` 帧内使用，便于对话区识别）。
 pub const SUMMARY_SYSTEM_ECHO_TITLE: &str = "── 摘要请求 · system ──";
 
-/// 一次压缩回显的三段原始文本（不含展示标题）。
-///
-/// 供调用方在压缩成功后落库（`skip_context = true`，仅用于回放）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EchoTranscript {
-    pub system: String,
-    pub user: String,
-    pub assistant: String,
-}
+/// 一次压缩回显的三段原始文本（定义在 `visp-core`，core / daemon 共用）。
+pub use visp_core::compaction::EchoTranscript;
 
-/// 压缩回显出口：把摘要请求的 system / user / assistant 内容发到会话流。
-///
-/// 失败（返回 `Err`）只记录日志，**绝不**阻断压缩；调用方自行决定具体帧通道
-/// （自动压缩走事件总线，手动 `/compact` 走 Chat 流 response_tx）。
-#[async_trait::async_trait]
-pub trait CompactionEcho: Send + Sync {
-    async fn system(&self, text: &str) -> Result<(), String>;
-    async fn user(&self, text: &str) -> Result<(), String>;
-    async fn assistant_delta(&self, text: &str) -> Result<(), String>;
-    /// assistant 摘要流结束：显示层可借此收束当前 assistant 块。
-    ///
-    /// 默认不做事；自动压缩实现会用一条**空** `UserMessage` 帧触发 TUI
-    /// `flush_streaming`，避免摘要正文与本回合后续回复合并成同一块。
-    /// 该帧不落库、不参与回放。
-    async fn finish_assistant(&self) -> Result<(), String> {
-        Ok(())
-    }
-    /// 已回显的三段文本快照（system/user 原文 + assistant 拼接正文）。
-    fn transcript(&self) -> EchoTranscript;
-    /// 一行 transient 状态（如「正在自动压缩…」）。
-    ///
-    /// 默认不做事：手动 `/compact` 等路径已有自己的状态行。
-    async fn status(&self, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
+/// 压缩回显出口（定义在 `visp-core`；daemon 侧实现负责具体帧通道）。
+pub use visp_core::compaction::CompactionEcho;
 
 /// 发送失败只记 debug，不影响压缩主流程。
 pub(crate) fn log_echo_error(label: &str, result: Result<(), String>) {

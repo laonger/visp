@@ -11,11 +11,11 @@
 //!   长度验收，与回合起点压缩语义一致）；
 //! - 内置摘要模板 `DEFAULT_SUMMARY_TEMPLATE`（经 `SummaryTemplate` 加载）。
 //!
-//! 回显：回合内摘要与回合起点压缩一致，摘要流推送到 TUI。echo 由
-//! [`crate::turn_start_hook`] 每回合填入共享槽位（[`InTurnEchoSlot`]），执行器
-//! 调用时读出并透传给 [`summarize_with_retry`]；失败路径已经流出的文本不回收。
+//! 回显：回合内摘要与回合起点压缩一致，摘要流推送到 TUI。echo 由核心按回合
+//! 显式传入（来自 `AgentLoopContext.in_turn_echo`），执行器原样透传给
+//! [`summarize_with_retry`]；失败路径已经流出的文本不回收。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
@@ -23,26 +23,15 @@ use tokio_util::sync::CancellationToken;
 use visp_config::{LlmConfig, SummaryTemplate};
 use visp_context::compaction::render_summary_prompt;
 use visp_core::compaction::{
-    CompactionError, CompactionPolicy, InTurnCompactor, SummaryInput, TurnSummary,
+    CompactionEcho, CompactionError, CompactionPolicy, InTurnCompactor, SummaryInput, TurnSummary,
     TurnSummaryRequest,
 };
 use visp_core::message::Message;
 use visp_core::provider::LlmProvider;
 
 use crate::compactor::{
-    CompactionEcho, SUMMARY_LANGUAGE, log_echo_error, summarize_with_retry, summary_call_config,
+    SUMMARY_LANGUAGE, log_echo_error, summarize_with_retry, summary_call_config,
 };
-
-/// 回合内摘要回显槽位：由 turn-start 钩子每回合写入当前回合的 echo。
-///
-/// 钩子与执行器装配期互不知晓对方，通过该共享槽位解耦：钩子持有写入端，
-/// 执行器持有同一 `Arc` 的读取端。槽位内的 echo 只在单个回合内有效。
-pub type InTurnEchoSlot = Arc<Mutex<Option<Arc<dyn CompactionEcho>>>>;
-
-/// 创建空槽位（装配期由 daemon 各注入点共享同一个 `Arc`）。
-pub fn new_echo_slot() -> InTurnEchoSlot {
-    Arc::new(Mutex::new(None))
-}
 
 /// daemon 侧的回合内摘要执行器。
 ///
@@ -59,8 +48,6 @@ pub struct DaemonInTurnCompactor {
     template: SummaryTemplate,
     /// 摘要输出语言。
     language: String,
-    /// 当前回合的回显出口（由 turn-start 钩子写入）。
-    echo_slot: InTurnEchoSlot,
 }
 
 impl DaemonInTurnCompactor {
@@ -70,7 +57,6 @@ impl DaemonInTurnCompactor {
         session_config: &LlmConfig,
         policy: &CompactionPolicy,
         template: SummaryTemplate,
-        echo_slot: InTurnEchoSlot,
     ) -> Self {
         Self {
             provider,
@@ -78,7 +64,6 @@ impl DaemonInTurnCompactor {
             timeout_secs: policy.timeout_secs,
             template,
             language: SUMMARY_LANGUAGE.to_string(),
-            echo_slot,
         }
     }
 }
@@ -89,6 +74,7 @@ impl InTurnCompactor for DaemonInTurnCompactor {
         &self,
         request: TurnSummaryRequest,
         cancel: &CancellationToken,
+        echo: Option<&dyn CompactionEcho>,
     ) -> Result<TurnSummary, CompactionError> {
         // `segment` 已由 core 的 `build_turn_summary_input` 序列化（含本回合
         // user 请求与上一份回合摘要）；`prev_turn_summary` 仍传入模板的
@@ -109,9 +95,7 @@ impl InTurnCompactor for DaemonInTurnCompactor {
         .map_err(|error| CompactionError::Template(error.to_string()))?;
 
         let messages = [Message::system(prompt.system), Message::user(prompt.user)];
-        // 读出本回合 echo（clone 后立即释放锁，避免跨 await 持锁）。
-        let echo = self.echo_slot.lock().unwrap().clone();
-        if let Some(echo) = echo.as_ref() {
+        if let Some(echo) = echo {
             log_echo_error("status", echo.status("正在折叠本回合上下文…").await);
         }
         let (text, input_tokens, output_tokens) = summarize_with_retry(
@@ -120,7 +104,7 @@ impl InTurnCompactor for DaemonInTurnCompactor {
             &self.call_config,
             cancel,
             self.timeout_secs,
-            echo.as_deref(),
+            echo,
         )
         .await?;
 

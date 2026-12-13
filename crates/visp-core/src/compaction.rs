@@ -246,19 +246,60 @@ pub struct TurnSummary {
     pub output_tokens: u64,
 }
 
+/// 一次压缩回显的三段原始文本（不含展示标题）。
+///
+/// 供调用方在压缩成功后落库（`skip_context = true`，仅用于回放）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EchoTranscript {
+    pub system: String,
+    pub user: String,
+    pub assistant: String,
+}
+
+/// 压缩回显出口：把摘要请求的 system / user / assistant 内容发到会话流。
+///
+/// 失败（返回 `Err`）只记录日志，**绝不**阻断压缩；调用方自行决定具体帧通道
+/// （自动压缩走事件总线，手动 `/compact` 走 Chat 流 response_tx）。
+#[async_trait]
+pub trait CompactionEcho: Send + Sync {
+    async fn system(&self, text: &str) -> Result<(), String>;
+    async fn user(&self, text: &str) -> Result<(), String>;
+    async fn assistant_delta(&self, text: &str) -> Result<(), String>;
+    /// assistant 摘要流结束：显示层可借此收束当前 assistant 块。
+    ///
+    /// 默认不做事；自动压缩实现会用一条**空** `UserMessage` 帧触发 TUI
+    /// `flush_streaming`，避免摘要正文与本回合后续回复合并成同一块。
+    /// 该帧不落库、不参与回放。
+    async fn finish_assistant(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// 已回显的三段文本快照（system/user 原文 + assistant 拼接正文）。
+    fn transcript(&self) -> EchoTranscript;
+    /// 一行 transient 状态（如「正在自动压缩…」）。
+    ///
+    /// 默认不做事：手动 `/compact` 等路径已有自己的状态行。
+    async fn status(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// 回合内摘要执行器接口（visp-core 定义、daemon 实现注入）。
 ///
 /// 约束：非流式、`temperature = 0`、不注入工具与项目规则；空闲超时复用
 /// `[compaction] timeout_secs`（距上一个流事件超过该秒数即失败，`0` = 不设
 /// 超时）；取消经 `cancel` 令牌传递，取消即失败返回。
 /// 任何失败由调用方决定放弃本次折叠，不重试烧钱。
+///
+/// 回显出口由调用方按回合显式传入（`echo`）：它随本回合上下文存活，回合
+/// 结束即随栈展开释放，不存在跨会话共享或残留清理问题。
 #[async_trait]
 pub trait InTurnCompactor: Send + Sync {
-    /// 生成回合段摘要。
+    /// 生成回合段摘要；`echo` 为本回合的回显出口（`None` = 不回显）。
     async fn summarize(
         &self,
         request: TurnSummaryRequest,
         cancel: &CancellationToken,
+        echo: Option<&dyn CompactionEcho>,
     ) -> Result<TurnSummary, CompactionError>;
 }
 

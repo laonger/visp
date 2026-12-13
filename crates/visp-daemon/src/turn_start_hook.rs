@@ -29,7 +29,6 @@ use crate::compactor::{
     CompactionEcho, EchoTranscript, SUMMARY_SYSTEM_ECHO_TITLE, compaction_guard,
     policy_from_section,
 };
-use crate::in_turn_compactor::InTurnEchoSlot;
 use crate::prompt_snapshot::snapshot_estimated_tokens;
 
 /// 自动压缩回显出口：发布到事件总线（仅显示域）。
@@ -100,17 +99,11 @@ impl CompactionEcho for BusEcho {
 /// 才生效（与其他启动期配置一致）。
 pub struct DaemonTurnStartHook {
     config: Arc<DaemonConfig>,
-    /// 回合内摘要回显槽位：每回合在此填入当前回合的 echo，
-    /// 供 [`crate::in_turn_compactor::DaemonInTurnCompactor`] 读取。
-    in_turn_echo: InTurnEchoSlot,
 }
 
 impl DaemonTurnStartHook {
-    pub fn new(config: Arc<DaemonConfig>, in_turn_echo: InTurnEchoSlot) -> Self {
-        Self {
-            config,
-            in_turn_echo,
-        }
+    pub fn new(config: Arc<DaemonConfig>) -> Self {
+        Self { config }
     }
 }
 
@@ -122,9 +115,10 @@ impl TurnStartHook for DaemonTurnStartHook {
         // 主开关关闭时 `policy_from_section` 会把 `in_turn.enabled` 一并关掉。
         ctx.compaction = policy_from_section(&self.config.compaction);
 
-        // 回合内摘要回显：在早退分支之前设置，使主/子 agent 的回合内折叠
-        // 都能把摘要流推给 TUI（无事件总线时清空槽位）。
-        let echo: Option<Arc<dyn CompactionEcho>> =
+        // 回合内摘要回显：在早退分支之前写入本回合上下文，使主/子 agent 的
+        // 回合内折叠都能把摘要流推给 TUI（无事件总线时保持 `None`）。echo 随
+        // `ctx` 在本回合结束时一并释放，不跨会话共享。
+        ctx.in_turn_echo =
             ctx.event_publisher
                 .clone()
                 .map(|publisher| -> Arc<dyn CompactionEcho> {
@@ -134,7 +128,6 @@ impl TurnStartHook for DaemonTurnStartHook {
                         transcript: Mutex::new(EchoTranscript::default()),
                     })
                 });
-        *self.in_turn_echo.lock().unwrap() = echo;
 
         // 压缩关闭：主 agent 也不执行回合起点压缩。
         if !self.config.compaction.enabled {
@@ -313,6 +306,7 @@ mod tests {
             turn_start_index: 0,
             turn_fold_state: Default::default(),
             in_turn_compactor: None,
+            in_turn_echo: None,
         }
     }
 
@@ -320,8 +314,7 @@ mod tests {
     async fn disabled_leaves_ctx_untouched() {
         let mut config = DaemonConfig::default();
         config.compaction.enabled = false;
-        let hook =
-            DaemonTurnStartHook::new(Arc::new(config), crate::in_turn_compactor::new_echo_slot());
+        let hook = DaemonTurnStartHook::new(Arc::new(config));
 
         let mut ctx = test_ctx(AgentKind::Primary);
         hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
@@ -346,10 +339,7 @@ mod tests {
         // 回合内压缩策略仍需下发（子 agent 无回合起点压缩）。
         let mut config = DaemonConfig::default();
         config.compaction.enabled = true;
-        let hook = DaemonTurnStartHook::new(
-            Arc::new(config.clone()),
-            crate::in_turn_compactor::new_echo_slot(),
-        );
+        let hook = DaemonTurnStartHook::new(Arc::new(config.clone()));
 
         let mut ctx = test_ctx(AgentKind::Sub);
         hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
@@ -385,33 +375,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hook_populates_echo_slot() {
+    async fn hook_populates_ctx_echo_per_turn() {
         let mut config = DaemonConfig::default();
-        // 关闭压缩以走早退分支：验证槽位在 disabled/子 agent 早退之前写入。
+        // 关闭压缩以走早退分支：验证 echo 在 disabled/子 agent 早退之前写入。
         config.compaction.enabled = false;
-        let slot = crate::in_turn_compactor::new_echo_slot();
-        let hook = DaemonTurnStartHook::new(Arc::new(config.clone()), slot.clone());
+        let hook = DaemonTurnStartHook::new(Arc::new(config));
 
-        let mut ctx = test_ctx(AgentKind::Primary);
-        let publisher = Arc::new(RecordingPublisher::default());
-        ctx.event_publisher = Some(publisher.clone());
-        hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
+        // 两个会话各自一份上下文与事件总线：echo 必须各归各的，互不串流。
+        let publisher_a = Arc::new(RecordingPublisher::default());
+        let mut ctx_a = test_ctx(AgentKind::Primary);
+        ctx_a.session_id = "sess-a".into();
+        ctx_a.event_publisher = Some(publisher_a.clone());
+        hook.before_turn(&mut ctx_a, Arc::new(UnreachableProvider))
             .await;
 
-        let echo = slot.lock().unwrap().clone().expect("echo slot populated");
-        assert_eq!(echo.transcript(), EchoTranscript::default());
-        echo.status("折叠中").await.expect("status reachable");
+        let publisher_b = Arc::new(RecordingPublisher::default());
+        let mut ctx_b = test_ctx(AgentKind::Primary);
+        ctx_b.session_id = "sess-b".into();
+        ctx_b.event_publisher = Some(publisher_b.clone());
+        hook.before_turn(&mut ctx_b, Arc::new(UnreachableProvider))
+            .await;
+
+        let echo_a = ctx_a.in_turn_echo.clone().expect("A 的 echo 应已写入");
+        let echo_b = ctx_b.in_turn_echo.clone().expect("B 的 echo 应已写入");
+        assert_eq!(echo_a.transcript(), EchoTranscript::default());
+        echo_a.status("A 折叠中").await.expect("status reachable");
+        echo_b.status("B 折叠中").await.expect("status reachable");
         assert!(matches!(
-            publisher.events.lock().unwrap().as_slice(),
-            [AgentEvent::StatusUpdate(text)] if text == "折叠中"
+            publisher_a.events.lock().unwrap().as_slice(),
+            [AgentEvent::StatusUpdate(text)] if text == "A 折叠中"
+        ));
+        assert!(matches!(
+            publisher_b.events.lock().unwrap().as_slice(),
+            [AgentEvent::StatusUpdate(text)] if text == "B 折叠中"
         ));
 
-        // 无事件总线：槽位为 None（且不残留上一回合的 echo）。
-        let empty_slot = crate::in_turn_compactor::new_echo_slot();
-        let hook = DaemonTurnStartHook::new(Arc::new(config), empty_slot.clone());
-        let mut ctx = test_ctx(AgentKind::Primary);
-        hook.before_turn(&mut ctx, Arc::new(UnreachableProvider))
+        // 无事件总线：本回合 echo 为 None（不残留其他回合的 echo）。
+        let mut ctx_none = test_ctx(AgentKind::Primary);
+        hook.before_turn(&mut ctx_none, Arc::new(UnreachableProvider))
             .await;
-        assert!(empty_slot.lock().unwrap().is_none());
+        assert!(ctx_none.in_turn_echo.is_none());
     }
 }

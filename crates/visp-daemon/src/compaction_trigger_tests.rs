@@ -204,6 +204,7 @@ fn test_ctx(
         turn_start_index: 0,
         turn_fold_state: Default::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     }
 }
 

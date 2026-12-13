@@ -483,6 +483,7 @@ fn test_agent_loop_context_fields() {
         turn_start_index: 0,
         turn_fold_state: crate::compaction::TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     };
     assert_eq!(ctx.session_id, "sess-1");
     assert!(ctx.history.is_empty());

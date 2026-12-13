@@ -111,7 +111,6 @@ fn compactor(provider: Arc<ScriptProvider>) -> DaemonInTurnCompactor {
         &session_config(),
         &policy(),
         SummaryTemplate::builtin(),
-        new_echo_slot(),
     )
 }
 
@@ -191,7 +190,7 @@ async fn summarize_returns_text_and_usage() {
     let cancel = CancellationToken::new();
 
     let summary = compactor
-        .summarize(request(), &cancel)
+        .summarize(request(), &cancel, None)
         .await
         .expect("summary succeeds");
 
@@ -215,7 +214,7 @@ async fn empty_output_retries_then_errors() {
     let compactor = compactor(provider.clone());
     let cancel = CancellationToken::new();
 
-    let result = compactor.summarize(request(), &cancel).await;
+    let result = compactor.summarize(request(), &cancel, None).await;
 
     assert!(
         matches!(result, Err(CompactionError::EmptySummary)),
@@ -233,7 +232,7 @@ async fn prev_summary_used_in_prompt() {
     let mut req = request();
     req.prev_turn_summary = Some("PREVIOUS-TURN-SUMMARY".into());
     compactor
-        .summarize(req, &cancel)
+        .summarize(req, &cancel, None)
         .await
         .expect("summary succeeds");
 
@@ -259,7 +258,7 @@ async fn cancel_aborts_promptly() {
     let handle = {
         let compactor = compactor.clone();
         let cancel = cancel.clone();
-        tokio::spawn(async move { compactor.summarize(request(), &cancel).await })
+        tokio::spawn(async move { compactor.summarize(request(), &cancel, None).await })
     };
 
     // 让摘要调用进入挂起状态后再取消。
@@ -281,19 +280,11 @@ async fn cancel_aborts_promptly() {
 async fn echo_receives_summary_stream() {
     let provider = Arc::new(ScriptProvider::new(vec![text_events("folded summary")]));
     let echo = Arc::new(RecordingEcho::default());
-    let echo_dyn: Arc<dyn CompactionEcho> = echo.clone();
-    let slot: InTurnEchoSlot = Arc::new(Mutex::new(Some(echo_dyn)));
-    let compactor = DaemonInTurnCompactor::new(
-        provider,
-        &session_config(),
-        &policy(),
-        SummaryTemplate::builtin(),
-        slot,
-    );
+    let compactor = compactor(provider);
     let cancel = CancellationToken::new();
 
     let summary = compactor
-        .summarize(request(), &cancel)
+        .summarize(request(), &cancel, Some(echo.as_ref()))
         .await
         .expect("summary succeeds");
 

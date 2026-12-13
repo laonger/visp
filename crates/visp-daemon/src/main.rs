@@ -20,7 +20,6 @@ use visp_core::{
 };
 
 use visp_agent::orchestrator::{CancelSignal, Orchestrator};
-use visp_daemon::in_turn_compactor::InTurnEchoSlot;
 use visp_mcp::manager::McpManager;
 use visp_tools::{
     bash::Bash,
@@ -101,7 +100,6 @@ fn build_in_turn_compactor(
     model_configs: &[LlmModelConfig],
     providers: &HashMap<String, Arc<dyn LlmProvider>>,
     cwd: &Path,
-    in_turn_echo: InTurnEchoSlot,
 ) -> Option<Arc<dyn InTurnCompactor + Send + Sync>> {
     let session_config = default_llm_config(config, model_configs);
     let key = visp_config::resolve_model_key(None, &session_config, config);
@@ -130,7 +128,6 @@ fn build_in_turn_compactor(
             &session_config,
             &policy,
             template,
-            in_turn_echo,
         ),
     ))
 }
@@ -631,19 +628,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         providers.clone(),
         bus.clone(),
     );
-    // 回合内摘要回显槽位：钩子每回合写入 echo，执行器读取，把摘要流推给 TUI。
-    let in_turn_echo = visp_daemon::in_turn_compactor::new_echo_slot();
     // 回合起点自动压缩：注入 daemon 侧钩子（持有配置快照）。
+    // 回合内摘要回显按回合写入 `AgentLoopContext.in_turn_echo`，不再有全局槽位。
     orchestrator.set_turn_start_hook(Arc::new(
-        visp_daemon::turn_start_hook::DaemonTurnStartHook::new(
-            Arc::new(config.clone()),
-            in_turn_echo.clone(),
-        ),
+        visp_daemon::turn_start_hook::DaemonTurnStartHook::new(Arc::new(config.clone())),
     ));
     // 回合内压缩执行器：与 TurnStartHook 相邻装配；未注入时 core 整体跳过。
-    if let Some(compactor) =
-        build_in_turn_compactor(&config, &model_configs, &providers, &cwd, in_turn_echo)
-    {
+    if let Some(compactor) = build_in_turn_compactor(&config, &model_configs, &providers, &cwd) {
         orchestrator.set_in_turn_compactor(compactor);
     }
     tokio::spawn(async move {

@@ -314,6 +314,7 @@ fn agent_loop_context_has_turn_fields() {
         turn_start_index: 0,
         turn_fold_state: TurnFoldState::default(),
         in_turn_compactor: None,
+        in_turn_echo: None,
     };
 
     assert_eq!(ctx.turn_start_index, 0);
