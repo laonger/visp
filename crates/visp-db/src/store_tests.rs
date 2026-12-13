@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 use std::path::Path;
+use visp_config::prompt::load_system_prompt_template;
 use visp_core::approval::ApprovalDecision;
 use visp_core::provider::LlmConfig;
 use visp_core::session::{Session, SessionStatus};
@@ -203,6 +204,53 @@ fn test_store_list_child_sessions() {
     let c2 = children.iter().find(|s| s.id == "schild2").unwrap();
     assert_eq!(c2.history.len(), 1);
     assert_eq!(c2.history[0].content, "response from child2");
+}
+
+#[test]
+fn test_store_refresh_system_prompt_templates_matches_direct_conn() {
+    let dir = Path::new("/proj/store-refresh-parity");
+    let loaded = load_system_prompt_template(dir);
+
+    // Path A: through the store wrapper.
+    let mut store = setup();
+    let mut via_store_session = sample_session("srp");
+    via_store_session.project_path = dir.into();
+    via_store_session.system_prompt_template = "OLD BASE".into();
+    store.create(via_store_session).unwrap();
+    let via_store = store.refresh_system_prompt_templates(dir).unwrap();
+
+    // Path B: direct connection, same inputs.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::schema::Migrator::run(&conn).unwrap();
+    let mut direct_session = sample_session("srp");
+    direct_session.project_path = dir.into();
+    direct_session.system_prompt_template = "OLD BASE".into();
+    SessionRepo::insert(&conn, &direct_session).unwrap();
+    let direct = crate::prompt_refresh::refresh_system_prompt_templates(&conn, dir).unwrap();
+
+    assert_eq!(via_store, direct);
+    assert_eq!(via_store.refreshed, 1);
+    assert_eq!(store.get("srp").unwrap().system_prompt_template, loaded);
+}
+
+#[test]
+fn test_store_refresh_is_idempotent() {
+    let mut store = setup();
+    let dir = Path::new("/proj/store-refresh-idempotent");
+    let loaded = load_system_prompt_template(dir);
+
+    let mut session = sample_session("sri");
+    session.project_path = dir.into();
+    session.system_prompt_template = "OLD BASE".into();
+    store.create(session).unwrap();
+
+    let first = store.refresh_system_prompt_templates(dir).unwrap();
+    assert_eq!(first.refreshed, 1);
+    assert_eq!(store.get("sri").unwrap().system_prompt_template, loaded);
+
+    let second = store.refresh_system_prompt_templates(dir).unwrap();
+    assert_eq!(second.refreshed, 0);
+    assert_eq!(second.skipped, 1);
 }
 
 #[test]

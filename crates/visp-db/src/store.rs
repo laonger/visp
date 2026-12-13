@@ -88,6 +88,21 @@ impl SqliteSessionStore {
         PromptSnapshotRepo::get_by_key(&conn, provider, model, cwd)
             .map_err(|e| SessionError::Other(format!("Get prompt snapshot failed: {e}")))
     }
+
+    /// Refresh the stored system prompt template of existing main sessions in
+    /// `working_dir` to the template that would be loaded today.
+    pub fn refresh_system_prompt_templates(
+        &self,
+        working_dir: &std::path::Path,
+    ) -> Result<crate::prompt_refresh::RefreshReport, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionError::Other(format!("Lock error: {e}")))?;
+        crate::prompt_refresh::refresh_system_prompt_templates(&conn, working_dir).map_err(|e| {
+            SessionError::Other(format!("Refresh system prompt templates failed: {e}"))
+        })
+    }
 }
 
 impl CheckpointStore for SqliteSessionStore {
