@@ -73,6 +73,8 @@ fn make_service_with_core(
         cancel_tx,
         bus: Arc::new(EventBus::new()),
         client_tx,
+        pending_queries: Arc::new(Mutex::new(HashMap::new())),
+        pending_registrar_started: Arc::new(AtomicBool::new(false)),
         shutdown_notify: Arc::new(Notify::new()),
         hook_drain: Arc::new(crate::shutdown::NoopHookDrain),
         hook_stats: Arc::new(visp_daemon::hook_runtime::NoopHookStats),
@@ -420,6 +422,8 @@ async fn test_create_session_max_context_tokens_default() {
         cancel_tx,
         bus: Arc::new(EventBus::new()),
         client_tx,
+        pending_queries: Arc::new(Mutex::new(HashMap::new())),
+        pending_registrar_started: Arc::new(AtomicBool::new(false)),
         shutdown_notify: Arc::new(Notify::new()),
         hook_drain: Arc::new(crate::shutdown::NoopHookDrain),
         hook_stats: Arc::new(visp_daemon::hook_runtime::NoopHookStats),
@@ -476,6 +480,8 @@ async fn test_create_session_max_context_tokens_override() {
         cancel_tx,
         bus: Arc::new(EventBus::new()),
         client_tx,
+        pending_queries: Arc::new(Mutex::new(HashMap::new())),
+        pending_registrar_started: Arc::new(AtomicBool::new(false)),
         shutdown_notify: Arc::new(Notify::new()),
         hook_drain: Arc::new(crate::shutdown::NoopHookDrain),
         hook_stats: Arc::new(visp_daemon::hook_runtime::NoopHookStats),
@@ -558,6 +564,8 @@ async fn test_create_session_model_config_fields_override() {
         cancel_tx,
         bus: Arc::new(EventBus::new()),
         client_tx,
+        pending_queries: Arc::new(Mutex::new(HashMap::new())),
+        pending_registrar_started: Arc::new(AtomicBool::new(false)),
         shutdown_notify: Arc::new(Notify::new()),
         hook_drain: Arc::new(crate::shutdown::NoopHookDrain),
         hook_stats: Arc::new(visp_daemon::hook_runtime::NoopHookStats),
@@ -638,6 +646,8 @@ async fn test_create_session_model_config_partial_override() {
         cancel_tx,
         bus: Arc::new(EventBus::new()),
         client_tx,
+        pending_queries: Arc::new(Mutex::new(HashMap::new())),
+        pending_registrar_started: Arc::new(AtomicBool::new(false)),
         shutdown_notify: Arc::new(Notify::new()),
         hook_drain: Arc::new(crate::shutdown::NoopHookDrain),
         hook_stats: Arc::new(visp_daemon::hook_runtime::NoopHookStats),
@@ -1876,6 +1886,73 @@ async fn replay_restores_query_after_empty_assistant() {
     assert_eq!(notices.len(), 1, "空正文载体也应回放一条 UserQueryNotice");
     assert_eq!(notices[0].message, "Pick one");
     assert_eq!(notices[0].options, vec!["A", "B"]);
+}
+
+#[tokio::test]
+async fn join_session_resends_pending_query_as_interactive() {
+    let (respond, _respond_rx) = mpsc::channel(1);
+    let pending = Mutex::new(HashMap::from([(
+        "q-pending".to_string(),
+        PendingQuery {
+            respond,
+            session_id: "s1".into(),
+            message: "Pick one".into(),
+            options: vec!["A".into(), "B".into()],
+            allow_other: true,
+            kind: PermissionKind::Question,
+        },
+    )]));
+
+    let frames = pending_user_query_frames(&pending, "s1");
+    assert_eq!(frames.len(), 1, "pending 提问应重发一条实时帧");
+    match frames[0].payload.as_ref() {
+        Some(proto::server_message::Payload::UserQuery(uq)) => {
+            assert_eq!(uq.query_id, "q-pending");
+            assert_eq!(uq.session_id, "s1");
+            assert_eq!(uq.message, "Pick one");
+            assert_eq!(uq.options, vec!["A", "B"]);
+            assert!(uq.allow_other);
+            assert_eq!(
+                uq.kind,
+                proto::UserQueryKind::Question as i32,
+                "重发帧应保留 kind，TUI 才能重建可交互提问"
+            );
+        }
+        other => panic!("expected UserQuery frame, got {other:?}"),
+    }
+    assert!(
+        pending_user_query_frames(&pending, "other-session").is_empty(),
+        "其他 session 的 pending 不应重发"
+    );
+}
+
+#[tokio::test]
+async fn answered_pending_query_not_resent() {
+    let (respond, mut respond_rx) = mpsc::channel(1);
+    let pending = Mutex::new(HashMap::from([(
+        "q-answered".to_string(),
+        PendingQuery {
+            respond,
+            session_id: "s1".into(),
+            message: "Pick one".into(),
+            options: Vec::new(),
+            allow_other: false,
+            kind: PermissionKind::Question,
+        },
+    )]));
+    let bus = EventBus::new();
+    let shutting_down = AtomicBool::new(false);
+
+    assert!(
+        route_daemon_user_response(&bus, &pending, &shutting_down, "q-answered", 0, ""),
+        "命中 pending 时应由 daemon 消费应答"
+    );
+    let answered = respond_rx.recv().await.expect("应答应送达 agent loop");
+    assert_eq!(answered.selected_index, 0);
+    assert!(
+        pending_user_query_frames(&pending, "s1").is_empty(),
+        "已回答的查询不得在 JoinSession 时重发"
+    );
 }
 
 #[tokio::test]
@@ -3442,6 +3519,10 @@ fn pending_with(
         PendingQuery {
             respond,
             session_id: session_id.to_string(),
+            message: String::new(),
+            options: Vec::new(),
+            allow_other: false,
+            kind: PermissionKind::Approval,
         },
     );
     (Arc::new(Mutex::new(map)), rx)

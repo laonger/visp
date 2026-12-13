@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -107,11 +107,67 @@ impl ReplayState {
 }
 
 /// daemon 侧待响应的用户查询：回传通道 + 关联 session（`PermissionResult` 载荷需要）。
+///
+/// 该表挂在 daemon 全局（而非单条 Chat 连接）：断线后仍保留回传通道，
+/// 重连的 `JoinSession` 才能把 pending 提问/审批重发成可交互帧（P1-17）。
 struct PendingQuery {
     /// 把 `UserResponse` 直接回传给等待中的 agent loop。
     respond: mpsc::Sender<UserQueryResult>,
     /// 该查询所属 session（取自 `UserQuery` 帧）。
     session_id: String,
+    /// 原始提问载荷：重发实时帧时原样复用。
+    message: String,
+    options: Vec<String>,
+    allow_other: bool,
+    kind: PermissionKind,
+}
+
+/// 构造某 session 当前 pending 的实时 `UserQuery` 帧（按 query_id 排序，确定性）。
+///
+/// `JoinSession` 回放完成后调用：把断线期间产生的 pending 提问/审批重新变成
+/// 可交互弹窗（P1-17）。复用实时帧格式与 query_id，应答仍走原回传通道。
+fn pending_user_query_frames(
+    pending: &Mutex<HashMap<String, PendingQuery>>,
+    session_id: &str,
+) -> Vec<proto::ServerMessage> {
+    let guard = pending.lock().unwrap();
+    let mut entries: Vec<(&String, &PendingQuery)> = guard
+        .iter()
+        .filter(|(_, q)| q.session_id == session_id)
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries
+        .into_iter()
+        .map(|(query_id, q)| proto::ServerMessage {
+            payload: Some(proto::server_message::Payload::UserQuery(
+                proto::UserQuery {
+                    query_id: query_id.clone(),
+                    message: q.message.clone(),
+                    options: q.options.clone(),
+                    allow_other: q.allow_other,
+                    session_id: q.session_id.clone(),
+                    kind: proto_user_query_kind(q.kind),
+                },
+            )),
+        })
+        .collect()
+}
+
+/// 某 session 当前 pending 提问的 message 文本集合。
+///
+/// 用于回放去重：pending 问题随后会以实时 `UserQuery` 重发，历史里对应的
+/// 只读 `UserQueryNotice` 不再重复展示。
+fn pending_query_messages(
+    pending: &Mutex<HashMap<String, PendingQuery>>,
+    session_id: &str,
+) -> HashSet<String> {
+    pending
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|q| q.session_id == session_id && q.kind == PermissionKind::Question)
+        .map(|q| q.message.clone())
+        .collect()
 }
 
 pub struct CoderDaemonService {
@@ -154,6 +210,10 @@ pub struct CoderDaemonService {
     bus: Arc<EventBus>,
     /// 向 Orchestrator 发送 ClientMessage（CLI 输入）
     client_tx: mpsc::Sender<visp_agent::orchestrator::ClientMessage>,
+    /// daemon 全局待响应查询（query_id → 回传通道与载荷），跨 Chat 连接共享。
+    pending_queries: Arc<Mutex<HashMap<String, PendingQuery>>>,
+    /// 全局 pending 登记任务是否已启动（每 service 实例一次）。
+    pending_registrar_started: Arc<AtomicBool>,
     // ── 优雅关停管道（设计 D13）──
     /// Shutdown RPC 完成后唤醒 daemon main 执行进程级清理。
     shutdown_notify: Arc<Notify>,
@@ -272,6 +332,8 @@ impl CoderDaemonService {
             cancel_tx,
             bus,
             client_tx,
+            pending_queries: Arc::new(Mutex::new(HashMap::new())),
+            pending_registrar_started: Arc::new(AtomicBool::new(false)),
             shutdown_notify,
             hook_drain,
             hook_stats,
@@ -289,6 +351,52 @@ impl CoderDaemonService {
     /// 关停是否已开始（终止态：此后不再派发 hook 事件）。
     fn is_shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// 启动 daemon 级 pending 查询登记任务（每 service 实例一次）。
+    ///
+    /// 不能只依赖某个 Chat 连接的 outbound：断线期间产生的 `UserQuery` 没有
+    /// 连接订阅总线，若不在此登记，重连 JoinSession 就检测不到 pending 提问。
+    fn ensure_pending_registrar(&self) {
+        if self.pending_registrar_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut rx = self.bus.subscribe();
+        let pending = self.pending_queries.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(envelope) => {
+                        let BusEvent::Frame(frame) = envelope.event else {
+                            continue;
+                        };
+                        if let AgentEvent::UserQuery {
+                            query_id,
+                            message,
+                            options,
+                            allow_other,
+                            kind,
+                            respond,
+                        } = frame.event
+                        {
+                            pending.lock().unwrap().insert(
+                                query_id,
+                                PendingQuery {
+                                    respond,
+                                    session_id: frame.session_id,
+                                    message,
+                                    options,
+                                    allow_other,
+                                    kind,
+                                },
+                            );
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
     }
 
     /// 直投 daemon 级关停 `SessionEnd`（设计 D13 / §6.4）。
@@ -525,6 +633,9 @@ impl CoderDaemon for CoderDaemonService {
         let mut in_stream = request.into_inner();
         let (tx, rx) = mpsc::channel::<Result<proto::ServerMessage, Status>>(128);
 
+        // 断线期间产生的提问也要能被 JoinSession 检测并重发（P1-17）。
+        self.ensure_pending_registrar();
+
         // 每连接独立订阅事件总线（无 take，重连天然允许）。
         let bus_rx = self.bus.subscribe();
 
@@ -551,11 +662,9 @@ impl CoderDaemon for CoderDaemonService {
         let replay_state = Arc::new(Mutex::new(ReplayState::new(LAGGED_REPLAY_THROTTLE)));
         let replay_state_inbound = replay_state.clone();
 
-        // Shared pending user queries: maps query_id → respond sender
-        // Used to route UserResponse from CLI back to the agent loop that's waiting
-        // for it. This is necessary because the event bypasses global_tx.
-        let pending_queries: Arc<Mutex<HashMap<String, PendingQuery>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        // daemon 全局 pending 查询表：断线后仍保留回传通道，重连 JoinSession
+        // 才能重发 pending 提问/审批（P1-17）。
+        let pending_queries = self.pending_queries.clone();
 
         // ── Inbound: CLI → Orchestrator / Pending Queries ──
         let pending_inbound = pending_queries.clone();
@@ -798,6 +907,10 @@ impl CoderDaemon for CoderDaemonService {
                                 .collect(),
                             Err(_) => vec![],
                         };
+                        // pending 问题随后会以实时 UserQuery 重发，回放时跳过
+                        // 其只读 notice，避免同一问题展示两次（P1-17）。
+                        let pending_messages =
+                            pending_query_messages(&pending_inbound, &session_id);
 
                         // ── Step 1: Send StatusUpdate with user inputs ──
                         {
@@ -846,10 +959,20 @@ impl CoderDaemon for CoderDaemonService {
                                             }
                                         }
                                         // UserQuery 回放：紧跟普通文本之后，只读展示，不弹交互框。
-                                        if let Some(notice) = user_query_notice(msg, &session_id)
-                                            && response_tx_inbound.send(Ok(notice)).await.is_err()
-                                        {
-                                            break;
+                                        // pending 问题会重发为实时帧，跳过其只读 notice。
+                                        if let Some(notice) = user_query_notice(msg, &session_id) {
+                                            let carried_pending =
+                                                msg.user_query.as_ref().is_some_and(|q| {
+                                                    pending_messages.contains(&q.message)
+                                                });
+                                            if !carried_pending
+                                                && response_tx_inbound
+                                                    .send(Ok(notice))
+                                                    .await
+                                                    .is_err()
+                                            {
+                                                break;
+                                            }
                                         }
                                         // Send tool calls
                                         if let Some(tool_calls) = &msg.tool_calls {
@@ -1059,6 +1182,17 @@ impl CoderDaemon for CoderDaemonService {
                                 .await
                                 .is_err()
                                 {
+                                    break;
+                                }
+                            }
+
+                            // ── Step 4: 重发本 session 的 pending 提问/审批 ──
+                            // 实时帧格式与 query_id 不变，TUI 重建可交互 confirm，
+                            // 应答仍经原回传通道送达等待中的 agent loop（P1-17）。
+                            for pending_msg in
+                                pending_user_query_frames(&pending_inbound, &session_id)
+                            {
+                                if response_tx_inbound.send(Ok(pending_msg)).await.is_err() {
                                     break;
                                 }
                             }
@@ -1625,6 +1759,10 @@ fn spawn_outbound(
                         PendingQuery {
                             respond,
                             session_id: sid.clone(),
+                            message: message.clone(),
+                            options: options.clone(),
+                            allow_other,
+                            kind,
                         },
                     );
                     let proto_msg = proto::ServerMessage {
