@@ -99,26 +99,52 @@ fn confirm_reply_echo(
 /// 两者文案与审计值必须区分（P2-25）。
 const CANCEL_LABEL: &str = "Cancel";
 
+/// 从审批提示文本中提取工具名。
+///
+/// core 侧统一生成 `Allow tool: <name>(<args>)?`；实时审批帧不携带结构化
+/// 工具名，这里做一次受控提取，用于与回放审批块的 ` · <tool_name>` 后缀
+/// 对齐（P1-13）。非审批文本或格式不符时返回空串，块文本退化为无后缀。
+fn approval_tool_name(message: &str) -> &str {
+    message
+        .strip_prefix("Allow tool: ")
+        .and_then(|rest| rest.split_once('(').map(|(name, _)| name.trim()))
+        .unwrap_or("")
+}
+
+/// 审批 `selected_index` → 落库 decision 字符串（与 daemon `ApprovalDecision` 一致）。
+fn approval_decision_for(selected_index: i32) -> &'static str {
+    match selected_index {
+        0 => "approve",
+        2 => "always_allow",
+        _ => "deny",
+    }
+}
+
 /// 在聊天区回显确认框回复，必须早于 `send_response`，保证回复块排在助手
 /// 后续输出之前；空文本不渲染。
 ///
-/// 提问回显为 `LineType::User` 块；工具审批回显为 `LineType::Approval`
-/// 块，与回放的审批 notice 保持同样的视觉语义。
+/// 审批回显复用回放同款 [`crate::app::approval_block_text`]（含工具名），
+/// 提问回显为 `LineType::User` 块；两者都按 `confirm.session_id` 路由，
+/// 实时与回放从同一份数据产生同形文本（P1-13）。
 fn echo_confirm_reply(
     app: &mut AppState,
     confirm: &ConfirmState,
     selected_index: i32,
     custom_text: &str,
 ) {
+    if confirm.kind == UserQueryKind::Approval {
+        let text = crate::app::approval_block_text(
+            approval_decision_for(selected_index),
+            "",
+            approval_tool_name(&confirm.message),
+        );
+        app.add_message_to_session(&confirm.session_id, LineType::Approval, text);
+        return;
+    }
     if let Some(text) = confirm_reply_echo(confirm, selected_index, custom_text)
         && !text.trim().is_empty()
     {
-        let line_type = if confirm.kind == UserQueryKind::Approval {
-            LineType::Approval
-        } else {
-            LineType::User
-        };
-        app.add_message(line_type, text);
+        app.add_message_to_session(&confirm.session_id, LineType::User, text);
     }
 }
 
@@ -1439,7 +1465,7 @@ fn handle_grpc_message(
             // 审批不额外加问题块——审批弹窗本身已是提示，
             // 且回放侧没有对应的问题 notice，实时/回放保持对称。
             if is_question {
-                app.push_question_block(&uq.message, &uq.options, uq.allow_other);
+                app.push_question_block(&uq.session_id, &uq.message, &uq.options, uq.allow_other);
             }
             app.confirm = Some(ConfirmState {
                 query_id: uq.query_id.clone(),
@@ -1449,6 +1475,7 @@ fn handle_grpc_message(
                 // 零选项自由提问直接进入输入态，否则用户无从作答。
                 other_active: is_question && uq.options.is_empty(),
                 kind,
+                session_id: uq.session_id.clone(),
             });
             // 终端通知：仅主 session 响铃（BEL；TUI 持有终端，只写控制字节）。
             // 会话过滤在挂接点完成——notify 模块不感知 session。

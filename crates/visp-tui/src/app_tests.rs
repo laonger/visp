@@ -470,6 +470,7 @@ fn test_confirm_state_new() {
         selected_index: 0,
         other_active: false,
         kind: visp_proto::visp::UserQueryKind::Question,
+        session_id: "main".into(),
     };
     assert_eq!(cs.selected_index, 0);
     assert!(!cs.other_active);
@@ -484,6 +485,7 @@ fn test_confirm_state_tool_approval() {
         selected_index: 0,
         other_active: false,
         kind: visp_proto::visp::UserQueryKind::Approval,
+        session_id: "main".into(),
     };
     assert!(cs.options.is_empty());
 }
@@ -497,6 +499,7 @@ fn test_confirm_state_other_mode() {
         selected_index: 0,
         other_active: false,
         kind: visp_proto::visp::UserQueryKind::Question,
+        session_id: "main".into(),
     };
     assert!(!cs.other_active);
     cs.other_active = true;

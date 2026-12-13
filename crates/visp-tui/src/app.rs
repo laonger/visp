@@ -1185,6 +1185,9 @@ pub struct ConfirmState {
     /// 不能再用 `options.is_empty()` 推断：零选项自由提问同样没有选项，
     /// 但应渲染为问题块而非 Approve/Deny 审批卡片。
     pub kind: UserQueryKind,
+    /// 发起查询的会话。回复回显按此会话路由，而不是固定写主 tab，
+    /// 保证子 agent 审批的实时回显与断线回放落在同一处（P1-13）。
+    pub session_id: String,
 }
 
 /// 拆分 assistant 消息内容与尾部统计行。
@@ -1919,9 +1922,17 @@ impl AppState {
 
     /// 实时 UserQuery（提问模式）：在确认框弹出前把问题块推进对话区，
     /// 保证随后回显的答案 User 块排在其后。
-    pub fn push_question_block(&mut self, message: &str, options: &[String], allow_other: bool) {
+    ///
+    /// 按 `session_id` 路由（子 agent 的提问落在自己的 tab），与回放一致。
+    pub fn push_question_block(
+        &mut self,
+        session_id: &str,
+        message: &str,
+        options: &[String],
+        allow_other: bool,
+    ) {
         for (line_type, content) in question_block_lines(message, options, allow_other) {
-            self.add_message(line_type, content);
+            self.add_message_to_session(session_id, line_type, content);
         }
     }
 

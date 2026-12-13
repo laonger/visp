@@ -675,6 +675,7 @@ async fn test_esc_on_confirm_releases_input_gate() {
         selected_index: 0,
         other_active: false,
         kind: visp_proto::visp::UserQueryKind::Approval,
+        session_id: "main".into(),
     });
 
     handle_key_event(
@@ -1011,6 +1012,7 @@ fn make_other_confirm(query_id: &str) -> crate::app::ConfirmState {
         selected_index: 2, // 指向 Other
         other_active: true,
         kind: visp_proto::visp::UserQueryKind::Question,
+        session_id: "main".into(),
     }
 }
 
@@ -1073,6 +1075,7 @@ fn make_options_confirm(
         selected_index,
         other_active: false,
         kind: visp_proto::visp::UserQueryKind::Question,
+        session_id: "main".into(),
     }
 }
 
@@ -1085,6 +1088,7 @@ fn make_approval_confirm(query_id: &str, selected_index: usize) -> crate::app::C
         selected_index,
         other_active: false,
         kind: visp_proto::visp::UserQueryKind::Approval,
+        session_id: "main".into(),
     }
 }
 
@@ -1132,7 +1136,11 @@ async fn test_tool_approval_approve_echoes_label() {
         matches!(last.line_type, LineType::Approval),
         "应为 Approval 块"
     );
-    assert_eq!(last.content, crate::ui::APPROVE_LABEL);
+    assert_eq!(
+        last.content,
+        format!("⚖ {} · bash", crate::ui::APPROVE_LABEL),
+        "实时回显应与回放同款审批块（含工具名）"
+    );
 }
 
 /// 工具审批选 Deny 后应回显 Deny 标签块。
@@ -1157,7 +1165,11 @@ async fn test_tool_approval_deny_echoes_label() {
         matches!(last.line_type, LineType::Approval),
         "应为 Approval 块"
     );
-    assert_eq!(last.content, crate::ui::DENY_LABEL);
+    assert_eq!(
+        last.content,
+        format!("⚖ {} · bash", crate::ui::DENY_LABEL),
+        "实时回显应与回放同款审批块（含工具名）"
+    );
 }
 
 /// P2-25：提问（kind=Question）的 Esc 回显并发送 Cancel，不误标成 Deny。
@@ -1173,6 +1185,7 @@ async fn esc_on_question_yields_cancel() {
         selected_index: 0,
         other_active: true,
         kind: visp_proto::visp::UserQueryKind::Question,
+        session_id: "main".into(),
     });
 
     handle_key_event(
@@ -1220,7 +1233,7 @@ async fn esc_on_approval_yields_deny() {
     assert!(app.confirm.is_none(), "Esc 应关闭确认框");
     let last = app.messages().last().expect("应回显拒绝块");
     assert!(matches!(last.line_type, LineType::Approval));
-    assert_eq!(last.content, crate::ui::DENY_LABEL);
+    assert_eq!(last.content, format!("⚖ {} · bash", crate::ui::DENY_LABEL));
 
     let sent = tokio::time::timeout(Duration::from_millis(500), rx.recv())
         .await
@@ -1258,7 +1271,11 @@ async fn test_esc_reject_echoes_deny_label() {
         matches!(last.line_type, LineType::Approval),
         "应为 Approval 块"
     );
-    assert_eq!(last.content, crate::ui::DENY_LABEL);
+    assert_eq!(
+        last.content,
+        format!("⚖ {} · bash", crate::ui::DENY_LABEL),
+        "Esc 拒绝回显应与回放同款审批块（含工具名）"
+    );
 }
 
 // ── 问题块与审批块的渲染（实时 + 回放） ───────────────────────
@@ -1344,7 +1361,114 @@ async fn test_user_query_approval_has_no_question_block() {
         matches!(last.line_type, LineType::Approval),
         "审批决策应为 Approval 块"
     );
-    assert_eq!(last.content, crate::ui::APPROVE_LABEL);
+    assert_eq!(
+        last.content,
+        format!("⚖ {} · bash", crate::ui::APPROVE_LABEL),
+        "实时审批回显应为与回放同款的审批块"
+    );
+}
+
+/// P1-13：同一审批的实时回显与断线回放块文本逐字一致。
+#[tokio::test]
+async fn live_and_replay_render_identical_block() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.tab_bar.insert_sub_agent("sub1", "agentA", false);
+
+    // 实时：子 agent 的审批查询，Approve 后回显。
+    let live_msg = ServerMessage {
+        payload: Some(server_message::Payload::UserQuery(UserQuery {
+            query_id: "tc-1".into(),
+            message: "Allow tool: bash(ls)?".into(),
+            session_id: "sub1".into(),
+            options: Vec::new(),
+            allow_other: false,
+            kind: visp_proto::visp::UserQueryKind::Approval as i32,
+        })),
+    };
+    handle_grpc_message(live_msg, &mut app, &chat);
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    let idx = app
+        .tab_bar
+        .find_index_by_session("sub1")
+        .expect("子会话 tab 应存在");
+    let live = app.tab_bar.tabs[idx]
+        .messages
+        .last()
+        .expect("实时回显块")
+        .content
+        .clone();
+
+    // 回放：同一审批的 ApprovalDecisionNotice。
+    let replay_msg = ServerMessage {
+        payload: Some(server_message::Payload::ApprovalDecision(
+            ApprovalDecisionNotice {
+                tool_name: "bash".into(),
+                tool_call_id: "tc-1".into(),
+                decision: "approve".into(),
+                detail: String::new(),
+                session_id: "sub1".into(),
+            },
+        )),
+    };
+    handle_grpc_message(replay_msg, &mut app, &chat);
+    let replay = app.tab_bar.tabs[idx]
+        .messages
+        .last()
+        .expect("回放审批块")
+        .content
+        .clone();
+
+    assert_eq!(live, replay, "实时与回放审批块文本必须逐字一致");
+    assert_eq!(live, format!("⚖ {} · bash", crate::ui::APPROVE_LABEL));
+}
+
+/// P1-13：ConfirmState 携带 session_id，回复回显路由到对应会话而非主 tab。
+#[tokio::test]
+async fn confirm_state_routes_by_session() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let mut chat = ChatHandle::new_mock("main");
+    app.tab_bar.insert_sub_agent("sub1", "agentA", false);
+    let main_before = app.tab_bar.tabs[0].messages.len();
+
+    let msg = ServerMessage {
+        payload: Some(server_message::Payload::UserQuery(UserQuery {
+            query_id: "tc-2".into(),
+            message: "Allow tool: bash(ls)?".into(),
+            session_id: "sub1".into(),
+            options: Vec::new(),
+            allow_other: false,
+            kind: visp_proto::visp::UserQueryKind::Approval as i32,
+        })),
+    };
+    handle_grpc_message(msg, &mut app, &chat);
+    assert_eq!(app.confirm.as_ref().expect("应有确认框").session_id, "sub1");
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Enter)),
+        &mut app,
+        &mut chat,
+    );
+
+    let idx = app
+        .tab_bar
+        .find_index_by_session("sub1")
+        .expect("子会话 tab 应存在");
+    assert_eq!(
+        app.tab_bar.tabs[idx].messages.len(),
+        1,
+        "回显应落在子会话 tab"
+    );
+    assert_eq!(
+        app.tab_bar.tabs[0].messages.len(),
+        main_before,
+        "主 tab 不应收到子 agent 的审批回显"
+    );
 }
 
 /// P1-12：零选项自由提问按 kind=Question 渲染问题块与输入提示，不显示审批按钮。
