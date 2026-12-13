@@ -72,6 +72,9 @@ fn paste_text(textarea: &mut ratatui_textarea::TextArea<'static>, text: &str) {
 /// - `selected_index < 0`：自定义输入，回显输入原文（空白由调用方过滤）；
 /// - 命中预定义选项：回显选项原文（daemon 以 `Message::user(option)` 落库）；
 /// - 工具审批（无预定义选项）：回显固定标签（Approve / Deny / Always Allow）。
+///
+/// 越界索引只在审批弹窗（无预定义选项）时回落到审批标签；带选项的提问
+/// 越界时没有对应文本，返回 `None` 而不是误标成 `Deny`（P2-25）。
 fn confirm_reply_echo(
     confirm: &ConfirmState,
     selected_index: i32,
@@ -83,14 +86,24 @@ fn confirm_reply_echo(
     if let Some(option) = confirm.options.get(selected_index as usize) {
         return Some(option.clone());
     }
-    approval_options().into_iter().nth(selected_index as usize)
+    if confirm.options.is_empty() {
+        approval_options().into_iter().nth(selected_index as usize)
+    } else {
+        None
+    }
 }
+
+/// 非审批提问被用户取消（Esc）时回显并落库的文本。
+///
+/// 审批的 Esc 语义是拒绝（Deny），提问的 Esc 语义是取消（Cancel）；
+/// 两者文案与审计值必须区分（P2-25）。
+const CANCEL_LABEL: &str = "Cancel";
 
 /// 在聊天区回显确认框回复，必须早于 `send_response`，保证回复块排在助手
 /// 后续输出之前；空文本不渲染。
 ///
-/// 问题类回显为 `LineType::User` 块；工具审批（`options` 为空）回显为
-/// `LineType::Approval` 块，与回放的审批 notice 保持同样的视觉语义。
+/// 提问回显为 `LineType::User` 块；工具审批回显为 `LineType::Approval`
+/// 块，与回放的审批 notice 保持同样的视觉语义。
 fn echo_confirm_reply(
     app: &mut AppState,
     confirm: &ConfirmState,
@@ -100,7 +113,7 @@ fn echo_confirm_reply(
     if let Some(text) = confirm_reply_echo(confirm, selected_index, custom_text)
         && !text.trim().is_empty()
     {
-        let line_type = if confirm.options.is_empty() {
+        let line_type = if confirm.kind == UserQueryKind::Approval {
             LineType::Approval
         } else {
             LineType::User
@@ -881,15 +894,24 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                     }
                     KeyCode::Esc => {
                         if let Some(ref mut confirm) = app.confirm {
-                            if confirm.other_active {
+                            let is_question = confirm.kind == UserQueryKind::Question;
+                            // 审批没有 Other 输入态；提问（含零选项自由提问）的 Esc
+                            // 一律视为取消，不像审批那样需要先退出输入态。
+                            if confirm.other_active && !is_question {
                                 confirm.other_active = false;
                                 app.textarea = AppState::new_textarea();
                             } else {
                                 let q = app.confirm.take().unwrap();
-                                // Esc 拒绝：回显与发送的拒绝项一致的标签
-                                //（工具审批为 Deny；有预定义选项时即 index 1 的选项原文）
-                                echo_confirm_reply(app, &q, 1, "");
-                                chat_handle.send_response(&q.query_id, 1, "");
+                                if is_question {
+                                    // 提问取消：回显并落库 Cancel，而不是误回显 Deny
+                                    // 或落库空文本（P2-25）。
+                                    echo_confirm_reply(app, &q, -1, CANCEL_LABEL);
+                                    chat_handle.send_response(&q.query_id, -1, CANCEL_LABEL);
+                                } else {
+                                    // 审批拒绝：回显并发送 Deny（selected_index = 1）。
+                                    echo_confirm_reply(app, &q, 1, "");
+                                    chat_handle.send_response(&q.query_id, 1, "");
+                                }
                                 if app.generating() {
                                     app.stale_done_expected = true;
                                     app.flush_streaming();

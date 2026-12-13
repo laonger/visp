@@ -133,6 +133,21 @@ impl ChatHandle {
         }
     }
 
+    /// 同 [`Self::new_mock`]，但把请求接收端一并返回，供测试断言实际发出的帧。
+    #[cfg(test)]
+    pub fn new_mock_with_rx(session_id: &str) -> (Self, mpsc::Receiver<ClientMessage>) {
+        let (tx, rx) = mpsc::channel::<ClientMessage>(16);
+        (
+            ChatHandle {
+                request_tx: tx,
+                response_stream: Box::pin(futures::stream::empty()),
+                session_id: session_id.to_string(),
+                next_request_id: 1,
+            },
+            rx,
+        )
+    }
+
     pub fn send_input(&mut self, text: &str) -> String {
         let rid = self.next_request_id.to_string();
         self.next_request_id += 1;

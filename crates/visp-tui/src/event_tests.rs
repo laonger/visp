@@ -1160,6 +1160,82 @@ async fn test_tool_approval_deny_echoes_label() {
     assert_eq!(last.content, crate::ui::DENY_LABEL);
 }
 
+/// P2-25：提问（kind=Question）的 Esc 回显并发送 Cancel，不误标成 Deny。
+#[tokio::test]
+async fn esc_on_question_yields_cancel() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let (mut chat, mut rx) = ChatHandle::new_mock_with_rx("main");
+    // 零选项自由提问处于输入态，Esc 也应直接取消。
+    app.confirm = Some(crate::app::ConfirmState {
+        query_id: "q-cancel".into(),
+        message: "你的名字？".into(),
+        options: Vec::new(),
+        selected_index: 0,
+        other_active: true,
+        kind: visp_proto::visp::UserQueryKind::Question,
+    });
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Esc)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "Esc 应关闭确认框");
+    let last = app.messages().last().expect("应回显取消块");
+    assert!(
+        matches!(last.line_type, LineType::User),
+        "提问取消应为 User 块而非 Approval 块"
+    );
+    assert_eq!(last.content, "Cancel");
+
+    // 实际发出的回复：-1 + "Cancel"（daemon 据此落库非空文本）。
+    let sent = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+        .await
+        .expect("应收到 UserResponse")
+        .expect("channel 不应关闭");
+    match sent.payload {
+        Some(visp_proto::visp::client_message::Payload::UserResponse(resp)) => {
+            assert_eq!(resp.query_id, "q-cancel");
+            assert_eq!(resp.selected_index, -1);
+            assert_eq!(resp.text, "Cancel");
+        }
+        other => panic!("expected UserResponse, got {other:?}"),
+    }
+}
+
+/// P2-25：审批（kind=Approval）的 Esc 仍为 Deny，回显与发送保持一致。
+#[tokio::test]
+async fn esc_on_approval_yields_deny() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let (mut chat, mut rx) = ChatHandle::new_mock_with_rx("main");
+    app.confirm = Some(make_approval_confirm("q-approval-esc", 0));
+
+    handle_key_event(
+        Event::Key(KeyEvent::from(KeyCode::Esc)),
+        &mut app,
+        &mut chat,
+    );
+
+    assert!(app.confirm.is_none(), "Esc 应关闭确认框");
+    let last = app.messages().last().expect("应回显拒绝块");
+    assert!(matches!(last.line_type, LineType::Approval));
+    assert_eq!(last.content, crate::ui::DENY_LABEL);
+
+    let sent = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+        .await
+        .expect("应收到 UserResponse")
+        .expect("channel 不应关闭");
+    match sent.payload {
+        Some(visp_proto::visp::client_message::Payload::UserResponse(resp)) => {
+            assert_eq!(resp.query_id, "q-approval-esc");
+            assert_eq!(resp.selected_index, 1);
+            assert_eq!(resp.text, "");
+        }
+        other => panic!("expected UserResponse, got {other:?}"),
+    }
+}
+
 /// Esc 拒绝工具审批时也应回显 Deny 标签的审批块。
 #[tokio::test]
 async fn test_esc_reject_echoes_deny_label() {
