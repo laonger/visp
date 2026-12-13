@@ -507,6 +507,29 @@ async fn second_fold_chains_prev_summary() {
 }
 
 #[tokio::test]
+async fn request_target_tokens_matches_fold_budget() {
+    // P1-6：摘要提示预算收紧到 `min(max_summary_tokens, segment − deficit)`，
+    // 不再直接使用配置值。turn_history(4, 2000)：占用 8010，available 9000，
+    // 切割目标 9000 × target_ratio(0.30) = 2700 → deficit 5310；切割点 7 的
+    // 段长 6000（前 3 块）→ 预算 690，远小于配置上界 10000。
+    let compactor = RecordingCompactor::ok("SUMMARY-1");
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    enable_in_turn(&mut ctx);
+    ctx.compaction.in_turn.max_summary_tokens = 10_000;
+    attach(&mut ctx, &compactor);
+
+    assert!(maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await);
+
+    let requests = compactor.requests();
+    let request = &requests[0];
+    assert_eq!(request.target_tokens, 690);
+    assert!(
+        request.target_tokens < ctx.compaction.in_turn.max_summary_tokens,
+        "提示预算必须按折叠缺口收紧，而不是照搬配置上界"
+    );
+}
+
+#[tokio::test]
 async fn history_and_db_unchanged() {
     let compactor = RecordingCompactor::ok("SUMMARY-1");
     let history_before = turn_history(4, 2_000);

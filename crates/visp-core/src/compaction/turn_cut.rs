@@ -10,6 +10,11 @@
 
 use crate::message::{Message, Role, estimate_message_tokens};
 
+use super::in_turn::trigger_line;
+
+/// 摘要目标的下限：`segment_tokens − deficit` 耗尽时仍给出非零提示。
+const MIN_SUMMARY_TARGET_TOKENS: u32 = 1;
+
 /// 回合内切割点选择策略。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TurnCutPolicy {
@@ -25,8 +30,32 @@ pub struct TurnCutPolicy {
 
 impl TurnCutPolicy {
     /// 折叠后的目标占用上限（`available × trigger_ratio`）。
+    ///
+    /// 与触发判定共用 [`trigger_line`]，避免两处取整口径漂移。
     pub fn target_tokens(&self) -> u64 {
-        (self.available_tokens as f64 * f64::from(self.trigger_ratio)) as u64
+        trigger_line(self.available_tokens, self.trigger_ratio)
+    }
+
+    /// 摘要正文的目标 token 上限（P1-6 拍板方案 B）：
+    /// `min(max_summary_tokens, segment_tokens − deficit)`。
+    ///
+    /// `deficit = current_tokens − target_tokens()`，即当前占用超出触发线的
+    /// 部分。摘要不超过该预算时，折叠后的占用必然回落到触发线以下：
+    /// `current − segment + summary ≤ target`。
+    ///
+    /// `segment_tokens − deficit` 耗尽（deficit 大于等于段长）时夹到
+    /// [`MIN_SUMMARY_TARGET_TOKENS`]，不产生 0 值提示；配置上界为 0 时
+    /// 尊重配置返回 0。
+    pub fn summary_target_tokens(&self, segment_tokens: u64, max_summary_tokens: u32) -> u32 {
+        if max_summary_tokens == 0 {
+            return 0;
+        }
+        let deficit = self.current_tokens.saturating_sub(self.target_tokens());
+        let fold_budget = segment_tokens.saturating_sub(deficit);
+        let capped = fold_budget.min(u64::from(max_summary_tokens));
+        u32::try_from(capped)
+            .unwrap_or(u32::MAX)
+            .max(MIN_SUMMARY_TARGET_TOKENS)
     }
 }
 

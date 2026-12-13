@@ -507,6 +507,12 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
         ctx.compaction.summary_max_context_tokens,
         u64::from(ctx.config.max_context_tokens),
     );
+    // 摘要提示预算与切割算术同源（P1-6）：`min(max_summary_tokens,
+    // segment − deficit)`，deficit 即 `cut_policy` 中当前占用超出触发线的部分。
+    let folded_tokens =
+        crate::compaction::segment_tokens(&ctx.history, turn_start.saturating_add(1), cut);
+    let target_tokens =
+        cut_policy.summary_target_tokens(folded_tokens, ctx.compaction.in_turn.max_summary_tokens);
     let request = crate::compaction::TurnSummaryRequest {
         turn_user_request: ctx
             .history
@@ -515,7 +521,7 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
             .unwrap_or_default(),
         segment: input.messages_text,
         prev_turn_summary: previous_summary,
-        target_tokens: ctx.compaction.in_turn.max_summary_tokens,
+        target_tokens,
     };
 
     // 执行器与回显 Arc 先克隆出来：await 期间不再借用 ctx 内部数据。
@@ -563,8 +569,7 @@ async fn maybe_compact_in_turn(ctx: &mut AgentLoopContext, iteration: u32, sid: 
     }
 
     let summary_tokens = u64::from(crate::message::estimate_tokens(&summary.text));
-    let reclaimed_tokens =
-        crate::compaction::segment_tokens(&ctx.history, turn_start.saturating_add(1), cut);
+    let reclaimed_tokens = folded_tokens;
     ctx.turn_fold_state.fold = Some(crate::compaction::TurnFold {
         up_to_index: cut,
         summary: summary.text,

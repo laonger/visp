@@ -208,6 +208,36 @@ fn respects_prev_up_to_index() {
     assert_eq!(cut, 5);
 }
 
+// ── 摘要目标预算（P1-6）：`min(max_summary_tokens, segment − deficit)` ────────
+
+#[test]
+fn target_tokens_capped_by_max_summary_tokens() {
+    // available 1000 × 0.5 = 500，current 1000 → deficit 500；
+    // segment 远大于预算时由配置上界收紧。
+    let policy = policy(1, 1_000);
+    assert_eq!(policy.summary_target_tokens(10_000, 1_500), 1_500);
+    assert_eq!(
+        policy.summary_target_tokens(10_000, 0),
+        0,
+        "配置上界为 0 时尊重配置，不凭空放大"
+    );
+}
+
+#[test]
+fn target_tokens_minus_deficit() {
+    // segment 800 − deficit 500 = 300，小于配置上界 1500。
+    let policy = policy(1, 1_000);
+    assert_eq!(policy.summary_target_tokens(800, 1_500), 300);
+}
+
+#[test]
+fn target_tokens_floor_at_minimum() {
+    // deficit 超过段长：不放大、不产生 0 目标，夹到最小 1。
+    let policy = policy(1, 1_000);
+    assert_eq!(policy.summary_target_tokens(200, 1_500), 1);
+    assert_eq!(policy.summary_target_tokens(0, 1_500), 1);
+}
+
 /// 独立于实现检查 `cut` 是否拆开配对。
 fn splits_pair(history: &[Message], cut: usize) -> bool {
     for msg in &history[..cut] {
