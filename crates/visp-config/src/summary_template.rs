@@ -146,29 +146,6 @@ impl SummaryTemplate {
     pub fn version_tag(&self) -> String {
         self.version.clone()
     }
-
-    /// 渲染模板，返回 `(system, user)` 两段。
-    ///
-    /// 占位符单遍替换，已被代入的内容不会被再次替换（避免消息正文里的
-    /// 字面 `{language}` 等被二次展开）。`prev_summary` 为空时原样留空。
-    pub fn render(
-        &self,
-        prev_summary: &str,
-        messages: &str,
-        target_tokens: u64,
-        language: &str,
-    ) -> (String, String) {
-        (
-            fill_placeholders(
-                &self.system,
-                prev_summary,
-                messages,
-                target_tokens,
-                language,
-            ),
-            fill_placeholders(&self.user, prev_summary, messages, target_tokens, language),
-        )
-    }
 }
 
 /// 拆分 `=== system ===` / `=== user ===` 两段并去除首尾空白。
@@ -183,46 +160,4 @@ fn content_hash_tag(content: &str) -> String {
     let digest = Sha256::digest(content.as_bytes());
     let hex = format!("{digest:x}");
     hex[..8].to_string()
-}
-
-/// 单遍替换四个占位符；未知的 `{...}` 原样保留。
-fn fill_placeholders(
-    template: &str,
-    prev_summary: &str,
-    messages: &str,
-    target_tokens: u64,
-    language: &str,
-) -> String {
-    const PLACEHOLDERS: [(&str, usize); 4] = [
-        ("{prev_summary}", 14),
-        ("{messages}", 10),
-        ("{target_tokens}", 15),
-        ("{language}", 10),
-    ];
-
-    let target = target_tokens.to_string();
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find('{') {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start..];
-        let Some(&(placeholder, len)) = PLACEHOLDERS
-            .iter()
-            .find(|(placeholder, _)| tail.starts_with(placeholder))
-        else {
-            out.push('{');
-            rest = &tail[1..];
-            continue;
-        };
-        let value = match placeholder {
-            "{prev_summary}" => prev_summary,
-            "{messages}" => messages,
-            "{target_tokens}" => target.as_str(),
-            _ => language,
-        };
-        out.push_str(value);
-        rest = &tail[len..];
-    }
-    out.push_str(rest);
-    out
 }
