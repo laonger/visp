@@ -44,6 +44,7 @@ fn test_migrate_creates_indexes() {
         .unwrap();
     let expected: Vec<&str> = vec![
         "idx_approval_decision_session",
+        "idx_approval_decision_session_tool_call",
         "idx_checkpoint_session",
         "idx_message_session",
         "idx_message_session_role",
@@ -789,5 +790,63 @@ fn test_migrate_v9_to_v10_adds_user_query_and_approval() {
     assert_eq!(version, Migrator::VERSION);
 
     // 重复迁移不报错（幂等）
+    Migrator::run(&conn).unwrap();
+}
+
+#[test]
+fn migration_dedupes_existing_duplicates() {
+    // 模拟 v10 库：approval_decision 尚无唯一索引，且存在存量重复行。
+    let conn = setup_db();
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_approval_decision_session_tool_call;
+         PRAGMA user_version = 10;
+         INSERT INTO session (id, project_path, created_at, updated_at)
+             VALUES ('mig-sess', '/tmp', 0, 0);
+         INSERT INTO approval_decision
+             (session_id, tool_call_id, tool_name, decision, detail, created_at)
+         VALUES
+             ('mig-sess', 'call-1', 'bash', 'approve', 'old', 1000),
+             ('mig-sess', 'call-1', 'bash', 'deny', 'new', 2000),
+             ('mig-sess', 'call-2', 'read_file', 'always_allow', NULL, 3000);",
+    )
+    .unwrap();
+
+    Migrator::run(&conn).unwrap();
+
+    // 每组 (session_id, tool_call_id) 仅保留最新（id 最大）一条。
+    let rows: Vec<(String, String, i64)> = conn
+        .prepare(
+            "SELECT tool_call_id, decision, created_at
+             FROM approval_decision ORDER BY id ASC",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("call-1".to_string(), "deny".to_string(), 2000),
+            ("call-2".to_string(), "always_allow".to_string(), 3000),
+        ],
+        "迁移应清除存量重复行并保留每组最新一条"
+    );
+
+    // 唯一索引已建立。
+    let idx_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type='index' AND name='idx_approval_decision_session_tool_call'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        idx_count, 1,
+        "迁移应建立 (session_id, tool_call_id) 唯一索引"
+    );
+
+    // 重复迁移幂等。
     Migrator::run(&conn).unwrap();
 }

@@ -121,6 +121,9 @@ impl Migrator {
         "CREATE INDEX IF NOT EXISTS idx_session_parent_id ON session(parent_id);",
         "CREATE INDEX IF NOT EXISTS idx_checkpoint_session ON session_checkpoint(session_id, id);",
         "CREATE INDEX IF NOT EXISTS idx_approval_decision_session ON approval_decision(session_id, id);",
+        // v10->v11: 同一工具调用只保留一条审批决策（P2-23）。
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_decision_session_tool_call
+             ON approval_decision(session_id, tool_call_id);",
     ];
 
     /// Run all pending migrations.
@@ -274,6 +277,20 @@ impl Migrator {
                 conn.execute_batch("ALTER TABLE session ADD COLUMN parent_tool_call_id TEXT;")?;
             }
         }
+
+        // v10→v11: approval_decision 唯一约束前清理存量重复行（P2-23）。
+        // 同 (session_id, tool_call_id) 保留最新（id 最大）一条；tool_call_id 为
+        // NULL 的行不参与去重——SQLite 的 UNIQUE 索引视每个 NULL 互不相等，
+        // 这些行本就不会冲突。清理后建唯一索引，重复迁移时该语句自然为空操作。
+        conn.execute_batch(
+            "DELETE FROM approval_decision
+             WHERE tool_call_id IS NOT NULL
+               AND id NOT IN (
+                   SELECT MAX(id) FROM approval_decision
+                   WHERE tool_call_id IS NOT NULL
+                   GROUP BY session_id, tool_call_id
+               );",
+        )?;
 
         // Create indexes (after all columns exist from version-specific migrations)
         for idx in Self::INDEXES {

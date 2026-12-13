@@ -65,6 +65,38 @@ fn test_insert_and_list_order() {
     assert!(records[0].created_at > 0);
 }
 
+/// 同一 (session_id, tool_call_id) 重复落库 → upsert 覆盖，表内仅一条且为最新状态（P2-23）。
+#[test]
+fn duplicate_approval_upserts_instead_of_inserting() {
+    let conn = setup();
+    insert_session(&conn, "ses-ap-upsert");
+
+    let mut first = record("ses-ap-upsert", "bash", ApprovalDecision::Approve);
+    first.detail = Some("first".to_string());
+    first.created_at = 1_000;
+    ApprovalDecisionRepo::insert(&conn, &first).unwrap();
+
+    let mut second = record("ses-ap-upsert", "bash", ApprovalDecision::Deny);
+    second.detail = Some("second".to_string());
+    second.created_at = 2_000;
+    let id = ApprovalDecisionRepo::insert(&conn, &second).unwrap();
+
+    let records = ApprovalDecisionRepo::list_by_session(&conn, "ses-ap-upsert").unwrap();
+    assert_eq!(records.len(), 1, "重复审批必须 upsert 而非新增行");
+    assert_eq!(records[0].decision, ApprovalDecision::Deny);
+    assert_eq!(records[0].detail.as_deref(), Some("second"));
+    assert_eq!(records[0].created_at, 2_000);
+
+    let row_id: i64 = conn
+        .query_row(
+            "SELECT id FROM approval_decision WHERE session_id = 'ses-ap-upsert'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(id, row_id, "upsert 应返回唯一行的 id");
+}
+
 #[test]
 fn test_list_filters_by_session() {
     let conn = setup();
