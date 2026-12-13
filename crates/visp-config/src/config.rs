@@ -1423,13 +1423,22 @@ fn degrade_invalid_hooks(hooks: &mut HooksConfig, source: &str) {
     }
 }
 
+/// 加载完成后的统一校验管线：wire 矩阵校验 + compaction 校验/clamp。
+///
+/// 无论配置来自 CLI `--config` 还是默认发现路径，都必须经过同一份逻辑——
+/// 校验覆盖面取决于「配置是什么」，而非「配置从哪来」（P1-8）。
+fn finalize_loaded_config(mut config: DaemonConfig) -> Result<DaemonConfig, String> {
+    validate_wire_matrix(&config.llm.models)?;
+    validate_and_warn_compaction(&mut config.compaction)?;
+    Ok(config)
+}
+
 pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
     // 1. 如果通过 CLI 参数指定了配置文件，直接使用该文件（最高优先级，跳过 merge）
     if let Some(path) = config_path {
         let mut config = load_from_file(path)?;
         degrade_invalid_hooks(&mut config.hooks, &path.display().to_string());
-        validate_wire_matrix(&config.llm.models)?;
-        return Ok(config);
+        return finalize_loaded_config(config);
     }
 
     // 2. 加载全局配置 ~/.config/visp/daemon.toml
@@ -1505,11 +1514,8 @@ pub fn load_config(config_path: Option<&Path>) -> Result<DaemonConfig, String> {
         }
     }
 
-    // 5. 校验显式配置的 (protocol, wire) 组合（merge 后、env 覆盖后的最终状态）
-    validate_wire_matrix(&config.llm.models)?;
-    validate_and_warn_compaction(&mut config.compaction)?;
-
-    Ok(config)
+    // 5. 统一校验管线（merge 后、env 覆盖后的最终状态）
+    finalize_loaded_config(config)
 }
 
 /// 若 `value` 整体是 `${NAME}` 形式的环境变量引用，返回 `NAME`。
@@ -5752,6 +5758,32 @@ listen_addr = "127.0.0.1:50051"
 mod tests_compaction {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn explicit_config_runs_full_validation() {
+        // CLI --config 与默认发现路径必须经过同一条校验管线：
+        // 非法 ratio 拒绝启动，越界计数字段回退默认值（P1-8）。
+        let mut invalid = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            invalid,
+            "[compaction]\ntrigger_ratio = 0.5\ntarget_ratio = 0.6"
+        )
+        .unwrap();
+        let err = load_config(Some(invalid.path())).expect_err("非法 compaction 配置必须拒绝启动");
+        assert!(
+            err.contains("target_ratio") && err.contains("trigger_ratio"),
+            "错误信息应说明 ratio 约束：{err}"
+        );
+
+        let mut clamped = tempfile::NamedTempFile::new().unwrap();
+        writeln!(clamped, "[compaction]\nkeep_recent_turns = 0").unwrap();
+        let config = load_config(Some(clamped.path())).unwrap();
+        assert_eq!(
+            config.compaction.keep_recent_turns,
+            default_compaction_keep_recent_turns(),
+            "回退默认值后仍应沿用全局配置的默认值"
+        );
+    }
 
     #[test]
     fn compaction_default_enabled_true() {
