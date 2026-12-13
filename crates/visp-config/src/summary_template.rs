@@ -92,6 +92,17 @@ impl SummaryTemplate {
             }
         };
 
+        let Some((system, user)) = split_sections(&content) else {
+            return (
+                Self::builtin(),
+                vec![format!(
+                    "summary template {} is missing the `{SYSTEM_HEADER}` / `{USER_HEADER}` \
+                     section headers; falling back to builtin {DEFAULT_SUMMARY_TEMPLATE_VERSION}",
+                    path.display()
+                )],
+            );
+        };
+
         if let Some(missing) = REQUIRED_PLACEHOLDERS
             .iter()
             .find(|placeholder| !content.contains(**placeholder))
@@ -106,16 +117,19 @@ impl SummaryTemplate {
             );
         }
 
-        let Some((system, user)) = split_sections(&content) else {
+        // P1-11：渲染器要求 `{messages}` 位于 user 段；加载期提前到同一口径，
+        // 避免只在 system 段时加载通过、运行期每次失败进冷却。
+        if !user.contains("{messages}") {
             return (
                 Self::builtin(),
                 vec![format!(
-                    "summary template {} is missing the `{SYSTEM_HEADER}` / `{USER_HEADER}` \
-                     section headers; falling back to builtin {DEFAULT_SUMMARY_TEMPLATE_VERSION}",
+                    "summary template {} places {{messages}} outside the user 段: \
+                     `{{messages}}` must be in the user 段 (conversation body); \
+                     falling back to builtin {DEFAULT_SUMMARY_TEMPLATE_VERSION}",
                     path.display()
                 )],
             );
-        };
+        }
 
         let version = content_hash_tag(&content);
         (
