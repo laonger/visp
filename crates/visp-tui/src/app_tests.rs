@@ -853,6 +853,72 @@ fn test_render_pending_replay_agent_call_with_sub_session() {
     assert_eq!(tab.messages[0].tool_result.as_deref(), Some("done"));
 }
 
+fn approval_notice(
+    tool_call_id: &str,
+    tool_name: &str,
+    decision: &str,
+    detail: &str,
+) -> visp_proto::visp::ServerMessage {
+    visp_proto::visp::ServerMessage {
+        payload: Some(visp_proto::visp::server_message::Payload::ApprovalDecision(
+            visp_proto::visp::ApprovalDecisionNotice {
+                tool_name: tool_name.into(),
+                tool_call_id: tool_call_id.into(),
+                decision: decision.into(),
+                detail: detail.into(),
+                session_id: String::new(),
+            },
+        )),
+    }
+}
+
+/// 回放审批块按 tool_call_id 插到对应工具调用之后（P2-26）。
+///
+/// 场景：审批后工具被取消/崩溃，没有 ToolResult；daemon 在回放末尾补发审批帧。
+/// TUI 不能直接 append，否则审批块与 ToolCall 分离到会话末尾。
+#[test]
+fn replay_approval_inserted_after_matching_tool_call() {
+    let mut tab = TabEntry::new("sid", "agent");
+    tab.frames.push(tool_call("bash", "c1", r#"{"cmd":"ls"}"#));
+    tab.frames
+        .push(tool_call("read_file", "c2", r#"{"path":"a"}"#));
+    // 审批帧晚于其他工具调用到达（daemon 末尾补发）。
+    tab.frames
+        .push(approval_notice("c1", "bash", "deny", "timeout"));
+
+    tab.render_pending();
+
+    assert_eq!(tab.messages.len(), 3);
+    assert_eq!(tab.messages[0].call_id.as_deref(), Some("c1"));
+    assert_eq!(tab.messages[2].call_id.as_deref(), Some("c2"));
+    assert!(
+        matches!(tab.messages[1].line_type, LineType::Approval),
+        "审批块应紧跟在匹配的 ToolCall 之后，而不是堆到末尾"
+    );
+    assert_eq!(
+        tab.messages[1].content,
+        approval_block_text("deny", "timeout", "bash")
+    );
+}
+
+/// tool_call_id 找不到对应工具调用时回落 append，保持回放顺序稳定（P2-26）。
+#[test]
+fn replay_approval_falls_back_to_append() {
+    let mut tab = TabEntry::new("sid", "agent");
+    tab.frames.push(tool_call("bash", "c1", r#"{}"#));
+    tab.frames
+        .push(approval_notice("missing-call", "bash", "approve", ""));
+
+    tab.render_pending();
+
+    assert_eq!(tab.messages.len(), 2);
+    assert_eq!(tab.messages[0].call_id.as_deref(), Some("c1"));
+    assert!(
+        matches!(tab.messages[1].line_type, LineType::Approval),
+        "无匹配 tool_call_id 时审批块回落追加到末尾"
+    );
+}
+
 #[test]
 fn test_render_pending_idempotent() {
     let mut tab = TabEntry::new("sid", "agent");

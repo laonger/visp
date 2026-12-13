@@ -665,6 +665,36 @@ impl TabEntry {
         }
     }
 
+    /// 回放审批块：按 `tool_call_id` 插到对应 ToolCall/AgentCall 之后；
+    /// 找不到匹配（空 id / 工具调用已被截断）时回落 append，保持顺序稳定（P2-26）。
+    pub fn insert_approval_after_tool_call(&mut self, tool_call_id: &str, content: String) {
+        let anchor = if tool_call_id.is_empty() {
+            None
+        } else {
+            self.messages.iter().rposition(|m| {
+                matches!(
+                    m.line_type,
+                    LineType::ToolCall { .. } | LineType::AgentCall { .. }
+                ) && m.call_id.as_deref() == Some(tool_call_id)
+            })
+        };
+        let line = ChatLine {
+            id: self.next_message_id,
+            version: 0,
+            line_type: LineType::Approval,
+            content,
+            call_id: None,
+            tool_result: None,
+            tool_error: false,
+            sub_session_id: None,
+        };
+        self.next_message_id += 1;
+        match anchor {
+            Some(idx) => self.messages.insert(idx + 1, line),
+            None => self.messages.push(line),
+        }
+    }
+
     /// 按 id 查找消息并更新内容，版本号 +1。
     pub fn update_message(&mut self, id: u64, content: String) {
         if let Some(msg) = self.messages.iter_mut().find(|m| m.id == id) {
@@ -800,13 +830,12 @@ impl TabEntry {
                     }
                 }
                 Some(server_message::Payload::ApprovalDecision(a)) => {
-                    // 回放：只读展示工具审批决策；位置由 daemon 保证（在
-                    // 对应 ToolResult 之前），TUI 无需排序。
+                    // 回放：只读展示工具审批决策。按 tool_call_id 插到对应
+                    // ToolCall/AgentCall 之后；无匹配时回落 append（P2-26）。
                     self.flush_streaming();
-                    self.push_chat_line(
-                        LineType::Approval,
+                    self.insert_approval_after_tool_call(
+                        &a.tool_call_id,
                         approval_block_text(&a.decision, &a.detail, &a.tool_name),
-                        None,
                     );
                 }
                 Some(server_message::Payload::Error(err)) => {
