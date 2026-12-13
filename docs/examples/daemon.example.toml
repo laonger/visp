@@ -243,6 +243,8 @@ max_context_tokens = 128000
 
 # 目标阈值：压缩后期望的占用率上限（切割点选择的校验目标）
 # target_ratio = 0.30
+# 回合内压缩开启（默认）时还须满足 target_ratio < [compaction.in_turn].trigger_ratio：
+# 折叠目标线必须低于回合内触发线，否则折叠后仍越线、同一回合反复折叠，加载期报错。
 
 # 至少保留最近 N 个完整回合的原文
 # 须 >= 1，越界回退默认值 3
@@ -300,7 +302,8 @@ max_context_tokens = 128000
 # apply_to_sub_agents = true
 
 # 触发阈值：占用超过 available × trigger_ratio 时触发
-# 须满足 0 < trigger_ratio < 1.0，越界时加载报错（不静默回退）
+# 须满足 0 < trigger_ratio < 1.0，越界时加载报错（不静默回退）；
+# enabled = true 时还须满足 target_ratio < trigger_ratio（见上方 target_ratio 注释）
 # trigger_ratio = 0.80
 
 # iteration 号小于该值不触发（回合刚起步时增量小，摘要收益低）

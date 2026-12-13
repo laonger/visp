@@ -1147,12 +1147,27 @@ fn default_compaction_section() -> CompactionSection {
     CompactionSection::default()
 }
 
+/// 顶层 compaction 计数字段的上界（P2-20；取值按字段语义，千量级）。
+const MAX_KEEP_RECENT_TURNS: usize = 10_000;
+/// 摘要正文 token 上限的上界：超过后回退默认值。
+const MAX_SUMMARY_TOKENS: u32 = 100_000;
+/// 回合内保留 iteration 数的上界（一个回合通常只有几十个 iteration）。
+const MAX_IN_TURN_KEEP_RECENT_ITERATIONS: u32 = 1_000;
+/// 回合内失败冷却的上界（与顶层 `failure_cooldown_turns <= 100` 同口径）。
+const MAX_IN_TURN_FAILURE_COOLDOWN_ITERATIONS: u32 = 100;
+
 /// 校验 [compaction] 配置。
 ///
-/// 硬性约束：`0 < target_ratio < trigger_ratio <= 1.0`，违反则返回配置错误
-/// （拒绝以错误配置启动）。软性问题以 warning 返回，由调用方写入既有日志通道：
-/// `summary_model` 显式指定但 `summary_max_context_tokens == 0` 时无法确定摘要
-/// 窗口，语义回退为「跟随会话模型窗口」。
+/// 硬性约束：
+/// - `0 < target_ratio < trigger_ratio <= 1.0`；
+/// - `0 < in_turn.trigger_ratio < 1.0`；
+/// - `in_turn.enabled = true` 时 `target_ratio < in_turn.trigger_ratio`（否则折叠到
+///   目标线后仍高于回合内触发线，同一回合会反复折叠）。
+///
+/// 违反任一约束返回配置错误（拒绝以错误配置启动）。软性问题以 warning 返回，
+/// 由调用方写入既有日志通道：`summary_model` 显式指定但
+/// `summary_max_context_tokens == 0` 时无法确定摘要窗口，语义回退为「跟随会话
+/// 模型窗口」；`in_turn.max_per_turn == 0` 视为关闭意图，提示改用 `enabled = false`。
 pub fn validate_compaction_section(section: &CompactionSection) -> Result<Vec<String>, String> {
     if !(section.target_ratio > 0.0
         && section.target_ratio < section.trigger_ratio
@@ -1173,6 +1188,18 @@ pub fn validate_compaction_section(section: &CompactionSection) -> Result<Vec<St
         ));
     }
 
+    // P1-10：回合内折叠目标（顶层 target_ratio）必须严格低于回合内触发线。
+    // 仅 enabled=true 时校验：功能关闭时不因未用字段的矛盾拒绝启动。
+    if section.in_turn.enabled && section.target_ratio >= section.in_turn.trigger_ratio {
+        return Err(format!(
+            "invalid compaction ratio relation: [compaction.in_turn] is enabled, so require \
+             target_ratio < [compaction.in_turn].trigger_ratio; got target_ratio={}, \
+             in_turn.trigger_ratio={} (folding to a target at or above the trigger line \
+             would re-trigger in the same turn)",
+            section.target_ratio, section.in_turn.trigger_ratio
+        ));
+    }
+
     let mut warnings = Vec::new();
     if section.summary_model.is_some() && section.summary_max_context_tokens == 0 {
         warnings.push(
@@ -1181,17 +1208,27 @@ pub fn validate_compaction_section(section: &CompactionSection) -> Result<Vec<St
                 .to_string(),
         );
     }
+    if section.in_turn.max_per_turn == 0 {
+        warnings.push(
+            "max_per_turn = 0 disables in-turn compaction; prefer \
+             [compaction.in_turn] enabled = false"
+                .to_string(),
+        );
+    }
     Ok(warnings)
 }
 
 /// 校验 compaction 配置并对越界范围字段回退默认值。
 ///
-/// 先执行 [`validate_compaction_section`] 的硬性校验与既有软 warning；随后对四个
-/// 可用默认值修正的范围字段做归一化，越界时把字段回退为对应默认值并追加一条 warning：
-/// - `keep_recent_turns >= 1`（回退 `3`）
-/// - `max_summary_tokens >= 256`（回退 `2000`）
+/// 先执行 [`validate_compaction_section`] 的硬性校验与既有软 warning；随后对可用
+/// 默认值修正的计数字段做归一化，越界时把字段回退为对应默认值并追加一条 warning：
+/// - `keep_recent_turns ∈ [1, 10000]`（回退 `3`）
+/// - `max_summary_tokens ∈ [256, 100000]`（回退 `2000`）
 /// - `timeout_secs > 0`（回退 `60`）
 /// - `failure_cooldown_turns <= 100`（回退 `3`）
+/// - `in_turn.max_summary_tokens > 0`（回退 `1500`）
+/// - `in_turn.keep_recent_iterations <= 1000`（回退 `2`）
+/// - `in_turn.failure_cooldown_iterations <= 100`（回退 `5`）
 pub fn normalize_compaction_section(
     section: &mut CompactionSection,
 ) -> Result<Vec<String>, String> {
@@ -1203,12 +1240,28 @@ pub fn normalize_compaction_section(
             default_compaction_keep_recent_turns()
         ));
         section.keep_recent_turns = default_compaction_keep_recent_turns();
+    } else if section.keep_recent_turns > MAX_KEEP_RECENT_TURNS {
+        warnings.push(format!(
+            "keep_recent_turns = {} is out of range (require <= {}); falling back to {}",
+            section.keep_recent_turns,
+            MAX_KEEP_RECENT_TURNS,
+            default_compaction_keep_recent_turns()
+        ));
+        section.keep_recent_turns = default_compaction_keep_recent_turns();
     }
 
     if section.max_summary_tokens < 256 {
         warnings.push(format!(
             "max_summary_tokens = {} is invalid (require >= 256); falling back to {}",
             section.max_summary_tokens,
+            default_compaction_max_summary_tokens()
+        ));
+        section.max_summary_tokens = default_compaction_max_summary_tokens();
+    } else if section.max_summary_tokens > MAX_SUMMARY_TOKENS {
+        warnings.push(format!(
+            "max_summary_tokens = {} is out of range (require <= {}); falling back to {}",
+            section.max_summary_tokens,
+            MAX_SUMMARY_TOKENS,
             default_compaction_max_summary_tokens()
         ));
         section.max_summary_tokens = default_compaction_max_summary_tokens();
@@ -1229,6 +1282,38 @@ pub fn normalize_compaction_section(
             default_compaction_failure_cooldown_turns()
         ));
         section.failure_cooldown_turns = default_compaction_failure_cooldown_turns();
+    }
+
+    // P1-9：回合内计数字段。max_per_turn = 0 由校验层给出「改用 enabled=false」
+    // 的 warning 并保留原值；其余病态数值回退默认值。
+    if section.in_turn.max_summary_tokens == 0 {
+        warnings.push(format!(
+            "in_turn.max_summary_tokens = 0 is invalid (require > 0); falling back to {}",
+            default_in_turn_max_summary_tokens()
+        ));
+        section.in_turn.max_summary_tokens = default_in_turn_max_summary_tokens();
+    }
+
+    if section.in_turn.keep_recent_iterations > MAX_IN_TURN_KEEP_RECENT_ITERATIONS {
+        warnings.push(format!(
+            "in_turn.keep_recent_iterations = {} is out of range (require <= {}); \
+             falling back to {}",
+            section.in_turn.keep_recent_iterations,
+            MAX_IN_TURN_KEEP_RECENT_ITERATIONS,
+            default_in_turn_keep_recent_iterations()
+        ));
+        section.in_turn.keep_recent_iterations = default_in_turn_keep_recent_iterations();
+    }
+
+    if section.in_turn.failure_cooldown_iterations > MAX_IN_TURN_FAILURE_COOLDOWN_ITERATIONS {
+        warnings.push(format!(
+            "in_turn.failure_cooldown_iterations = {} is out of range (require <= {}); \
+             falling back to {}",
+            section.in_turn.failure_cooldown_iterations,
+            MAX_IN_TURN_FAILURE_COOLDOWN_ITERATIONS,
+            default_in_turn_failure_cooldown_iterations()
+        ));
+        section.in_turn.failure_cooldown_iterations = default_in_turn_failure_cooldown_iterations();
     }
 
     Ok(warnings)
@@ -5881,6 +5966,115 @@ mod tests_compaction {
     }
 
     #[test]
+    fn max_per_turn_zero_means_disabled_with_warning() {
+        // max_per_turn = 0 有「关闭」语义：保留 0，但提示改用 enabled = false（P1-9）。
+        let mut section = CompactionSection {
+            in_turn: InTurnSection {
+                max_per_turn: 0,
+                ..InTurnSection::default()
+            },
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+
+        assert_eq!(section.in_turn.max_per_turn, 0, "0 是合法的关闭意图");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("max_per_turn") && warnings[0].contains("enabled = false"),
+            "warning 应建议改用 enabled = false：{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn in_turn_numeric_fields_clamped() {
+        // 病态数值回退默认值并 warning：max_summary_tokens=0、
+        // keep_recent_iterations / failure_cooldown_iterations 极大值（P1-9）。
+        let mut section = CompactionSection {
+            in_turn: InTurnSection {
+                max_summary_tokens: 0,
+                keep_recent_iterations: u32::MAX,
+                failure_cooldown_iterations: u32::MAX,
+                ..InTurnSection::default()
+            },
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+
+        assert_eq!(section.in_turn.max_summary_tokens, 1500);
+        assert_eq!(section.in_turn.keep_recent_iterations, 2);
+        assert_eq!(section.in_turn.failure_cooldown_iterations, 5);
+        assert_eq!(warnings.len(), 3, "每个回退字段一条 warning：{warnings:?}");
+    }
+
+    #[test]
+    fn target_ratio_must_be_below_trigger_ratio() {
+        // enabled=true 时 target_ratio 必须严格低于 in_turn.trigger_ratio（P1-10）。
+        for target_ratio in [0.80_f32, 0.85] {
+            let section = CompactionSection {
+                trigger_ratio: 0.90,
+                target_ratio,
+                in_turn: InTurnSection {
+                    trigger_ratio: 0.80,
+                    ..InTurnSection::default()
+                },
+                ..CompactionSection::default()
+            };
+            let err = validate_compaction_section(&section)
+                .expect_err(&format!("target_ratio = {target_ratio} 应被拒绝"));
+            assert!(
+                err.contains("target_ratio") && err.contains("trigger_ratio"),
+                "错误信息应说明两条线的关系：{err}"
+            );
+        }
+
+        // target_ratio < in_turn.trigger_ratio 合法。
+        let valid = CompactionSection {
+            trigger_ratio: 0.90,
+            target_ratio: 0.70,
+            in_turn: InTurnSection {
+                trigger_ratio: 0.80,
+                ..InTurnSection::default()
+            },
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&valid).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ratio_check_skipped_when_disabled() {
+        // in_turn 关闭时不因未使用字段的矛盾拒绝启动（P1-10）。
+        let section = CompactionSection {
+            trigger_ratio: 0.90,
+            target_ratio: 0.85,
+            in_turn: InTurnSection {
+                enabled: false,
+                trigger_ratio: 0.80,
+                ..InTurnSection::default()
+            },
+            ..CompactionSection::default()
+        };
+        assert!(validate_compaction_section(&section).unwrap().is_empty());
+    }
+
+    #[test]
+    fn top_level_fields_clamped_to_upper_bound() {
+        // 顶层 compaction 计数字段的极大值回退默认值并 warning（P2-20）。
+        let mut section = CompactionSection {
+            keep_recent_turns: usize::MAX,
+            max_summary_tokens: u32::MAX,
+            ..CompactionSection::default()
+        };
+        let warnings = normalize_compaction_section(&mut section).unwrap();
+
+        assert_eq!(section.keep_recent_turns, 3);
+        assert_eq!(section.max_summary_tokens, 2000);
+        assert_eq!(warnings.len(), 2, "每个回退字段一条 warning：{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("keep_recent_turns")));
+        assert!(warnings.iter().any(|w| w.contains("max_summary_tokens")));
+    }
+
+    #[test]
     fn compaction_default_enabled_true() {
         // 缺省配置 → 默认值：开启、触发/目标比为 0.75/0.30
         let config: DaemonConfig = toml::from_str("").unwrap();
@@ -6203,8 +6397,8 @@ mod tests_compaction {
             );
         }
 
-        // 边界内的合法值不报错
-        for ratio in ["0.0001", "0.80", "0.9999"] {
+        // 边界内的合法值不报错（同时须 > target_ratio=0.30，见 P1-10 交叉校验）
+        for ratio in ["0.31", "0.80", "0.9999"] {
             let section: CompactionSection =
                 toml::from_str(&format!("[in_turn]\ntrigger_ratio = {ratio}\n")).unwrap();
             assert!(validate_compaction_section(&section).unwrap().is_empty());
