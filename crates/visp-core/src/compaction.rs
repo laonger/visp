@@ -109,7 +109,8 @@ pub struct CompactionPolicy {
     pub min_messages: usize,
     /// 摘要输出 token 上限
     pub max_summary_tokens: u32,
-    /// 摘要 LLM 调用超时（秒）
+    /// 摘要 LLM 调用空闲超时（秒）：距上一个流事件（含首响应与相邻 chunk）
+    /// 超过该间隔即判超时；`0` = 不设超时
     pub timeout_secs: u64,
     /// 压缩失败后的冷却轮次
     pub failure_cooldown_turns: u32,
@@ -178,7 +179,7 @@ impl fmt::Display for CompactionError {
         match self {
             Self::Disabled => write!(f, "compaction is disabled"),
             Self::Cancelled => write!(f, "compaction was cancelled"),
-            Self::TimedOut => write!(f, "compaction summary call timed out"),
+            Self::TimedOut => write!(f, "compaction summary call idle timeout (no stream chunk within timeout_secs)"),
             Self::Provider(message) => write!(f, "compaction provider error: {message}"),
             Self::EmptySummary => write!(f, "summary model returned an empty summary"),
             Self::Template(message) => write!(f, "summary template error: {message}"),
@@ -247,8 +248,9 @@ pub struct TurnSummary {
 
 /// 回合内摘要执行器接口（visp-core 定义、daemon 实现注入）。
 ///
-/// 约束：非流式、`temperature = 0`、不注入工具与项目规则；超时复用
-/// `[compaction] timeout_secs`；取消经 `cancel` 令牌传递，取消即失败返回。
+/// 约束：非流式、`temperature = 0`、不注入工具与项目规则；空闲超时复用
+/// `[compaction] timeout_secs`（距上一个流事件超过该秒数即失败，`0` = 不设
+/// 超时）；取消经 `cancel` 令牌传递，取消即失败返回。
 /// 任何失败由调用方决定放弃本次折叠，不重试烧钱。
 #[async_trait]
 pub trait InTurnCompactor: Send + Sync {

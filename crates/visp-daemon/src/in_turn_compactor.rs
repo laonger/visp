@@ -52,7 +52,8 @@ pub struct DaemonInTurnCompactor {
     provider: Arc<dyn LlmProvider>,
     /// 摘要调用配置（已应用 `summary_model` / `summary_provider` 覆盖）。
     call_config: LlmConfig,
-    /// 摘要调用超时（复用 `[compaction] timeout_secs`）。
+    /// 摘要调用空闲超时（复用 `[compaction] timeout_secs`；距上一个流事件
+    /// 超过该秒数即失败）。
     timeout_secs: u64,
     /// 摘要模板（复用回合起点压缩的内置模板 / 覆盖文件）。
     template: SummaryTemplate,

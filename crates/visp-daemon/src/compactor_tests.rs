@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::stream;
+use futures::{StreamExt, stream};
 use tokio_util::sync::CancellationToken;
 
 use visp_config::{LlmConfig, SummaryTemplate};
@@ -87,6 +87,11 @@ impl CheckpointStore for MemoryStore {
 enum Script {
     Events(Vec<ChatEvent>),
     Hang,
+    /// 每个事件前先睡 `interval`，共 `chunks` 个 TextDelta 后接 `Done`：
+    /// 总时长 `(chunks + 1) * interval`，用于验证空闲超时语义。
+    Drip { interval: Duration, chunks: usize },
+    /// 先产出 `prefix` 个 TextDelta，然后永久停顿（流不结束也不出事件）。
+    StallAfterPrefix { prefix: usize },
 }
 
 #[derive(Clone)]
@@ -147,6 +152,23 @@ impl LlmProvider for ScriptProvider {
         match script {
             Script::Events(events) => Ok(Box::pin(stream::iter(events.into_iter().map(Ok)))),
             Script::Hang => Ok(Box::pin(stream::pending())),
+            Script::Drip { interval, chunks } => {
+                let mut events: Vec<Result<ChatEvent, LlmError>> = (0..chunks)
+                    .map(|_| Ok(ChatEvent::TextDelta("a".into())))
+                    .collect();
+                events.push(Ok(ChatEvent::Done));
+                // 每个事件前先睡 `interval`：相邻事件间隔 = interval。
+                Ok(Box::pin(stream::iter(events).then(move |event| async move {
+                    tokio::time::sleep(interval).await;
+                    event
+                })))
+            }
+            Script::StallAfterPrefix { prefix } => {
+                let events: Vec<Result<ChatEvent, LlmError>> = (0..prefix)
+                    .map(|_| Ok(ChatEvent::TextDelta("a".into())))
+                    .collect();
+                Ok(Box::pin(stream::iter(events).chain(stream::pending())))
+            }
         }
     }
 }
@@ -462,6 +484,54 @@ async fn timeout_aborts() {
     )
     .await
     .expect_err("hanging provider must time out");
+    assert_eq!(error, CompactionError::TimedOut);
+    assert!(store.all().is_empty(), "timeout must not write checkpoint");
+}
+
+/// 空闲超时语义：chunk 间隔小于超时窗口的慢流，即使总时长超过窗口也照常完成。
+#[tokio::test(start_paused = true)]
+async fn idle_timeout_allows_slow_drip() {
+    let history = turn_history();
+    // 10 个 chunk、间隔 200ms：总时长 2.2s 远超 1s 的总窗口，但间隔均 < 1s。
+    let provider = ScriptProvider::new(vec![Script::Drip {
+        interval: Duration::from_millis(200),
+        chunks: 10,
+    }]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let checkpoint = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect("slow-but-alive stream must not time out")
+    .expect("cut point exists");
+    assert_eq!(checkpoint.summary, "a".repeat(10));
+}
+
+/// 空闲超时语义：流中途停顿（出过 chunk 但不再有事件）同样判超时。
+#[tokio::test(start_paused = true)]
+async fn idle_timeout_fires_on_mid_stream_stall() {
+    let history = turn_history();
+    let provider = ScriptProvider::new(vec![Script::StallAfterPrefix { prefix: 1 }]);
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+
+    let error = run(
+        &history,
+        &session_config(),
+        &policy(),
+        &provider,
+        &store,
+        &cancel,
+    )
+    .await
+    .expect_err("stalled stream must time out");
     assert_eq!(error, CompactionError::TimedOut);
     assert!(store.all().is_empty(), "timeout must not write checkpoint");
 }

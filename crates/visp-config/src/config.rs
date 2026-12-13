@@ -919,7 +919,8 @@ pub struct CompactionSection {
     /// 不做验收校验（超长摘要照常接受）。
     #[serde(default = "default_compaction_max_summary_tokens")]
     pub max_summary_tokens: u32,
-    /// 摘要 LLM 调用超时（秒）。
+    /// 摘要 LLM 调用空闲超时（秒）：距上一个流事件超过该间隔即判超时，
+    /// `0` = 不设超时。
     #[serde(default = "default_compaction_timeout_secs")]
     pub timeout_secs: u64,
     /// 连续失败后跳过的回合数（退避）。

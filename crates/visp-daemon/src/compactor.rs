@@ -347,6 +347,11 @@ struct SummaryReply {
 }
 
 /// 调用摘要模型并把流收集到结束（provider 无非流式接口）。
+///
+/// 超时语义为**空闲超时**：`timeout_secs` 限制的是「距上一个流事件的最大
+/// 间隔」（含连接建立/首响应与相邻 chunk 间隔），而非整次调用的总时长——
+/// 慢模型持续稳定出 chunk 不会被误杀，卡死不动的流则按间隔判超时。
+/// `0` 表示不设超时。
 async fn call_summary(
     provider: &dyn LlmProvider,
     messages: &[Message],
@@ -356,15 +361,33 @@ async fn call_summary(
     echo: Option<&dyn CompactionEcho>,
 ) -> Result<SummaryReply, CompactionError> {
     let collect = async {
-        let mut stream = provider
-            .chat_stream(messages, &[], config, cancel)
-            .await
-            .map_err(|error| CompactionError::Provider(error.to_string()))?;
+        // 连接/首响应阶段：请求发出后 `timeout_secs` 内必须拿到流，否则视为空闲超时。
+        let open_stream = provider.chat_stream(messages, &[], config, cancel);
+        let mut stream = if timeout_secs == 0 {
+            open_stream
+                .await
+                .map_err(|error| CompactionError::Provider(error.to_string()))?
+        } else {
+            tokio::time::timeout(Duration::from_secs(timeout_secs), open_stream)
+                .await
+                .map_err(|_| CompactionError::TimedOut)?
+                .map_err(|error| CompactionError::Provider(error.to_string()))?
+        };
 
         let mut text = String::new();
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
-        while let Some(event) = stream.next().await {
+        loop {
+            let next = if timeout_secs == 0 {
+                stream.next().await
+            } else {
+                // 每个 chunk 重置计时：只要流还在产出事件就不算超时。
+                match tokio::time::timeout(Duration::from_secs(timeout_secs), stream.next()).await {
+                    Ok(item) => item,
+                    Err(_) => return Err(CompactionError::TimedOut),
+                }
+            };
+            let Some(event) = next else { break };
             match event.map_err(|error| CompactionError::Provider(error.to_string()))? {
                 ChatEvent::TextDelta(delta) => {
                     text.push_str(&delta);
@@ -391,19 +414,9 @@ async fn call_summary(
         })
     };
 
-    let timed = async {
-        if timeout_secs == 0 {
-            collect.await
-        } else {
-            tokio::time::timeout(Duration::from_secs(timeout_secs), collect)
-                .await
-                .map_err(|_| CompactionError::TimedOut)?
-        }
-    };
-
     tokio::select! {
         _ = cancel.cancelled() => Err(CompactionError::Cancelled),
-        result = timed => result,
+        result = collect => result,
     }
 }
 
