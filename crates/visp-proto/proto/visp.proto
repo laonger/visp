@@ -179,6 +179,14 @@ message UserResponse {
     string text = 3;
 }
 
+// UserQuery 的类型：显式区分工具审批与普通提问。
+// 枚举 0 值必须是 APPROVAL（proto3 默认值），这样旧客户端/旧数据缺少该字段时
+// 仍按审批渲染，与引入该字段前的行为保持一致（P1-12）。
+enum UserQueryKind {
+  USER_QUERY_KIND_APPROVAL = 0;
+  USER_QUERY_KIND_QUESTION = 1;
+}
+
 // Agent 向用户发起的提问/确认。由 agent loop 中的 UserQuery 事件转换而来。
 // 用于两种场景：工具执行需要用户审批，或 LLM 向用户提问选择。
 message UserQuery {
@@ -191,6 +199,8 @@ message UserQuery {
     repeated string options = 4;
     // 选项模式时，是否显示 "Other" 自定义输入按钮。
     bool allow_other = 5;
+    // 弹窗类型（审批 / 普通提问）。缺省（0）为审批，兼容旧客户端。
+    UserQueryKind kind = 6;
 }
 
 // 思考/推理块信息。用于流式显示 LLM 的推理过程。
@@ -372,6 +382,8 @@ message UserQueryNotice {
     repeated string options = 2;
     // 是否允许用户输入自定义答案。
     bool allow_other = 3;
+    // 弹窗类型（审批 / 普通提问）。缺省（0）为审批，兼容旧数据库。
+    UserQueryKind kind = 5;
     string session_id = 4;
 }
 

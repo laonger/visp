@@ -382,3 +382,17 @@ fn test_thinking_with_blocks() {
     // 普通 thinking 不带 blocks
     assert!(Message::thinking("t").extra_blocks.is_none());
 }
+
+/// P1-12：旧库中的 `UserQueryInfo` 没有 `kind` 字段，反序列化必须回落到
+/// approval（而非报错），保证旧数据回放不 panic。
+#[test]
+fn legacy_user_query_info_without_kind_defaults_to_approval() {
+    let json = r#"{"message":"Pick one","options":["A","B"],"allow_other":true}"#;
+    let info: UserQueryInfo = serde_json::from_str(json).unwrap();
+    assert_eq!(info.kind, PermissionKind::Approval);
+
+    // 新数据显式带 question 时正常反序列化。
+    let json = r#"{"message":"Pick one","kind":"question"}"#;
+    let info: UserQueryInfo = serde_json::from_str(json).unwrap();
+    assert_eq!(info.kind, PermissionKind::Question);
+}

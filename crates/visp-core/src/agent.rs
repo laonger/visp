@@ -42,9 +42,11 @@ pub struct UserQueryResult {
 ///
 /// 冻结契约 `PermissionRequest.kind: {approval, question}` 要求由事件**显式携带**，
 /// 避免消费方对 `message` 做字符串嗅探（设计 §6.2 D12）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionKind {
     /// 工具审批弹窗（`requires_approval` 路径）。
+    #[default]
     Approval,
     /// 普通提问（LLM 输出的 `[USER_QUERY]` 标记路径）。
     Question,

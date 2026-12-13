@@ -489,6 +489,7 @@ fn test_user_query_roundtrip() {
         message: "要执行哪个操作？".to_string(),
         options: vec!["继续".to_string(), "取消".to_string()],
         allow_other: true,
+        kind: visp_core::agent::PermissionKind::Question,
     });
     MessageRepo::insert(&conn, "ses-uq-1", &msg).unwrap();
 

@@ -235,6 +235,7 @@ fn make_user_query_msg(sid: &str, message: &str) -> ServerMessage {
             session_id: sid.into(),
             options: Vec::new(),
             allow_other: false,
+            kind: 0,
         })),
     }
 }
@@ -673,6 +674,7 @@ async fn test_esc_on_confirm_releases_input_gate() {
         options: Vec::new(),
         selected_index: 0,
         other_active: false,
+        kind: visp_proto::visp::UserQueryKind::Approval,
     });
 
     handle_key_event(
@@ -1008,6 +1010,7 @@ fn make_other_confirm(query_id: &str) -> crate::app::ConfirmState {
         options: vec!["A".into(), "B".into()],
         selected_index: 2, // 指向 Other
         other_active: true,
+        kind: visp_proto::visp::UserQueryKind::Question,
     }
 }
 
@@ -1069,6 +1072,7 @@ fn make_options_confirm(
         options: options.iter().map(|s| s.to_string()).collect(),
         selected_index,
         other_active: false,
+        kind: visp_proto::visp::UserQueryKind::Question,
     }
 }
 
@@ -1080,6 +1084,7 @@ fn make_approval_confirm(query_id: &str, selected_index: usize) -> crate::app::C
         options: Vec::new(),
         selected_index,
         other_active: false,
+        kind: visp_proto::visp::UserQueryKind::Approval,
     }
 }
 
@@ -1191,6 +1196,7 @@ fn make_question_query_msg(sid: &str) -> ServerMessage {
             session_id: sid.into(),
             options: vec!["A".into(), "B".into()],
             allow_other: true,
+            kind: visp_proto::visp::UserQueryKind::Question as i32,
         })),
     }
 }
@@ -1265,6 +1271,70 @@ async fn test_user_query_approval_has_no_question_block() {
     assert_eq!(last.content, crate::ui::APPROVE_LABEL);
 }
 
+/// P1-12：零选项自由提问按 kind=Question 渲染问题块与输入提示，不显示审批按钮。
+#[tokio::test]
+async fn question_kind_renders_without_approve_hint() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+    let msg = ServerMessage {
+        payload: Some(server_message::Payload::UserQuery(UserQuery {
+            query_id: "q-free".into(),
+            message: "你的名字？".into(),
+            session_id: "main".into(),
+            options: Vec::new(),
+            allow_other: false,
+            kind: visp_proto::visp::UserQueryKind::Question as i32,
+        })),
+    };
+
+    handle_grpc_message(msg, &mut app, &chat);
+
+    let confirm = app.confirm.as_ref().expect("提问应弹出确认框");
+    assert_eq!(confirm.kind, visp_proto::visp::UserQueryKind::Question);
+    assert!(
+        confirm.other_active,
+        "零选项自由提问应直接进入输入态，否则用户无从作答"
+    );
+    assert!(
+        crate::ui::confirm_option_labels(confirm).is_empty(),
+        "提问不应渲染 Approve/Deny/Always Allow"
+    );
+
+    // 问题块进入对话区：只有一行提问，没有选项行。
+    assert_eq!(app.messages().len(), 1);
+    assert!(matches!(app.messages()[0].line_type, LineType::Question));
+    assert_eq!(app.messages()[0].content, "❓ 你的名字？");
+}
+
+/// P1-12：proto 缺省 kind=0 必须按审批处理（旧客户端/旧数据兼容）。
+#[tokio::test]
+async fn default_kind_is_approval() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+
+    // make_user_query_msg 不设置 kind（proto 默认 0）。
+    handle_grpc_message(
+        make_user_query_msg("main", "Allow tool: bash()?"),
+        &mut app,
+        &chat,
+    );
+
+    let confirm = app.confirm.as_ref().expect("审批应弹出确认框");
+    assert_eq!(confirm.kind, visp_proto::visp::UserQueryKind::Approval);
+    assert!(!confirm.other_active, "审批不应直接进入输入态");
+    assert_eq!(
+        crate::ui::confirm_option_labels(confirm),
+        crate::ui::approval_options(),
+        "缺省 kind 应显示审批选项"
+    );
+    assert!(
+        !app.messages()
+            .iter()
+            .any(|m| matches!(m.line_type, LineType::Question)),
+        "审批不推问题块"
+    );
+}
+
 /// 回放 UserQueryNotice：渲染只读问题块（含选项与 Other 行），不进入确认状态。
 #[test]
 fn test_replay_user_query_notice_renders_question_block() {
@@ -1275,6 +1345,7 @@ fn test_replay_user_query_notice_renders_question_block() {
             message: "Pick one".into(),
             options: vec!["A".into(), "B".into()],
             allow_other: true,
+            kind: 0,
             session_id: "main".into(),
         })),
     };

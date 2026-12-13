@@ -46,6 +46,33 @@ mod tests {
         );
     }
 
+    /// P1-12：`kind` 枚举经编码/解码保持；缺省值（0）为审批，兼容旧客户端。
+    #[test]
+    fn proto_roundtrip_kind() {
+        let query = visp::UserQuery {
+            kind: visp::UserQueryKind::Question as i32,
+            ..Default::default()
+        };
+        let decoded = visp::UserQuery::decode(query.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(
+            decoded.kind,
+            visp::UserQueryKind::Question as i32,
+            "kind 应在 proto 往返后保持为 question"
+        );
+
+        // 旧客户端不发送 kind：proto3 默认 0，必须解释为 approval。
+        assert_eq!(
+            visp::UserQuery::default().kind,
+            visp::UserQueryKind::Approval as i32,
+            "UserQuery.kind 缺省值应为 approval"
+        );
+        assert_eq!(
+            visp::UserQueryNotice::default().kind,
+            visp::UserQueryKind::Approval as i32,
+            "UserQueryNotice.kind 缺省值应为 approval"
+        );
+    }
+
     // ============ /reload 协议（步骤 1a）============
 
     /// ReloadConfig 请求/响应两个消息类型已生成且字段可构造。

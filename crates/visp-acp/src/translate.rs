@@ -301,6 +301,7 @@ mod tests {
             session_id: PARENT.into(),
             options,
             allow_other: false,
+            kind: 0,
         }))
     }
 

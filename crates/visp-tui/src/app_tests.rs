@@ -469,6 +469,7 @@ fn test_confirm_state_new() {
         options: vec!["Yes".into(), "No".into()],
         selected_index: 0,
         other_active: false,
+        kind: visp_proto::visp::UserQueryKind::Question,
     };
     assert_eq!(cs.selected_index, 0);
     assert!(!cs.other_active);
@@ -482,6 +483,7 @@ fn test_confirm_state_tool_approval() {
         options: vec![],
         selected_index: 0,
         other_active: false,
+        kind: visp_proto::visp::UserQueryKind::Approval,
     };
     assert!(cs.options.is_empty());
 }
@@ -494,6 +496,7 @@ fn test_confirm_state_other_mode() {
         options: vec!["Yes".into(), "No".into()],
         selected_index: 0,
         other_active: false,
+        kind: visp_proto::visp::UserQueryKind::Question,
     };
     assert!(!cs.other_active);
     cs.other_active = true;

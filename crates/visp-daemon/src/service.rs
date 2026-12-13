@@ -12,7 +12,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use visp_codegraph::CodeGraph;
 use visp_core::{
-    agent::{AgentConfig, AgentEvent, UserQueryResult},
+    agent::{AgentConfig, AgentEvent, PermissionKind, UserQueryResult},
     approval::ApprovalRecord,
     bus::BusEvent,
     context::ContextTrimmer,
@@ -1611,8 +1611,8 @@ fn spawn_outbound(
                     message,
                     options,
                     allow_other,
+                    kind,
                     respond,
-                    ..
                 } => {
                     // Store the respond sender so the inbound task can route
                     // UserResponse back directly to the waiting agent loop.
@@ -1631,6 +1631,7 @@ fn spawn_outbound(
                                 options,
                                 allow_other,
                                 session_id: sid,
+                                kind: proto_user_query_kind(kind),
                             },
                         )),
                     };
@@ -2209,6 +2210,7 @@ fn user_query_notice(msg: &Message, session_id: &str) -> Option<proto::ServerMes
                 message: info.message.clone(),
                 options: info.options.clone(),
                 allow_other: info.allow_other,
+                kind: proto_user_query_kind(info.kind),
                 session_id: session_id.to_string(),
             },
         )),
@@ -2449,6 +2451,16 @@ async fn replay_session_history_from(
     Ok(())
 }
 
+/// core 侧 [`PermissionKind`] → proto `UserQueryKind`（P1-12）。
+///
+/// `Approval` 映射到枚举 0，因此缺少 `kind` 字段的旧帧/旧数据仍按审批语义解释。
+fn proto_user_query_kind(kind: PermissionKind) -> i32 {
+    match kind {
+        PermissionKind::Approval => proto::UserQueryKind::Approval as i32,
+        PermissionKind::Question => proto::UserQueryKind::Question as i32,
+    }
+}
+
 fn agent_event_to_server_message(
     event: AgentEvent,
     session_id: &str,
@@ -2591,6 +2603,7 @@ fn agent_event_to_server_message(
             message,
             options,
             allow_other,
+            kind,
             ..
         } => Some(proto::ServerMessage {
             payload: Some(proto::server_message::Payload::UserQuery(
@@ -2600,6 +2613,7 @@ fn agent_event_to_server_message(
                     options: options.clone(),
                     allow_other,
                     session_id: sid,
+                    kind: proto_user_query_kind(kind),
                 },
             )),
         }),

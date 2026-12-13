@@ -179,6 +179,7 @@ mod tests {
                 session_id: session_id.into(),
                 options,
                 allow_other: false,
+                kind: 0,
             })),
         }
     }

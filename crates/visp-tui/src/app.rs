@@ -15,7 +15,7 @@ use crate::connection::ConnState;
 use crate::image::{ImageHeightInfo, ImageMetrics, ImageState};
 use crate::notify::NotifyEngine;
 use crate::theme;
-use visp_proto::visp::{ServerMessage, server_message};
+use visp_proto::visp::{ServerMessage, UserQueryKind, server_message};
 
 /// 检测内容是否为 diff 格式（git diff, diff -u 等输出）
 fn detect_diff(content: &str) -> Option<()> {
@@ -1180,6 +1180,11 @@ pub struct ConfirmState {
     pub options: Vec<String>,
     pub selected_index: usize,
     pub other_active: bool,
+    /// 弹窗类型：工具审批 vs 普通提问（P1-12）。
+    ///
+    /// 不能再用 `options.is_empty()` 推断：零选项自由提问同样没有选项，
+    /// 但应渲染为问题块而非 Approve/Deny 审批卡片。
+    pub kind: UserQueryKind,
 }
 
 /// 拆分 assistant 消息内容与尾部统计行。

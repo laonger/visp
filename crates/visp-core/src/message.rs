@@ -1,4 +1,5 @@
 use crate::ProviderMetadata;
+use crate::agent::PermissionKind;
 use serde::{Deserialize, Serialize};
 
 /// 消息子类型，与 role 正交
@@ -68,6 +69,12 @@ pub struct UserQueryInfo {
     /// 是否允许用户输入自定义答案
     #[serde(default)]
     pub allow_other: bool,
+    /// 弹窗类型：工具审批 vs 普通提问。
+    ///
+    /// 旧库记录没有该字段，`#[serde(default)]` 按 [`PermissionKind::Approval`]
+    /// 解析，保证旧数据回放不 panic（P1-12）。
+    #[serde(default)]
+    pub kind: PermissionKind,
 }
 
 /// 对话中的一条消息

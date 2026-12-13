@@ -344,6 +344,7 @@ fn question(sid: &str) -> ServerMessage {
             session_id: sid.into(),
             options: vec!["A".into(), "B".into()],
             allow_other: false,
+            kind: 0,
         })),
     }
 }
@@ -585,6 +586,7 @@ async fn approval_selected_maps_to_v4_index() {
                 session_id: "visp-new".into(),
                 options: vec![],
                 allow_other: false,
+                kind: 0,
             })),
         }],
         vec![error_cancelled("visp-new")],

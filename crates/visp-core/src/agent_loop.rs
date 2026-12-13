@@ -1286,6 +1286,7 @@ async fn handle_stream_result(
                     message: marker.message.clone(),
                     options: marker.options.clone(),
                     allow_other: marker.allow_other,
+                    kind: PermissionKind::Question,
                 });
                 commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
             } else {

@@ -34,6 +34,21 @@ pub(crate) fn approval_options() -> Vec<String> {
         .collect()
 }
 
+/// 确认栏实际渲染的选项标签。
+///
+/// 审批弹窗（kind=Approval 且无预定义选项）显示固定的
+/// Approve / Deny / Always Allow；提问（含零选项自由提问）只显示模型给出的
+/// 选项，零选项时不显示任何审批标签，改由输入提示引导作答（P1-12）。
+pub(crate) fn confirm_option_labels(confirm: &ConfirmState) -> Vec<String> {
+    if !confirm.options.is_empty() {
+        confirm.options.clone()
+    } else if confirm.kind == visp_proto::visp::UserQueryKind::Question {
+        Vec::new()
+    } else {
+        approval_options()
+    }
+}
+
 /// 将 token 数值格式化（状态栏右侧统计）：
 /// 超过 100 → `0.xk`，超过十万 → `0.xm`，超过亿 → `0.xb`（均为一位小数，
 /// 取使商大于 0.1 的最大单位）；阈值以内原样显示。
@@ -343,11 +358,7 @@ fn calc_confirm_height(confirm: &ConfirmState, width_approx: u16) -> u16 {
     } else {
         1
     };
-    let options: Vec<String> = if confirm.options.is_empty() {
-        approval_options()
-    } else {
-        confirm.options.clone()
-    };
+    let options: Vec<String> = confirm_option_labels(confirm);
     let mut total: u16 = msg_lines; // 消息行（可能多行）
     for opt in &options {
         let w = UnicodeWidthStr::width(opt.as_str()) as u16;
@@ -355,6 +366,9 @@ fn calc_confirm_height(confirm: &ConfirmState, width_approx: u16) -> u16 {
     }
     if !confirm.options.is_empty() {
         total += 1; // Other 选项行
+    }
+    if options.is_empty() {
+        total += 1; // 零选项自由提问：一行输入提示
     }
     total + 1 // 顶部 border
 }
@@ -1179,11 +1193,7 @@ fn render_image_block(
 fn render_confirm_bar(app: &AppState, f: &mut Frame, area: Rect) {
     if let Some(ref confirm) = app.confirm {
         // 构建选项标签
-        let options: Vec<String> = if confirm.options.is_empty() {
-            vec!["Approve".into(), "Deny".into(), "Always Allow".into()]
-        } else {
-            confirm.options.clone()
-        };
+        let options: Vec<String> = confirm_option_labels(confirm);
         let has_other = !confirm.options.is_empty();
         let num_opts = options.len();
 
@@ -1216,6 +1226,14 @@ fn render_confirm_bar(app: &AppState, f: &mut Frame, area: Rect) {
             let prefix = format!("[{}] ", letter);
             let opt_line = build_option_line(&prefix, "Other", is_selected);
             lines.push(opt_line);
+        }
+
+        // 零选项自由提问：没有可选项，给出输入提示而不是审批按钮（P1-12）。
+        if num_opts == 0 && !has_other {
+            lines.push(Line::from(Span::styled(
+                "  输入回答后按 Enter 提交，Esc 取消",
+                Style::default().fg(theme::CONFIRM_FG),
+            )));
         }
 
         let text = Text::from(lines);

@@ -30,7 +30,7 @@ use crate::notify::{NotifyEngine, NotifyKind};
 use crate::ui::{approval_options, render};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use std::io::{self, Write};
-use visp_proto::visp::{LlmConfig, reload_config_response, server_message};
+use visp_proto::visp::{LlmConfig, UserQueryKind, reload_config_response, server_message};
 
 /// 将一段文本插入到 textarea 中（模拟逐字输入）
 /// 注意：`\n` 必须映射为 `Key::Enter`，否则 ratatui_textarea 会丢弃换行符前的内容
@@ -1408,10 +1408,15 @@ fn handle_grpc_message(
         Some(server_message::Payload::UserQuery(uq)) => {
             // 将已积累的 streaming text 刷入消息列表，使其走 markdown 渲染路径
             app.flush_streaming();
-            // 提问模式（非空 options）：先推问题块，保证答案 User 块排在其后。
-            // 工具审批（空 options）不额外加问题块——审批弹窗本身已是提示，
+            // 显式 kind：不能用 options.is_empty() 推断——零选项自由提问同样
+            // 没有选项，但语义是提问而非审批（P1-12）。未知/缺省值按审批处理，
+            // 与引入该字段前一致。
+            let kind = UserQueryKind::try_from(uq.kind).unwrap_or(UserQueryKind::Approval);
+            let is_question = kind == UserQueryKind::Question;
+            // 提问（含零选项）先推问题块，保证答案 User 块排在其后。
+            // 审批不额外加问题块——审批弹窗本身已是提示，
             // 且回放侧没有对应的问题 notice，实时/回放保持对称。
-            if !uq.options.is_empty() {
+            if is_question {
                 app.push_question_block(&uq.message, &uq.options, uq.allow_other);
             }
             app.confirm = Some(ConfirmState {
@@ -1419,7 +1424,9 @@ fn handle_grpc_message(
                 message: uq.message.clone(),
                 options: uq.options.clone(),
                 selected_index: 0,
-                other_active: false,
+                // 零选项自由提问直接进入输入态，否则用户无从作答。
+                other_active: is_question && uq.options.is_empty(),
+                kind,
             });
             // 终端通知：仅主 session 响铃（BEL；TUI 持有终端，只写控制字节）。
             // 会话过滤在挂接点完成——notify 模块不感知 session。

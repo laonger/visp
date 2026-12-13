@@ -1337,6 +1337,7 @@ async fn replay_emits_user_query_and_approval_notices_in_order() {
         message: "Pick one".into(),
         options: vec!["A".into(), "B".into()],
         allow_other: true,
+        kind: visp_core::agent::PermissionKind::Question,
     });
     let mut assistant_tool = Message::assistant("checking files...");
     assistant_tool.tool_calls = Some(vec![ToolCallRequest {
@@ -1382,6 +1383,8 @@ async fn replay_emits_user_query_and_approval_notices_in_order() {
             assert_eq!(n.message, "Pick one");
             assert_eq!(n.options, vec!["A".to_string(), "B".to_string()]);
             assert!(n.allow_other);
+            // P1-12：落库的 UserQueryInfo.kind 透传到回放 notice。
+            assert_eq!(n.kind, proto::UserQueryKind::Question as i32);
         }
         _ => panic!("expected UserQueryNotice"),
     }

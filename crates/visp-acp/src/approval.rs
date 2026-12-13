@@ -167,6 +167,7 @@ mod tests {
             session_id: "visp-1".into(),
             options,
             allow_other,
+            kind: 0,
         }
     }
 
