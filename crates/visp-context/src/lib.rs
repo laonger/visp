@@ -107,10 +107,18 @@ pub(crate) fn calculate_available(max_context_tokens: u32, output_tokens: u32) -
 
 /// 估算消息列表中每条消息在 prompt 中的实际 token 数
 /// - 非 Tool 消息：直接返回 msg.estimated_tokens
-/// - Tool 消息超过 max_chars：按截断后长度估算
+/// - Tool 消息超过 max_chars：按截断后正文估算（复用 [`truncate_tool_output`] 的实际结果，
+///   含 tool_call_id 等字段开销，保证与发送视图的 `estimate_message_tokens` 同口径）
 pub(crate) fn estimate_message_tokens_for_prompt(msg: &Message, max_chars: usize) -> u32 {
     if msg.role == Role::Tool && msg.content.chars().count() > max_chars {
-        ((max_chars as f64 / 4.0).ceil() as u32) + 1
+        let truncated = truncate_tool_output(&msg.content, max_chars);
+        let total = visp_core::message::estimate_tokens(&truncated) + 1;
+        total
+            + msg
+                .tool_call_id
+                .as_ref()
+                .map(|id| visp_core::message::estimate_tokens(id))
+                .unwrap_or(0)
     } else {
         msg.estimated_tokens
     }

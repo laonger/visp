@@ -81,7 +81,13 @@ fn test_estimate_msg_tokens_for_prompt_short_tool() {
 fn test_estimate_msg_tokens_for_prompt_long_tool() {
     let long = "a".repeat(9000);
     let msg = Message::tool(&long, "id");
-    assert_eq!(estimate_message_tokens_for_prompt(&msg, 8000), 2001);
+    // 与截断后实际消息的 estimate_message_tokens 同口径（含 tool_call_id 开销）。
+    let mut truncated = msg.clone();
+    truncated.content = truncate_tool_output(&long, 8000);
+    assert_eq!(
+        estimate_message_tokens_for_prompt(&msg, 8000),
+        estimate_message_tokens(&truncated)
+    );
 }
 
 #[test]

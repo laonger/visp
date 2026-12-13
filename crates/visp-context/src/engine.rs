@@ -126,24 +126,42 @@ impl PruningEngine {
             let Some(message) = find_tool_message(history, candidate.message_id) else {
                 continue;
             };
-            let reclaim = estimate_message_tokens(message);
+            let tool_name = index
+                .entry(candidate.entry_id)
+                .map(|entry| entry.tool_name)
+                .unwrap_or_else(|| "tool".to_string());
+            let placeholder_text = placeholder(&tool_name, candidate.reason);
+
+            // 回收量与 deficit 同口径：按 prompt 实际可见内容估算（超长工具输出
+            // 先按 8000 字符截断），并扣除占位符自身占用——净回收才是账本真实缩减量，
+            // 否则高估回收会导致剪裁不足、反复触发（P1-5）。
+            let reclaim =
+                crate::estimate_message_tokens_for_prompt(message, crate::TOOL_OUTPUT_MAX_CHARS)
+                    .saturating_sub(placeholder_tokens(message, &placeholder_text));
             if reclaim < self.min_reclaim_tokens {
                 continue;
             }
 
             used_messages.insert(candidate.message_id);
-            let tool_name = index
-                .entry(candidate.entry_id)
-                .map(|entry| entry.tool_name)
-                .unwrap_or_else(|| "tool".to_string());
             plan.replacements.push(PruneReplacement {
                 message_id: candidate.message_id,
-                placeholder: placeholder(&tool_name, candidate.reason),
+                placeholder: placeholder_text,
             });
             plan.reclaimed_tokens = plan.reclaimed_tokens.saturating_add(reclaim);
         }
         plan
     }
+}
+
+/// 占位符消息自身占用的 token 估算（正文 + role 开销 + tool_call_id）。
+fn placeholder_tokens(message: &Message, placeholder: &str) -> u32 {
+    visp_core::message::estimate_tokens(placeholder)
+        + 1
+        + message
+            .tool_call_id
+            .as_deref()
+            .map(visp_core::message::estimate_tokens)
+            .unwrap_or(0)
 }
 
 fn pending_tokens(pending: i64) -> u32 {
