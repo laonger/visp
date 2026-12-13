@@ -54,8 +54,10 @@ pub fn available_budget(
 
 /// 回合内压缩的运行期策略（`[compaction.in_turn]` 配置解析结果）。
 ///
-/// 纯数据载体，阈值校验由配置层负责。与 [`CompactionPolicy`] 同理，
-/// Rust `Default` 取「策略默认关」（`enabled = false`），而配置层缺省为开。
+/// 纯数据载体，阈值校验由配置层负责。`Default` 反映**产品缺省**（`enabled = true`，
+/// 与 `[compaction.in_turn]` 配置缺省一致）；生产路径由 daemon 的
+/// `policy_from_section` 从 `[compaction]` 配置节构造。未装配回合内执行器时
+/// 触发判定直接短路——安全空转，不报错、不折叠。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InTurnPolicy {
     /// 回合内压缩总开关。
@@ -79,7 +81,7 @@ pub struct InTurnPolicy {
 impl Default for InTurnPolicy {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             apply_to_sub_agents: true,
             trigger_ratio: 0.80,
             min_iteration: 3,

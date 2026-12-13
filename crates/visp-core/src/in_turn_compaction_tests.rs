@@ -368,6 +368,21 @@ async fn cancel_check_precedes() {
     assert!(ctx.turn_fold_state.fold.is_none());
 }
 
+#[tokio::test]
+async fn trigger_short_circuits_without_compactor() {
+    // 默认策略开启但未装配执行器：触发判定短路为 false，不报错、不折叠（P2-21）。
+    let mut ctx = test_ctx(turn_history(4, 2_000));
+    ctx.compaction.in_turn = InTurnPolicy::default();
+    assert!(ctx.compaction.in_turn.enabled, "默认策略应为开");
+    assert!(ctx.in_turn_compactor.is_none());
+
+    let triggered = maybe_compact_in_turn(&mut ctx, 3, "sess-in-turn").await;
+
+    assert!(!triggered);
+    assert!(ctx.turn_fold_state.fold.is_none());
+    assert_eq!(ctx.turn_fold_state.compactions_done, 0);
+}
+
 // ── 3b：折叠例程 ──────────────────────────────────────────────────────────────
 
 #[tokio::test]

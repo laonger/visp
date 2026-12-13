@@ -6,8 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{AgentKind, AgentLoopContext};
 use crate::compaction::{
-    CheckpointStore, CompactionCheckpoint, CompactionPolicy, SUMMARY_PREFIX, TurnFoldState,
-    boundary_fingerprint, summary_pseudo_message,
+    CheckpointStore, CompactionCheckpoint, CompactionPolicy, InTurnPolicy, SUMMARY_PREFIX,
+    TurnFoldState, boundary_fingerprint, summary_pseudo_message,
 };
 use crate::context::NoopTrimmer;
 use crate::error::SessionError;
@@ -265,11 +265,21 @@ fn fake_store_roundtrip() {
 // ── 1b: 回合内压缩基础类型 ──
 
 #[test]
+fn core_default_policy_is_enabled() {
+    // core `Default` 必须反映产品缺省（开），与 config 层缺省一致（P2-21）。
+    let policy = InTurnPolicy::default();
+    assert!(policy.enabled, "core InTurnPolicy 缺省应为开启");
+    assert!(policy.apply_to_sub_agents);
+    assert_eq!(policy.trigger_ratio, 0.80);
+    assert_eq!(policy.max_per_turn, 2);
+}
+
+#[test]
 fn in_turn_policy_defaults() {
     let policy = CompactionPolicy::default().in_turn;
 
-    // Rust Default 保持「策略默认关」；配置层缺省为开。
-    assert!(!policy.enabled);
+    // Default 与产品缺省一致（开）；未装配执行器时触发判定安全空转。
+    assert!(policy.enabled);
     assert!(policy.apply_to_sub_agents);
     assert_eq!(policy.trigger_ratio, 0.80);
     assert_eq!(policy.min_iteration, 3);
