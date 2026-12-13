@@ -3528,6 +3528,30 @@ fn pending_with(
     (Arc::new(Mutex::new(map)), rx)
 }
 
+/// 同上，但登记为普通的模型提问（P2-24 的拦截范围）。
+fn question_pending_with(
+    query_id: &str,
+    session_id: &str,
+) -> (
+    Arc<Mutex<HashMap<String, PendingQuery>>>,
+    mpsc::Receiver<UserQueryResult>,
+) {
+    let (respond, rx) = mpsc::channel(1);
+    let mut map = HashMap::new();
+    map.insert(
+        query_id.to_string(),
+        PendingQuery {
+            respond,
+            session_id: session_id.to_string(),
+            message: "要怎么做？".to_string(),
+            options: Vec::new(),
+            allow_other: true,
+            kind: PermissionKind::Question,
+        },
+    );
+    (Arc::new(Mutex::new(map)), rx)
+}
+
 fn hook_events_after(sub: &mut tokio::sync::broadcast::Receiver<BusEnvelope>) -> Vec<HookEvent> {
     let mut hooks = Vec::new();
     while let Ok(env) = sub.try_recv() {
@@ -3608,6 +3632,125 @@ fn permission_outcome_maps_selection_other_and_cancel() {
         PermissionOutcome::Selected
     );
     assert_eq!(permission_outcome(-1, ""), PermissionOutcome::Cancelled);
+}
+
+/// P2-24：空/纯空白 Other 回答视作取消提问。
+///
+/// 经真实 gRPC 入站路径验证：命中 daemon pending 的提问后，向该 session 发
+/// Cancel，而不是把空回答回填给等待中的 loop（后者会落库空 User 消息）。
+#[tokio::test]
+async fn empty_other_answer_treated_as_cancel() {
+    let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = mgr.create(Path::new("/tmp"), LlmConfig::default()).unwrap();
+    let sid = session.id.clone();
+    let trimmer: Arc<dyn ContextTrimmer + Send + Sync> = Arc::new(visp_core::context::NoopTrimmer);
+    mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    let (service, mut client_rx) = make_service_holding_client(mgr.clone());
+    let bus = service.bus.clone();
+    let mut hooks = bus.subscribe();
+    let (addr, server) = spawn_grpc_server(service).await;
+    let mut client = connect_daemon_client(&addr).await;
+
+    let (tx, rx) = mpsc::channel::<proto::ClientMessage>(16);
+    let mut inbound = client
+        .chat(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let (respond_tx, mut respond_rx) = mpsc::channel::<UserQueryResult>(1);
+    bus.publish(BusEvent::Frame(AgentEventFrame {
+        event: AgentEvent::UserQuery {
+            query_id: "q-blank".into(),
+            message: "要怎么做？".into(),
+            options: vec![],
+            allow_other: true,
+            kind: PermissionKind::Question,
+            respond: respond_tx,
+        },
+        session_id: sid.clone(),
+        agent_name: "default".into(),
+        parent_session_id: None,
+        parent_session_name: None,
+    }));
+    match next_frame(&mut inbound).await.payload {
+        Some(proto::server_message::Payload::UserQuery(q)) => assert_eq!(q.query_id, "q-blank"),
+        other => panic!("expected UserQuery, got {other:?}"),
+    }
+
+    // 空白 Other 回答（含换行/空格）：不送 agent，改为发 Cancel。
+    tx.send(user_response_msg("q-blank", -1, "  \n"))
+        .await
+        .unwrap();
+    let forwarded = tokio::time::timeout(Duration::from_secs(2), client_rx.recv())
+        .await
+        .expect("空白回答应触发取消信号")
+        .expect("client 通道应存活");
+    match forwarded {
+        ClientMessage::Cancel { session_id } => assert_eq!(session_id, sid),
+        other => panic!("expected Cancel, got {other:?}"),
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), client_rx.recv())
+            .await
+            .is_err(),
+        "空白回答不得再作为 UserQueryResponse 转发"
+    );
+    assert!(
+        respond_rx.try_recv().is_err(),
+        "等待中的 loop 不得收到空白回答"
+    );
+
+    // 审计：发布 Cancelled 而非 Selected。
+    let mut cancelled = false;
+    while let Ok(env) = hooks.try_recv() {
+        if let BusEvent::Hook(event) = env.event
+            && let HookPayload::PermissionResult(p) = event.payload
+        {
+            assert_eq!(p.query_id, "q-blank");
+            assert_eq!(p.outcome, PermissionOutcome::Cancelled);
+            cancelled = true;
+        }
+    }
+    assert!(cancelled, "空白 Other 应发布 Cancelled PermissionResult");
+
+    server.abort();
+}
+
+/// P2-24：空白回答不产生落库路径——拦截后 pending 条目被移除、回传通道
+/// 收不到任何答复（agent loop 只持久化它收到的回答）；非提问（审批）不被吞掉。
+#[tokio::test]
+async fn empty_other_answer_not_persisted() {
+    let bus = Arc::new(EventBus::new());
+    let flag = AtomicBool::new(false);
+    let (pending, mut respond_rx) = question_pending_with("q-blank", "sess-1");
+
+    let sid = take_blank_other_answer_cancel(&bus, &pending, &flag, "q-blank");
+    assert_eq!(sid.as_deref(), Some("sess-1"));
+    assert!(
+        pending.lock().unwrap().get("q-blank").is_none(),
+        "取消后应移除 pending 条目"
+    );
+    assert!(
+        respond_rx.try_recv().is_err(),
+        "空白回答不得进入 agent loop（否则会落库空 User 消息）"
+    );
+
+    // 审批类查询的空 -1 是「中断」而非空白 Other：不得被拦截。
+    let (approval_pending, _approval_rx) = pending_with("q-approval", "sess-1");
+    assert_eq!(
+        pending_query_kind(&approval_pending, "q-approval"),
+        Some(PermissionKind::Approval)
+    );
+    assert!(
+        take_blank_other_answer_cancel(&bus, &approval_pending, &flag, "q-approval").is_none(),
+        "审批中断应继续走 P1-14 审计路径"
+    );
+    assert!(
+        approval_pending.lock().unwrap().contains_key("q-approval"),
+        "审批条目不得被空白回答拦截移除"
+    );
 }
 
 /// 32. `delete_session` → `SessionEnd(reason=delete, exit_code=None, session_id)`。

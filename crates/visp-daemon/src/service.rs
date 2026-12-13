@@ -818,6 +818,35 @@ impl CoderDaemon for CoderDaemonService {
                         let text = resp.text;
                         let selected_index = resp.selected_index;
 
+                        // P2-24：空/纯空白 Other 回答 = 取消提问。命中 Question 时向
+                        // 该 session 发取消信号，不把空回答送进 agent loop（否则会落库
+                        // 空 User 消息）；审批类查询的空 -1 是「中断」，走原路由（P1-14）。
+                        if selected_index < 0 && text.trim().is_empty() {
+                            match pending_query_kind(&pending_inbound, &query_id) {
+                                Some(PermissionKind::Question) => {
+                                    if let Some(session_id) = take_blank_other_answer_cancel(
+                                        &bus_inbound,
+                                        &pending_inbound,
+                                        &shutting_down_inbound,
+                                        &query_id,
+                                    ) {
+                                        let cli_msg =
+                                            visp_agent::orchestrator::ClientMessage::Cancel {
+                                                session_id,
+                                            };
+                                        if client_tx.send(cli_msg).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
+                                Some(PermissionKind::Approval) => {}
+                                // 过期/未知响应：不回填空回答（不存在等待者，
+                                // 丢弃以避免任何落库路径）。
+                                None => continue,
+                            }
+                        }
+
                         // 先路由 daemon 侧 pending 查询（直达等待中的 agent loop）；
                         // 命中的单一发布点在此发出 `PermissionResult`（设计 §6.4）。
                         let responded = route_daemon_user_response(
@@ -1605,6 +1634,40 @@ fn publish_permission_result(
         }),
     };
     bus.publish(BusEvent::Hook(event));
+}
+
+/// 读取 pending 查询的类型（不消费条目）。
+fn pending_query_kind(
+    pending: &Mutex<HashMap<String, PendingQuery>>,
+    query_id: &str,
+) -> Option<PermissionKind> {
+    pending.lock().unwrap().get(query_id).map(|q| q.kind)
+}
+
+/// P2-24：空/纯空白 Other 回答 = 取消提问。
+///
+/// 仅命中 pending 的 `Question` 时生效：移除条目并发布
+/// `PermissionResult(Cancelled)`，返回 session_id 供调用方发送 Cancel。
+/// 空回答不回填给 agent loop，因此不会落库空 User 消息。审批类查询的空 `-1`
+/// 是「中断」语义（P1-14），返回 None 交给原路由继续处理。
+fn take_blank_other_answer_cancel(
+    bus: &EventBus,
+    pending: &Mutex<HashMap<String, PendingQuery>>,
+    shutting_down: &AtomicBool,
+    query_id: &str,
+) -> Option<String> {
+    let entry = {
+        let mut guard = pending.lock().unwrap();
+        match guard.get(query_id) {
+            Some(q) if q.kind == PermissionKind::Question => {}
+            _ => return None,
+        }
+        guard.remove(query_id)?
+    };
+    if !shutting_down.load(Ordering::SeqCst) {
+        publish_permission_result(bus, &entry.session_id, query_id, -1, "");
+    }
+    Some(entry.session_id)
 }
 
 /// 把一条 `UserResponse` 路由回 daemon 侧等待中的 agent loop（`pending` 命中），
