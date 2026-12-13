@@ -106,6 +106,73 @@ fn test_update_session() {
 }
 
 #[test]
+fn test_update_system_prompt_template_effective() {
+    let conn = setup();
+    SessionRepo::insert(&conn, &sample_session("ses-tpl")).unwrap();
+
+    let affected =
+        SessionRepo::update_system_prompt_template(&conn, "ses-tpl", "new template").unwrap();
+    assert_eq!(affected, 1);
+
+    let got = SessionRepo::get(&conn, "ses-tpl").unwrap().unwrap();
+    assert_eq!(got.system_prompt_template, "new template");
+}
+
+#[test]
+fn test_update_system_prompt_template_preserves_updated_at() {
+    let conn = setup();
+    SessionRepo::insert(&conn, &sample_session("ses-tpl-ts")).unwrap();
+
+    let read_updated_at = || -> i64 {
+        conn.query_row(
+            "SELECT updated_at FROM session WHERE id = ?1",
+            params!["ses-tpl-ts"],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let before = read_updated_at();
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    SessionRepo::update_system_prompt_template(&conn, "ses-tpl-ts", "new template").unwrap();
+
+    let after = read_updated_at();
+    assert_eq!(
+        before, after,
+        "updated_at must not change on template refresh"
+    );
+}
+
+#[test]
+fn test_update_system_prompt_template_does_not_touch_other_columns() {
+    let conn = setup();
+    let mut session = sample_session("ses-tpl-cols");
+    session.status = SessionStatus::Running;
+    session.approved_tools.insert("bash".to_string());
+    SessionRepo::insert(&conn, &session).unwrap();
+
+    let before = SessionRepo::get(&conn, "ses-tpl-cols").unwrap().unwrap();
+
+    SessionRepo::update_system_prompt_template(&conn, "ses-tpl-cols", "new template").unwrap();
+
+    let after = SessionRepo::get(&conn, "ses-tpl-cols").unwrap().unwrap();
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.config, before.config);
+    assert_eq!(after.approved_tools, before.approved_tools);
+    assert_eq!(after.project_path, before.project_path);
+    assert_eq!(after.parent_id, before.parent_id);
+    assert_eq!(after.system_prompt_template, "new template");
+}
+
+#[test]
+fn test_update_system_prompt_template_missing_id() {
+    let conn = setup();
+    let affected =
+        SessionRepo::update_system_prompt_template(&conn, "nonexistent", "anything").unwrap();
+    assert_eq!(affected, 0);
+}
+
+#[test]
 fn test_delete_session() {
     let conn = setup();
     SessionRepo::insert(&conn, &sample_session("ses-d")).unwrap();

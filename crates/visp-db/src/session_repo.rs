@@ -156,6 +156,22 @@ impl SessionRepo {
         )
     }
 
+    /// Update only the `system_prompt_template` column of a session.
+    ///
+    /// Deliberately leaves `updated_at` untouched: refreshing the template is a
+    /// derived-state synchronization, not a user-visible session modification.
+    /// Returns the number of rows affected (0 if `session_id` does not exist).
+    pub fn update_system_prompt_template(
+        conn: &Connection,
+        session_id: &str,
+        template: &str,
+    ) -> Result<usize> {
+        conn.execute(
+            "UPDATE session SET system_prompt_template = ?2 WHERE id = ?1",
+            params![session_id, template],
+        )
+    }
+
     /// Delete a session by ID. Returns the number of rows affected.
     ///
     /// Checkpoints are removed explicitly as well: the table also declares
