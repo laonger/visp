@@ -21,7 +21,7 @@ fn test_event_to_msg_pre_tool_use_is_not_forwarded() {
     assert!(event_to_msg(&event).is_none());
 }
 
-/// 审批四路决策映射：0→Approve、1→Deny、2→AlwaysAllow、其他/超时(-1)→Deny+detail。
+/// 审批四路决策映射：0→Approve、1→Deny、2→AlwaysAllow、其他/超时(-1)→Interrupted+detail。
 #[test]
 fn test_approval_decision_mapping() {
     use crate::approval::ApprovalDecision;
@@ -33,13 +33,27 @@ fn test_approval_decision_mapping() {
     );
     assert_eq!(
         approval_decision_for(-1),
-        (ApprovalDecision::Deny, Some("timeout_or_cancel"))
+        (ApprovalDecision::Interrupted, Some("timeout_or_cancel"))
     );
     // 任何未识别的索引都按超时/取消处理，避免记录成“显式拒绝”。
     assert_eq!(
         approval_decision_for(99),
-        (ApprovalDecision::Deny, Some("timeout_or_cancel"))
+        (ApprovalDecision::Interrupted, Some("timeout_or_cancel"))
     );
+}
+
+/// 中断（cancel/超时）的审批审计不得冒充用户显式 Deny（P1-14）。
+#[test]
+fn interrupted_approval_not_recorded_as_deny() {
+    use crate::approval::ApprovalDecision;
+    let (decision, detail) = approval_decision_for(-1);
+    assert_ne!(
+        decision,
+        ApprovalDecision::Deny,
+        "中断/超时不能记录为用户的显式拒绝"
+    );
+    assert_eq!(decision, ApprovalDecision::Interrupted);
+    assert_eq!(detail, Some("timeout_or_cancel"));
 }
 
 /// RateLimit mock: first `fail_attempts` calls return RateLimit, then Ok(Done)

@@ -1124,13 +1124,14 @@ fn format_blocked_user_query(clean_text: &str, marker: &UserQueryMarker) -> Stri
 /// 把审批弹窗的 `selected_index` 映射为审计决策与 detail。
 ///
 /// 0 → Approve；2 → AlwaysAllow；1 → Deny（显式拒绝）；
-/// 其他（含 cancel/超时得到的 -1）→ Deny + `timeout_or_cancel`。
+/// 其他（含 cancel/超时得到的 -1）→ Interrupted + `timeout_or_cancel`
+/// （中断不是用户的显式拒绝，P1-14）。
 fn approval_decision_for(selected_index: i32) -> (ApprovalDecision, Option<&'static str>) {
     match selected_index {
         0 => (ApprovalDecision::Approve, None),
         1 => (ApprovalDecision::Deny, None),
         2 => (ApprovalDecision::AlwaysAllow, None),
-        _ => (ApprovalDecision::Deny, Some("timeout_or_cancel")),
+        _ => (ApprovalDecision::Interrupted, Some("timeout_or_cancel")),
     }
 }
 

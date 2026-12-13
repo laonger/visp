@@ -14,6 +14,8 @@ pub enum ApprovalDecision {
     Deny,
     /// 始终允许（写入会话的已审批工具集合）
     AlwaysAllow,
+    /// 审批未获响应（用户中断或超时），不代表用户的显式决定
+    Interrupted,
 }
 
 impl ApprovalDecision {
@@ -23,6 +25,7 @@ impl ApprovalDecision {
             Self::Approve => "approve",
             Self::Deny => "deny",
             Self::AlwaysAllow => "always_allow",
+            Self::Interrupted => "interrupted",
         }
     }
 
@@ -33,6 +36,7 @@ impl ApprovalDecision {
             "approve" => Some(Self::Approve),
             "deny" => Some(Self::Deny),
             "always_allow" => Some(Self::AlwaysAllow),
+            "interrupted" => Some(Self::Interrupted),
             _ => None,
         }
     }

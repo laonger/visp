@@ -25,6 +25,8 @@ use crate::debug_log;
 pub(crate) const APPROVE_LABEL: &str = "Approve";
 pub(crate) const DENY_LABEL: &str = "Deny";
 pub(crate) const ALWAYS_ALLOW_LABEL: &str = "Always Allow";
+/// 审批未获响应（用户中断/超时）的展示标签，与 `ApprovalDecision::Interrupted` 对应。
+pub(crate) const INTERRUPTED_LABEL: &str = "已中断（未响应审批）";
 
 /// 工具审批模式的固定选项列表（与 daemon 侧 `selected_index` 语义一致）。
 pub(crate) fn approval_options() -> Vec<String> {

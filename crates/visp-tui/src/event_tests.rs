@@ -1593,6 +1593,30 @@ fn test_replay_approval_notice_renders_detail_and_tool() {
     );
 }
 
+/// 回放中断审批：渲染「已中断（未响应审批）」，不携带内部 detail（P1-14）。
+#[test]
+fn replay_interrupted_approval_renders_not_responded() {
+    let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
+    let chat = ChatHandle::new_mock("main");
+    let msg = ServerMessage {
+        payload: Some(server_message::Payload::ApprovalDecision(
+            ApprovalDecisionNotice {
+                tool_name: "bash".into(),
+                tool_call_id: "call-1".into(),
+                decision: "interrupted".into(),
+                detail: "timeout_or_cancel".into(),
+                session_id: "main".into(),
+            },
+        )),
+    };
+
+    handle_grpc_message(msg, &mut app, &chat);
+
+    let last = app.messages().last().expect("应新增审批块");
+    assert!(matches!(last.line_type, LineType::Approval));
+    assert_eq!(last.content, "⚖ 已中断（未响应审批） · bash");
+}
+
 /// 回放未知 decision：原样显示在审批块中。
 #[test]
 fn test_replay_approval_notice_unknown_decision_is_raw() {
@@ -1617,10 +1641,10 @@ fn test_replay_approval_notice_unknown_decision_is_raw() {
     assert_eq!(last.content, "⚖ maybe");
 }
 
-/// Ctrl+C 是全局取消而非单纯拒绝：回复只用于解阻塞，daemon 以 Cancelled 收尾，
-/// 该回复不会被落库，因此这里不回显用户块（否则重放历史会对不上）。
+/// Ctrl+C 中断未响应的审批：回显「已中断（未响应审批）」审批块，
+/// 而不是冒充成用户显式 Deny（P1-14）。
 #[tokio::test]
-async fn test_ctrl_c_cancel_does_not_echo() {
+async fn interrupt_with_pending_approval_echoes_interrupted() {
     let mut app = AppState::new("main".into(), "m".into(), "".into(), String::new());
     let mut chat = ChatHandle::new_mock("main");
     app.tab_bar.tabs[0].generating = true;
@@ -1635,5 +1659,21 @@ async fn test_ctrl_c_cancel_does_not_echo() {
     );
 
     assert!(app.confirm.is_none(), "Ctrl+C 应关闭确认框");
-    assert_eq!(app.messages().len(), before, "Ctrl+C 取消不应回显用户块");
+    let messages = app.messages();
+    assert_eq!(messages.len(), before + 1, "应回显一个中断审批块");
+    let last = messages.last().expect("应新增中断审批块");
+    assert!(
+        matches!(last.line_type, LineType::Approval),
+        "中断回显应为 Approval 块"
+    );
+    assert!(
+        last.content.contains("已中断"),
+        "回显应标注已中断，实际：{}",
+        last.content
+    );
+    assert!(
+        last.content.contains("bash"),
+        "回显应保留工具名，实际：{}",
+        last.content
+    );
 }

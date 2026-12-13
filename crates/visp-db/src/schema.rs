@@ -66,7 +66,7 @@ impl Migrator {
             session_id   TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
             tool_call_id TEXT,
             tool_name    TEXT NOT NULL,
-            decision     TEXT NOT NULL,          -- approve | deny | always_allow
+            decision     TEXT NOT NULL,          -- approve | deny | always_allow | interrupted
             detail       TEXT,                   -- 如 timeout / cancelled / 用户自定义输入
             created_at   INTEGER NOT NULL
         );

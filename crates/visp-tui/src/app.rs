@@ -1240,17 +1240,18 @@ pub(crate) fn question_block_lines(
 }
 
 /// 构造审批块文本：`⚖ <决策标签>[（detail）][ · 工具名]`。
-/// `decision` 复用 daemon 侧的 `approve | deny | always_allow` 取值，
-/// 未知值原样显示。
+/// `decision` 复用 daemon 侧的 `approve | deny | always_allow | interrupted` 取值，
+/// 未知值原样显示。中断不展示内部 detail（`timeout_or_cancel` 仅供审计）。
 pub(crate) fn approval_block_text(decision: &str, detail: &str, tool_name: &str) -> String {
-    let label = match decision {
-        "approve" => crate::ui::APPROVE_LABEL,
-        "deny" => crate::ui::DENY_LABEL,
-        "always_allow" => crate::ui::ALWAYS_ALLOW_LABEL,
-        other => other,
+    let (label, show_detail) = match decision {
+        "approve" => (crate::ui::APPROVE_LABEL, true),
+        "deny" => (crate::ui::DENY_LABEL, true),
+        "always_allow" => (crate::ui::ALWAYS_ALLOW_LABEL, true),
+        "interrupted" => (crate::ui::INTERRUPTED_LABEL, false),
+        other => (other, true),
     };
     let mut text = format!("⚖ {label}");
-    if !detail.is_empty() {
+    if show_detail && !detail.is_empty() {
         text.push_str(&format!("（{detail}）"));
     }
     if !tool_name.is_empty() {

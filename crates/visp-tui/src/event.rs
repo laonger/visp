@@ -827,12 +827,20 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
             // Ctrl+C: 在任何模式下取消当前 LLM 推理（优先于所有其他按键处理）
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
                 if app.generating() {
-                    // 如果确认框存在，先将其关闭（向 agent 回复一个拒绝响应）
+                    // 如果确认框存在，先将其关闭并向 agent 回传取消语义。
                     if let Some(q) = app.confirm.take() {
-                        // 该回复只用于解阻塞：随后 send_cancel 让 daemon 以 Cancelled
-                        // 收尾（agent_loop 的 select 优先判取消，通常不会把该回复落库），
-                        // 因此这里不回显拒绝块，否则重放历史会对不上。
-                        chat_handle.send_response(&q.query_id, 1, "");
+                        // 中断不是用户的显式拒绝：审批回显「已中断（未响应审批）」，
+                        // 并以 -1/空文本回传（daemon 审计为 interrupted），随后
+                        // send_cancel 让 daemon 以 Cancelled 收尾（P1-14）。
+                        if q.kind == UserQueryKind::Approval {
+                            let text = crate::app::approval_block_text(
+                                "interrupted",
+                                "",
+                                approval_tool_name(&q.message),
+                            );
+                            app.add_message_to_session(&q.session_id, LineType::Approval, text);
+                        }
+                        chat_handle.send_response(&q.query_id, -1, "");
                     }
                     app.stale_done_expected = true;
                     app.flush_streaming();
