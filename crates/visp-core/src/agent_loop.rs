@@ -1271,35 +1271,33 @@ async fn handle_stream_result(
                 return Ok(StreamDecision::Done);
             }
 
-            // Save text message if present
-            if !clean_text.is_empty() {
-                let mut text_msg = Message::assistant_with_usage(
-                    clean_text,
-                    provider_metadata.clone(),
-                    thinking_blocks.clone(),
-                    input_tokens,
-                    output_tokens,
-                    cache_read_input_tokens,
-                    cache_creation_input_tokens,
-                );
-                // 把 UserQuery 载荷挂到 assistant 消息上，随消息持久化以便回放展示。
-                text_msg.user_query = Some(UserQueryInfo {
-                    message: marker.message.clone(),
-                    options: marker.options.clone(),
-                    allow_other: marker.allow_other,
-                    kind: PermissionKind::Question,
-                });
-                commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
-            } else {
-                // 正文为空时不提交 assistant 消息，问题文本无处附着；
-                // 保持现有行为（不为它造空 content 消息），仅记录调试信息。
+            // 有 UserQuery 时即便正文为空也提交 assistant 载体消息（P1-16）：
+            // 问题本身就是内容，否则重连回放只剩答案、看不到问题。
+            if clean_text.is_empty() {
                 tracing::debug!(
                     target: "visp.agent",
                     session_id = %sid,
                     question = %marker.message,
-                    "UserQuery marker emitted with empty clean text; no assistant message to carry user_query"
+                    "UserQuery marker emitted with empty clean text; persisting empty assistant carrier"
                 );
             }
+            let mut text_msg = Message::assistant_with_usage(
+                clean_text,
+                provider_metadata.clone(),
+                thinking_blocks.clone(),
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens,
+                cache_creation_input_tokens,
+            );
+            // 把 UserQuery 载荷挂到 assistant 消息上，随消息持久化以便回放展示。
+            text_msg.user_query = Some(UserQueryInfo {
+                message: marker.message.clone(),
+                options: marker.options.clone(),
+                allow_other: marker.allow_other,
+                kind: PermissionKind::Question,
+            });
+            commit_message(ctx, sm, sid, tx, "assistant message", text_msg).await?;
 
             // Send UserQuery event
             let (resp_tx, resp_rx) = mpsc::channel::<UserQueryResult>(1);

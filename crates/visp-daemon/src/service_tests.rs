@@ -1848,6 +1848,37 @@ async fn test_join_session_soft_limit_warning_emitted_to_main() {
 }
 
 #[tokio::test]
+async fn replay_restores_query_after_empty_assistant() {
+    let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = mgr.create(Path::new("/tmp"), LlmConfig::default()).unwrap();
+    let sid = session.id.clone();
+    mgr.append_message(&sid, Message::user("go")).unwrap();
+    let mut carrier = Message::assistant("");
+    carrier.user_query = Some(visp_core::message::UserQueryInfo {
+        message: "Pick one".into(),
+        options: vec!["A".into(), "B".into()],
+        allow_other: false,
+        kind: visp_core::agent::PermissionKind::Question,
+    });
+    mgr.append_message(&sid, carrier).unwrap();
+
+    let session = mgr.get(&sid).unwrap();
+    let (tx, mut rx) = mpsc::channel(16);
+    replay_session_history(&tx, &session).await.unwrap();
+    drop(tx);
+
+    let mut notices = Vec::new();
+    while let Some(Ok(frame)) = rx.recv().await {
+        if let Some(proto::server_message::Payload::UserQueryNotice(n)) = frame.payload {
+            notices.push(n);
+        }
+    }
+    assert_eq!(notices.len(), 1, "空正文载体也应回放一条 UserQueryNotice");
+    assert_eq!(notices[0].message, "Pick one");
+    assert_eq!(notices[0].options, vec!["A", "B"]);
+}
+
+#[tokio::test]
 async fn user_inputs_excludes_skip_context() {
     let mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
     let session = mgr.create(Path::new("/tmp"), LlmConfig::default()).unwrap();

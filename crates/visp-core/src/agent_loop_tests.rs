@@ -56,6 +56,44 @@ fn interrupted_approval_not_recorded_as_deny() {
     assert_eq!(detail, Some("timeout_or_cancel"));
 }
 
+/// 空正文但带 UserQuery 的 assistant 载体也必须落库，重连才能回放问题（P1-16）。
+#[serial]
+#[tokio::test]
+async fn empty_assistant_still_persists_user_query() {
+    use crate::tool_registry::ToolRegistry;
+
+    let (session_mgr, sid, ctx) = make_loop_env();
+    let marker_text = "[USER_QUERY]\n选择哪个方案?\n- 方案 A\n- 方案 B[/USER_QUERY]";
+    let provider: StdArc<dyn LlmProvider> = StdArc::new(SimpleProvider::new(vec![
+        vec![ChatEvent::TextDelta(marker_text.into()), ChatEvent::Done],
+        vec![ChatEvent::Done],
+    ]));
+
+    let _events = run_loop_capture(
+        provider,
+        StdArc::new(ToolRegistry::new()),
+        session_mgr.clone(),
+        ctx,
+        AgentConfig::default(),
+        Message::user("hello"),
+        ApprovalAction::Select(0),
+    )
+    .await;
+
+    let session = session_mgr.get(&sid).unwrap();
+    let carrier = session
+        .history
+        .iter()
+        .find(|m| m.role == Role::Assistant && m.content.is_empty())
+        .expect("空正文的 assistant 载体消息应已落库");
+    let info = carrier
+        .user_query
+        .as_ref()
+        .expect("载体消息应携带 user_query");
+    assert_eq!(info.message, "选择哪个方案?");
+    assert_eq!(info.options, vec!["方案 A", "方案 B"]);
+}
+
 /// RateLimit mock: first `fail_attempts` calls return RateLimit, then Ok(Done)
 struct RateLimitProvider {
     call_count: AtomicUsize,
