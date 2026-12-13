@@ -124,3 +124,17 @@ fn limit_is_respected() {
     assert!(input.messages_text.contains("FIRST"));
     assert!(input.dropped_count > 0);
 }
+
+/// A3/P0-1：剪裁回写后正文是占位符，摘要输入仍读原文。
+#[test]
+fn summary_reads_original() {
+    let placeholder = "[Tool output pruned: read_file — file content has changed]";
+    let mut pruned = tool(2, "call-1", placeholder);
+    pruned.pruned_original = Some("ORIGINAL-TOOL-BODY".to_string());
+    let history = vec![user(1, "q"), pruned];
+
+    let input = build_summary_input(&history, None, 0, history.len(), 100_000);
+
+    assert!(input.messages_text.contains("ORIGINAL-TOOL-BODY"));
+    assert!(!input.messages_text.contains("pruned"));
+}

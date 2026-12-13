@@ -117,3 +117,75 @@ fn test_noop_trimmer_passes_history_through() {
 
     assert_eq!(result, history);
 }
+
+#[test]
+fn test_apply_trim_writebacks_persists_placeholder_and_keeps_original() {
+    use crate::message::estimate_message_tokens;
+
+    let mut tool = Message::tool("x".repeat(4_000), "call_1");
+    tool.message_id = 7;
+    let mut user = Message::user("q");
+    user.message_id = 1;
+    let mut history = vec![user, tool];
+
+    let delta = apply_trim_writebacks(
+        &mut history,
+        vec![TrimWriteback {
+            message_id: 7,
+            placeholder: "[Tool output pruned: read_file — file content has changed]".into(),
+        }],
+    );
+
+    assert_eq!(
+        history[1].content,
+        "[Tool output pruned: read_file — file content has changed]"
+    );
+    assert_eq!(
+        history[1].pruned_original.as_deref(),
+        Some("x".repeat(4_000).as_str())
+    );
+    assert_eq!(
+        history[1].estimated_tokens,
+        estimate_message_tokens(&history[1])
+    );
+    assert!(delta < 0);
+
+    // 幂等：同一回写重复应用不改变结果，也不覆盖已保存的原文。
+    let again = apply_trim_writebacks(
+        &mut history,
+        vec![TrimWriteback {
+            message_id: 7,
+            placeholder: "[Tool output pruned: read_file — file content has changed]".into(),
+        }],
+    );
+    assert_eq!(again, 0);
+    assert_eq!(
+        history[1].pruned_original.as_deref(),
+        Some("x".repeat(4_000).as_str())
+    );
+}
+
+#[test]
+fn test_apply_trim_writebacks_skips_non_tool_and_missing() {
+    let mut user = Message::user("original user");
+    user.message_id = 1;
+    let mut history = vec![user];
+
+    let delta = apply_trim_writebacks(
+        &mut history,
+        vec![
+            TrimWriteback {
+                message_id: 1,
+                placeholder: "SHOULD-NOT-APPLY".into(),
+            },
+            TrimWriteback {
+                message_id: 999,
+                placeholder: "MISSING".into(),
+            },
+        ],
+    );
+
+    assert_eq!(delta, 0);
+    assert_eq!(history[0].content, "original user");
+    assert_eq!(history[0].pruned_original, None);
+}

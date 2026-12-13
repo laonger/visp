@@ -227,6 +227,8 @@ impl MessageRepo {
                         .as_deref()
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or_default(),
+                    // DB 落库的是工具执行完成时的原文；剪裁只作用于运行时 history。
+                    pruned_original: None,
                     user_query,
                 })
             })?

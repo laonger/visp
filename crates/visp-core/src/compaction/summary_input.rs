@@ -204,12 +204,14 @@ fn render_block(
 }
 
 fn message_content(msg: &Message) -> String {
+    // 剪裁回写后正文是占位符；摘要读原文（P0-1 设计拍板：剪裁不损害摘要质量）。
+    let content = msg.pruned_original.as_deref().unwrap_or(&msg.content);
     let max_chars = match msg.role {
         Role::Tool => TOOL_OUTPUT_MAX_CHARS,
         Role::Assistant => ASSISTANT_TEXT_MAX_CHARS,
-        _ => return msg.content.clone(),
+        _ => return content.to_string(),
     };
-    truncate_chars(&msg.content, max_chars)
+    truncate_chars(content, max_chars)
 }
 
 /// 按字符（而非字节）截断，避免切坏 Unicode。

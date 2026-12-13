@@ -1,4 +1,4 @@
-use crate::message::Message;
+use crate::message::{Message, Role, estimate_message_tokens};
 
 /// 裁剪入参：一次性传入历史、占用账本与预算信息。
 ///
@@ -18,6 +18,51 @@ pub struct TrimContext<'a> {
     pub max_context_tokens: u32,
     /// 期望的输出 token 数（输出保留空间）
     pub output_reserve: u32,
+}
+
+/// 剪裁回写：某条工具消息的正文已被替换为占位符，需要持久化到 history 原件。
+///
+/// 由 `ContextTrimmer::take_writebacks` 产出，调用方在 `trim` 之后、发起
+/// LLM 调用之前应用（见 [`apply_trim_writebacks`]）。占位符替换持久化后，
+/// 下一轮请求无需依赖索引重放，`Pruned` 终态语义成立。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrimWriteback {
+    /// 目标工具消息的运行时 `message_id`。
+    pub message_id: u64,
+    /// 替换后的占位符正文。
+    pub placeholder: String,
+}
+
+/// 把剪裁产生的占位符替换写回 history 原件。
+///
+/// - 仅处理 `role == Tool` 且 `message_id` 匹配的消息，其余安全跳过；
+/// - 首次替换时把原文移入 [`Message::pruned_original`]，摘要输入仍读原文；
+/// - 同步 `estimated_tokens` 为占位符口径；
+/// - 返回占用净变化（负值 = 回收），调用方可据此扣减追加量计数器。
+pub fn apply_trim_writebacks(
+    history: &mut [Message],
+    writebacks: impl IntoIterator<Item = TrimWriteback>,
+) -> i64 {
+    let mut delta = 0i64;
+    for writeback in writebacks {
+        let Some(message) = history
+            .iter_mut()
+            .find(|m| m.role == Role::Tool && m.message_id == writeback.message_id)
+        else {
+            continue;
+        };
+        if message.content == writeback.placeholder {
+            continue;
+        }
+        let before = message.estimated_tokens;
+        if message.pruned_original.is_none() {
+            message.pruned_original = Some(std::mem::take(&mut message.content));
+        }
+        message.content = writeback.placeholder;
+        message.estimated_tokens = estimate_message_tokens(message);
+        delta += i64::from(message.estimated_tokens) - i64::from(before);
+    }
+    delta
 }
 
 /// Context 裁剪器 trait
@@ -42,6 +87,14 @@ pub trait ContextTrimmer: Send + Sync {
     ///
     /// 裁剪后的消息列表，总 token 数 ≤ 可用预算。Tool 消息输出已在内部截断。
     fn trim(&self, input: TrimContext<'_>) -> Vec<Message>;
+
+    /// 取出本次 `trim` 产生、需要回写到 history 原件的占位符替换。
+    ///
+    /// 默认实现返回空（无剪裁的 trimmer 无需回写）。调用方应在 `trim` 之后、
+    /// 发起 LLM 调用之前取走并写入 history，保证本轮 usage 锚点与持久化视图一致。
+    fn take_writebacks(&self) -> Vec<TrimWriteback> {
+        Vec::new()
+    }
 }
 
 /// 无操作裁剪器：直接返回原始历史，不进行任何裁剪。

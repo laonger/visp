@@ -326,3 +326,91 @@ fn fast_path_anchors_truncated_tokens() {
     );
     assert!(!result[1].content.contains("pruned"));
 }
+
+// ── A3/P0-1：剪裁结果落回 history 原件 ─────────────────────────────────
+
+#[test]
+fn pruned_content_persists_across_requests() {
+    let trimmer = PruningTrimmer::new(two_stale_files(), engine());
+    let mut history = two_tool_history();
+
+    let first = trimmer.trim(input(&history, Some(9_500), 0));
+    assert!(first[2].content.contains("pruned"));
+
+    let writebacks = trimmer.take_writebacks();
+    assert_eq!(writebacks.len(), 2, "每条实际替换都应产生回写");
+    let delta = visp_core::context::apply_trim_writebacks(&mut history, writebacks);
+    assert!(delta < 0, "回写应缩减占用: {delta}");
+
+    // 占位符已落回 history 原件，原文保留给摘要读取。
+    assert!(history[2].content.contains("pruned"));
+    assert_eq!(
+        history[2].pruned_original.as_deref(),
+        Some("x".repeat(4_000).as_str())
+    );
+    assert_eq!(
+        history[2].estimated_tokens,
+        estimate_message_tokens(&history[2])
+    );
+
+    // 下一轮请求：发送视图直接用持久化后的占位符，原文不回归。
+    let second = trimmer.trim(input(&history, Some(9_500), 0));
+    assert_eq!(second[2].content, history[2].content);
+    assert_eq!(second[3].content, history[3].content);
+    assert!(
+        trimmer.take_writebacks().is_empty(),
+        "已持久化的占位符不应重复回写"
+    );
+}
+
+#[test]
+fn terminal_pruned_entries_not_reselected() {
+    let trimmer = PruningTrimmer::new(two_stale_files(), engine());
+    let mut history = two_tool_history();
+
+    let view = trimmer.trim(input(&history, Some(9_500), 0));
+    visp_core::context::apply_trim_writebacks(&mut history, trimmer.take_writebacks());
+    assert!(
+        trimmer
+            .index()
+            .entries()
+            .iter()
+            .all(|entry| entry.state == EntryState::Pruned),
+        "剪裁后索引条目应为 Pruned 终态"
+    );
+
+    // 第二轮仍超预算，但终态条目不再被策略选中：视图与 history 均保持占位符。
+    let second = trimmer.trim(input(&history, Some(9_500), 0));
+    assert_eq!(second.len(), view.len());
+    for (sent, persisted) in second.iter().zip(history.iter()) {
+        assert_eq!(sent.content, persisted.content);
+        assert_eq!(sent.estimated_tokens, persisted.estimated_tokens);
+    }
+    assert!(trimmer.take_writebacks().is_empty());
+    assert!(
+        trimmer
+            .index()
+            .entries()
+            .iter()
+            .all(|entry| entry.state == EntryState::Pruned)
+    );
+}
+
+#[test]
+fn usage_anchor_matches_persisted_view() {
+    let trimmer = PruningTrimmer::new(two_stale_files(), engine());
+    let mut history = two_tool_history();
+
+    let sent_view = trimmer.trim(input(&history, Some(9_500), 0));
+    visp_core::context::apply_trim_writebacks(&mut history, trimmer.take_writebacks());
+
+    // 无锚点时预算按 history 逐条估算；持久化后的 history 必须与发送视图同口径，
+    // 否则下一轮会按原文尺寸误判为超预算。
+    let persisted_tokens: u32 = history.iter().map(estimate_message_tokens).sum();
+    let sent_tokens: u32 = sent_view.iter().map(estimate_message_tokens).sum();
+    assert_eq!(persisted_tokens, sent_tokens);
+    assert_eq!(
+        compute_deficit(&input(&history, None, 0), SAFETY),
+        compute_deficit(&input(&sent_view, None, 0), SAFETY)
+    );
+}

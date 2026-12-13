@@ -334,6 +334,7 @@ fn test_session_manager_append_message() {
         message_id: 0,
         tool_name: None,
         content: "hello".into(),
+        pruned_original: None,
         tool_call_id: None,
         tool_calls: None,
         tool_call_count: None,

@@ -374,6 +374,22 @@ async fn setup_iteration(
     cleanup_orphan_tool_uses(&mut messages);
     messages.retain(|m| !m.skip_context);
 
+    // 剪裁回写（P0-1）：把占位符替换落回 history 原件。
+    //
+    // 回写点定在「发送视图构建完成、发起 LLM 调用之前」——本轮 provider 回报的
+    // usage 锚点因此与持久化视图同口径；摘要经 `Message.pruned_original` 仍读原文。
+    // 追加量计数器同步扣减净回收量，保持 `anchor + pending` 的占用账本不变量。
+    let writebacks = ctx.context_trimmer.take_writebacks();
+    if !writebacks.is_empty() {
+        let delta = crate::context::apply_trim_writebacks(&mut ctx.history, writebacks);
+        ctx.pending_append_tokens += delta;
+        tracing::debug!(
+            session_id = %sid,
+            delta,
+            "pruning writebacks applied to history"
+        );
+    }
+
     let tools = tool_registry.definitions();
 
     let total_estimated: u32 = messages

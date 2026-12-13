@@ -155,6 +155,7 @@ fn test_build_messages_with_extra_blocks() {
         Message {
             role: Role::Assistant,
             content: "Let me think".into(),
+            pruned_original: None,
             kind: visp_core::message::MessageType::Text,
             message_id: 0,
             tool_name: None,
@@ -436,6 +437,7 @@ fn test_extra_blocks_does_not_overwrite_reserved_fields() {
         Message {
             role: Role::Assistant,
             content: "Original content".into(),
+            pruned_original: None,
             kind: visp_core::message::MessageType::ToolCall,
             message_id: 0,
             tool_name: None,

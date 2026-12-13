@@ -129,6 +129,12 @@ pub struct Message {
     /// 用户附带的图片（多模态 vision 请求）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageData>,
+    /// 被剪裁工具的原文（正文已替换为占位符时保留）。
+    ///
+    /// 发送与预算读 `content`（占位符），摘要输入读本字段（原文），
+    /// 避免持久化剪裁结果后损害 checkpoint / 回合内摘要质量（P0-1）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned_original: Option<String>,
     /// 触发该 assistant 消息的 UserQuery 弹窗载荷。
     ///
     /// 仅用于展示 / 重放还原，不参与 prompt 组装，也不影响 token 估算。
@@ -139,6 +145,7 @@ pub struct Message {
 impl Message {
     pub fn system(content: impl Into<String>) -> Self {
         let mut msg = Self {
+            pruned_original: None,
             role: Role::System,
             kind: MessageType::System,
             message_id: 0,
@@ -168,6 +175,7 @@ impl Message {
 
     pub fn user(content: impl Into<String>) -> Self {
         let mut msg = Self {
+            pruned_original: None,
             role: Role::User,
             kind: MessageType::User,
             message_id: 0,
@@ -207,6 +215,7 @@ impl Message {
         provider_metadata: Option<ProviderMetadata>,
     ) -> Self {
         let mut msg = Self {
+            pruned_original: None,
             role: Role::Assistant,
             kind: MessageType::Text,
             message_id: 0,
@@ -246,6 +255,7 @@ impl Message {
         duration_ms: Option<u64>,
     ) -> Self {
         let mut msg = Self {
+            pruned_original: None,
             role: Role::Tool,
             kind: MessageType::ToolResult,
             message_id: 0,
@@ -275,6 +285,7 @@ impl Message {
 
     pub fn tool_call(calls: Vec<ToolCallRequest>) -> Self {
         Self {
+            pruned_original: None,
             role: Role::Assistant,
             kind: MessageType::ToolCall,
             message_id: 0,
@@ -302,6 +313,7 @@ impl Message {
 
     pub fn thinking(content: impl Into<String>) -> Self {
         Self {
+            pruned_original: None,
             role: Role::Assistant,
             kind: MessageType::Thinking,
             message_id: 0,
@@ -400,6 +412,7 @@ impl Message {
 
     pub fn error(content: impl Into<String>) -> Self {
         Self {
+            pruned_original: None,
             role: Role::System,
             kind: MessageType::Error,
             message_id: 0,
@@ -427,6 +440,7 @@ impl Message {
 
     pub fn status(content: impl Into<String>) -> Self {
         Self {
+            pruned_original: None,
             role: Role::System,
             kind: MessageType::Status,
             message_id: 0,

@@ -151,6 +151,7 @@ fn test_tool_calls_json_roundtrip() {
         message_id: 0,
         tool_name: None,
         content: String::new(),
+        pruned_original: None,
         tool_call_id: None,
         tool_calls: Some(vec![
             visp_core::message::ToolCallRequest {
@@ -208,6 +209,7 @@ fn test_tool_calls_json_empty_calls() {
         message_id: 0,
         tool_name: None,
         content: "text".to_string(),
+        pruned_original: None,
         tool_call_id: None,
         tool_calls: None,
         tool_call_count: None,
