@@ -63,6 +63,8 @@ ACC_DIR=/tmp/visp-acc scripts/acceptance-compaction.sh env P
 ACC_DIR=/tmp/visp-acc scripts/acceptance-compaction.sh env C
 ```
 
+`env` 必须带 `P` 或 `C`，缺参数/写错会直接打印用法并返回 2。脚本用 `sh` 调用也可以（内部会 re-exec 到 bash），但推荐直接 `./scripts/acceptance-compaction.sh`。
+
 生成 `/tmp/visp-acc/{P,C}/daemon.toml` 并打印启动命令。预算统一取 `max_context_tokens = 8000`、`max_output_tokens = 1024`——压低窗口是为了让手工验收在 5–8 次大工具输出内就能越过触发线；真实场景按 16000/2048 观察时结论相同。
 
 ---

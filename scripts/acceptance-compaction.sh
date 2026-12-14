@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# 允许用 sh 调用：macOS 的 sh 是 bash 3.2 的 POSIX 模式，BASH_SOURCE / 数组等行为不同，
+# 统一 re-exec 到 bash，避免 "unbound variable" 之类的假故障。
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
+
 # 上下文压缩验收脚本（剪裁 + 回合内压缩）
 #
 # 用法：
@@ -115,7 +121,7 @@ EOF
       } > "$out"
       ;;
     *)
-      red "未知 profile: $profile（只支持 P / C）"
+      red "未知 profile: ${profile}（只支持 P / C）"
       exit 2
       ;;
   esac
@@ -385,7 +391,11 @@ cmd_db() {
 
 case "${1:-}" in
   gate)         cmd_gate ;;
-  env)          gen_profile "${2:-}" "$ACC_DIR/${2:-}" 51051 ;;
+  env)
+    case "${2:-}" in
+      P|C) gen_profile "$2" "$ACC_DIR/$2" 51051 ;;
+      *)   red "用法: $0 env P|C（P=只测剪裁，C=只测回合内压缩）"; exit 2 ;;
+    esac ;;
   config-check) cmd_config_check ;;
   verify)       cmd_verify "${2:-}" "${3:-}" ;;
   db)           cmd_db "${2:-}" ;;
@@ -394,7 +404,7 @@ case "${1:-}" in
 用法:
   $0 gate                              构建 + clippy + fmt + 全部测试
   $0 env P|C                           生成验收配置（$ACC_DIR/<profile>/daemon.toml）
-  $0 config-check                      配置校验负例（5 条）
+  $0 config-check                      配置校验（4 条必须拒绝 + 1 条必须启动）
   $0 verify P|C <daemon.log>           日志断言
   $0 db <visp.db>                      数据库断言
 EOF
