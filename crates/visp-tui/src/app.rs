@@ -513,16 +513,22 @@ impl TabEntry {
         }
     }
 
-    pub fn flush_streaming(&mut self) {
+    /// flush 流式文本为 Assistant 消息。返回是否产生了新块。
+    /// flush 前冻结实时速率（与 `stop_generating` 同口径）：中间块在
+    /// ToolCall 帧触发 flush 后立即消费 UsageInfo 追加统计行，此时
+    /// 实时速率必须已冻结才可计算最终统计速度。
+    pub fn flush_streaming(&mut self) -> bool {
+        self.last_stream_tps = self.tokens_per_second();
+        self.last_stream_elapsed = self.stream_started_at.map(|s| s.elapsed().as_secs_f64());
         self.stream_started_at = None;
         self.stream_output_tokens = 0;
-        self.last_stream_tps = None;
-        self.last_stream_elapsed = None;
         if !self.streaming_text.is_empty() {
             let text = std::mem::take(&mut self.streaming_text);
             let lines = crate::image::split_image_markers(&text, LineType::Assistant);
             self.push_chat_lines(lines);
+            return true;
         }
+        false
     }
 
     /// 停止生成：冻结最终统计速度所需的总耗时与实时估算兜底值，
@@ -718,7 +724,13 @@ impl TabEntry {
                     self.streaming_text.push_str(&delta.delta);
                 }
                 Some(server_message::Payload::ToolCall(tc)) => {
-                    self.flush_streaming();
+                    // 中间 assistant 块：flush 产生新块时立即消费 UsageInfo，
+                    // 为该块追加统计行（时间戳/tokens/速率/Tools，footer 同时
+                    // 使 code mode 按钮可用）。无流式文本（纯工具调用轮）时
+                    // 不 flush 也不消费，UsageInfo 留待下一块。
+                    if self.flush_streaming() {
+                        self.consume_pending_usage();
+                    }
                     // 历史回放帧携带 sub_session_id：说明该 tool_call 是 agent 委派，
                     // 直接渲染为 AgentCall（带可跳转按钮），无需等待实时升级。
                     let sub_session_id =
@@ -2006,8 +2018,8 @@ impl AppState {
     }
 
     /// 类型 B：按 session_id 路由的 flush_streaming
-    pub fn flush_streaming_to_session(&mut self, session_id: &str) {
-        self.tab_mut_by_session(session_id).flush_streaming();
+    pub fn flush_streaming_to_session(&mut self, session_id: &str) -> bool {
+        self.tab_mut_by_session(session_id).flush_streaming()
     }
 
     /// 内部：按 session_id 找 tab，未知 ID 回退到 default（tabs[0]）
@@ -2031,9 +2043,9 @@ impl AppState {
     }
 
     /// 兼容 shim：路由到 main_session_id 对应 tab
-    pub fn flush_streaming(&mut self) {
+    pub fn flush_streaming(&mut self) -> bool {
         let main_sid = self.main_session_id.clone();
-        self.flush_streaming_to_session(&main_sid);
+        self.flush_streaming_to_session(&main_sid)
     }
 
     /// 兼容 shim：路由到 main_session_id 对应 tab

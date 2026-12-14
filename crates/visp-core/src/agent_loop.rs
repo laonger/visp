@@ -1545,6 +1545,29 @@ async fn handle_stream_result(
         return Ok(StreamDecision::Done);
     }
 
+    // 中间迭代（本轮 assistant 带工具调用）也上报 UsageInfo：TUI 在
+    // ToolCall 帧 flush 中间 assistant 块时消费该帧，为块追加统计行；
+    // 同时让 L2/L3 结算按每轮累加（此前只有 Done 一帧 = 最后一轮，
+    // 多轮回合的总量被低估）。tool_calls 计入本轮新发起的调用。
+    send_event(
+        tx,
+        sm,
+        sid,
+        &ctx.global_tx,
+        &ctx.session_id,
+        AgentEvent::UsageInfo {
+            input_tokens,
+            output_tokens,
+            tool_calls: total_tool_calls + tool_calls.len() as u32,
+            cache_creation_input_tokens,
+            cache_read_input_tokens,
+            cost,
+            cache_creation_5m_input_tokens,
+            cache_creation_1h_input_tokens,
+        },
+    )
+    .await?;
+
     Ok(StreamDecision::Continue)
 }
 

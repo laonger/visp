@@ -1201,6 +1201,59 @@ async fn replay_single_session_task_prompt_in_user_inputs() {
     }
 }
 
+/// 回放顺序：UsageInfo 帧先于 ToolCall 帧（与实时路径一致），
+/// TUI 在 ToolCall 帧 flush 中间块时消费 UsageInfo 追加统计行。
+#[tokio::test]
+async fn replay_single_session_usage_info_precedes_tool_call() {
+    let mut msg = Message::assistant("thinking about it");
+    msg.tool_calls = Some(vec![ToolCallRequest {
+        id: "c1".into(),
+        name: "bash".into(),
+        arguments: r#"{"cmd":"ls"}"#.into(),
+    }]);
+    msg.actual_tokens_input = Some(100);
+    msg.actual_tokens_output = Some(20);
+    msg.tool_call_count = Some(1);
+    let session = make_session(
+        "child-1",
+        Some("root"),
+        "sub-agent",
+        vec![msg],
+        SessionStatus::Idle,
+    );
+    let (tx, mut rx) = mpsc::channel(16);
+
+    replay_session_history(&tx, &session).await.unwrap();
+
+    let frame1 = rx.recv().await.unwrap().unwrap();
+    match frame1.payload {
+        Some(proto::server_message::Payload::StatusUpdate(_)) => {}
+        _ => panic!("expected StatusUpdate first"),
+    }
+    let frame2 = rx.recv().await.unwrap().unwrap();
+    match frame2.payload {
+        Some(proto::server_message::Payload::TextDelta(t)) => {
+            assert_eq!(t.delta, "thinking about it");
+        }
+        _ => panic!("expected assistant TextDelta first"),
+    }
+    let frame3 = rx.recv().await.unwrap().unwrap();
+    match frame3.payload {
+        Some(proto::server_message::Payload::UsageInfo(u)) => {
+            assert_eq!(u.input_tokens, 100);
+            assert_eq!(u.tool_calls, 1);
+        }
+        _ => panic!("expected UsageInfo before ToolCall"),
+    }
+    let frame4 = rx.recv().await.unwrap().unwrap();
+    match frame4.payload {
+        Some(proto::server_message::Payload::ToolCall(t)) => {
+            assert_eq!(t.call_id, "c1");
+        }
+        _ => panic!("expected ToolCall after UsageInfo"),
+    }
+}
+
 #[tokio::test]
 async fn replay_single_session_skips_subsequent_user_messages() {
     let history = vec![

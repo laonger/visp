@@ -2037,6 +2037,48 @@ fn test_usage_routed_to_tab_pending_usage() {
     assert!(app.tab_bar.tabs[0].pending_usage.is_none());
 }
 
+/// 中间 assistant 块：ToolCall 帧触发 flush 后立即消费 pending_usage，
+/// 为该块追加统计行（tokens/速率/Tools）。
+/// 注：UsageInfo 帧由 AppState 层路由进 tab.pending_usage，
+/// TabEntry::render_pending 不处理 UsageInfo 帧，故测试直接设置字段。
+#[test]
+fn test_tool_call_frame_flushes_intermediate_block_with_usage_footer() {
+    let mut tab = TabEntry::new("sid", "agent");
+    tab.frames.push(td("working on it"));
+    tab.pending_usage = Some((100, 20, 2, 5, 3));
+    tab.frames.push(tool_call("bash", "c1", r#"{}"#));
+    tab.render_pending();
+
+    // 中间块已 flush，并立即消费 UsageInfo 追加统计行
+    assert_eq!(tab.messages.len(), 2);
+    assert!(matches!(tab.messages[0].line_type, LineType::Assistant));
+    assert!(tab.messages[0].content.contains("Tokens 100 in / 20 out"));
+    assert!(tab.messages[0].content.contains("Tools: 2"));
+    assert!(matches!(
+        tab.messages[1].line_type,
+        LineType::ToolCall { .. }
+    ));
+    // UsageInfo 已消费，不遗留到后续块
+    assert!(tab.pending_usage.is_none());
+}
+
+/// 纯工具调用轮（无流式文本）：ToolCall 帧不 flush 也不消费，
+/// UsageInfo 留待下一个有流式文本的块。
+#[test]
+fn test_usage_not_consumed_when_no_streaming_text() {
+    let mut tab = TabEntry::new("sid", "agent");
+    tab.pending_usage = Some((100, 20, 2, 5, 3));
+    tab.frames.push(tool_call("bash", "c1", r#"{}"#));
+    tab.render_pending();
+
+    assert!(
+        tab.messages
+            .iter()
+            .all(|m| !matches!(m.line_type, LineType::Assistant))
+    );
+    assert_eq!(tab.pending_usage, Some((100, 20, 2, 5, 3)));
+}
+
 #[test]
 fn test_usage_accumulates_to_current_request_usage() {
     let mut app = AppState::new("main-sid".into(), "m".into(), "".into(), String::new());

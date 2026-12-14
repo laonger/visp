@@ -1002,6 +1002,36 @@ impl CoderDaemon for CoderDaemonService {
                                                 break;
                                             }
                                         }
+                                        // Send UsageInfo if token data available
+                                        // （置于 ToolCall 帧之前：与实时路径顺序一致，
+                                        // TUI 在 ToolCall 帧 flush 中间块时消费该帧，
+                                        // 为块追加统计行）
+                                        if let Some(input_tokens) = msg.actual_tokens_input {
+                                            let ui_msg = proto::ServerMessage {
+                                                payload: Some(
+                                                    proto::server_message::Payload::UsageInfo(
+                                                        proto::UsageInfo {
+                                                            input_tokens,
+                                                            output_tokens: msg
+                                                                .actual_tokens_output
+                                                                .unwrap_or(0),
+                                                            tool_calls: msg
+                                                                .tool_call_count
+                                                                .unwrap_or(0),
+                                                            cache_creation_input_tokens: msg
+                                                                .actual_cache_write
+                                                                .unwrap_or(0),
+                                                            cache_read_input_tokens: msg
+                                                                .actual_cache_read
+                                                                .unwrap_or(0),
+                                                            cost: msg.actual_cost.unwrap_or(0.0),
+                                                            session_id: session_id.clone(),
+                                                        },
+                                                    ),
+                                                ),
+                                            };
+                                            let _ = response_tx_inbound.send(Ok(ui_msg)).await;
+                                        }
                                         // Send tool calls
                                         if let Some(tool_calls) = &msg.tool_calls {
                                             for tc in tool_calls {
@@ -1030,33 +1060,6 @@ impl CoderDaemon for CoderDaemonService {
                                                     break;
                                                 }
                                             }
-                                        }
-                                        // Send UsageInfo if token data available
-                                        if let Some(input_tokens) = msg.actual_tokens_input {
-                                            let ui_msg = proto::ServerMessage {
-                                                payload: Some(
-                                                    proto::server_message::Payload::UsageInfo(
-                                                        proto::UsageInfo {
-                                                            input_tokens,
-                                                            output_tokens: msg
-                                                                .actual_tokens_output
-                                                                .unwrap_or(0),
-                                                            tool_calls: msg
-                                                                .tool_call_count
-                                                                .unwrap_or(0),
-                                                            cache_creation_input_tokens: msg
-                                                                .actual_cache_write
-                                                                .unwrap_or(0),
-                                                            cache_read_input_tokens: msg
-                                                                .actual_cache_read
-                                                                .unwrap_or(0),
-                                                            cost: msg.actual_cost.unwrap_or(0.0),
-                                                            session_id: session_id.clone(),
-                                                        },
-                                                    ),
-                                                ),
-                                            };
-                                            let _ = response_tx_inbound.send(Ok(ui_msg)).await;
                                         }
                                     }
                                     Role::System => {
@@ -2527,6 +2530,27 @@ async fn replay_session_history_from(
                 {
                     return Err(());
                 }
+                // Send UsageInfo if token data available
+                // （置于 ToolCall 帧之前：与实时路径顺序一致，TUI 在 ToolCall
+                // 帧 flush 中间块时消费该帧，为块追加统计行）
+                if let Some(input_tokens) = msg.actual_tokens_input {
+                    let ui_msg = proto::ServerMessage {
+                        payload: Some(proto::server_message::Payload::UsageInfo(
+                            proto::UsageInfo {
+                                cost: 0.0,
+                                input_tokens,
+                                output_tokens: msg.actual_tokens_output.unwrap_or(0),
+                                tool_calls: msg.tool_call_count.unwrap_or(0),
+                                cache_creation_input_tokens: msg.actual_cache_write.unwrap_or(0),
+                                cache_read_input_tokens: msg.actual_cache_read.unwrap_or(0),
+                                session_id: session_id.clone(),
+                            },
+                        )),
+                    };
+                    if response_tx.send(Ok(ui_msg)).await.is_err() {
+                        return Err(());
+                    }
+                }
                 // Tool calls
                 if let Some(tool_calls) = &msg.tool_calls {
                     for tc in tool_calls {
@@ -2548,25 +2572,6 @@ async fn replay_session_history_from(
                         if response_tx.send(Ok(tc_msg)).await.is_err() {
                             return Err(());
                         }
-                    }
-                }
-                // Send UsageInfo if token data available
-                if let Some(input_tokens) = msg.actual_tokens_input {
-                    let ui_msg = proto::ServerMessage {
-                        payload: Some(proto::server_message::Payload::UsageInfo(
-                            proto::UsageInfo {
-                                cost: 0.0,
-                                input_tokens,
-                                output_tokens: msg.actual_tokens_output.unwrap_or(0),
-                                tool_calls: msg.tool_call_count.unwrap_or(0),
-                                cache_creation_input_tokens: msg.actual_cache_write.unwrap_or(0),
-                                cache_read_input_tokens: msg.actual_cache_read.unwrap_or(0),
-                                session_id: session_id.clone(),
-                            },
-                        )),
-                    };
-                    if response_tx.send(Ok(ui_msg)).await.is_err() {
-                        return Err(());
                     }
                 }
             }
