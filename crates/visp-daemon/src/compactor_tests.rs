@@ -89,9 +89,14 @@ enum Script {
     Hang,
     /// 每个事件前先睡 `interval`，共 `chunks` 个 TextDelta 后接 `Done`：
     /// 总时长 `(chunks + 1) * interval`，用于验证空闲超时语义。
-    Drip { interval: Duration, chunks: usize },
+    Drip {
+        interval: Duration,
+        chunks: usize,
+    },
     /// 先产出 `prefix` 个 TextDelta，然后永久停顿（流不结束也不出事件）。
-    StallAfterPrefix { prefix: usize },
+    StallAfterPrefix {
+        prefix: usize,
+    },
 }
 
 #[derive(Clone)]
@@ -158,10 +163,12 @@ impl LlmProvider for ScriptProvider {
                     .collect();
                 events.push(Ok(ChatEvent::Done));
                 // 每个事件前先睡 `interval`：相邻事件间隔 = interval。
-                Ok(Box::pin(stream::iter(events).then(move |event| async move {
-                    tokio::time::sleep(interval).await;
-                    event
-                })))
+                Ok(Box::pin(stream::iter(events).then(
+                    move |event| async move {
+                        tokio::time::sleep(interval).await;
+                        event
+                    },
+                )))
             }
             Script::StallAfterPrefix { prefix } => {
                 let events: Vec<Result<ChatEvent, LlmError>> = (0..prefix)

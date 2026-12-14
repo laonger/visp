@@ -182,7 +182,10 @@ impl fmt::Display for CompactionError {
         match self {
             Self::Disabled => write!(f, "compaction is disabled"),
             Self::Cancelled => write!(f, "compaction was cancelled"),
-            Self::TimedOut => write!(f, "compaction summary call idle timeout (no stream chunk within timeout_secs)"),
+            Self::TimedOut => write!(
+                f,
+                "compaction summary call idle timeout (no stream chunk within timeout_secs)"
+            ),
             Self::Provider(message) => write!(f, "compaction provider error: {message}"),
             Self::EmptySummary => write!(f, "summary model returned an empty summary"),
             Self::Template(message) => write!(f, "summary template error: {message}"),
