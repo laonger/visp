@@ -97,7 +97,9 @@ available ≈ 8000 − 1024 − 2000 = 4976
    cargo run -p visp-daemon -- --config-dir /tmp/visp-acc/P 2>&1 | tee /tmp/visp-acc/P/daemon.log
    ```
 
-2. 终端 2（工作目录 = 仓库根）：`cargo run -p visp-tui`，新建会话。
+2. 终端 2（工作目录 = 仓库根）：`VISP_CONFIG_DIR=/tmp/visp-acc/P cargo run -p visp-tui`，新建会话。
+
+   **必须带 `VISP_CONFIG_DIR`**：TUI 省略 `--addr` 时读该目录 `daemon.toml` 的 `[daemon].listen_addr`（本 profile 是 `[::1]:51051`）。不带就会连到 `[::1]:50051`——那是你平时 `~/.config/visp` 配置的 daemon，日志里看不到任何 `pruning` 记录。两个终端也不能用 `&&` 串成一行（daemon 是前台常驻进程）。
 3. 发一条提示词，让 agent 在一个回合里连续读取多个大文件：
 
    ```
@@ -160,7 +162,7 @@ available     ≈ 8000 − 1024 − 2000 = 4976
    cargo run -p visp-daemon -- --config-dir /tmp/visp-acc/C 2>&1 | tee /tmp/visp-acc/C/daemon.log
    ```
 
-2. 终端 2：`cargo run -p visp-tui`，新建会话。
+2. 终端 2：`VISP_CONFIG_DIR=/tmp/visp-acc/C cargo run -p visp-tui`，新建会话（同样必须带 `VISP_CONFIG_DIR`，理由见 3.2）。
 3. 发一条**单回合多迭代**的提示词（关键：不要让它一轮就结束）：
 
    ```

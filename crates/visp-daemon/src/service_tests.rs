@@ -5286,13 +5286,6 @@ async fn collect_compact_frames(
     frames
 }
 
-fn status_text(frames: &[proto::ServerMessage]) -> Option<String> {
-    frames.iter().find_map(|frame| match &frame.payload {
-        Some(proto::server_message::Payload::StatusUpdate(status)) => Some(status.message.clone()),
-        _ => None,
-    })
-}
-
 fn status_texts(frames: &[proto::ServerMessage]) -> Vec<String> {
     frames
         .iter()

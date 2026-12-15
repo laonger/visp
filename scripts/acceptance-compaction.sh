@@ -129,9 +129,14 @@ EOF
   green "已生成 $out"
   cat <<EOF
 
-启动方式（两个终端）：
+启动方式（两个终端；daemon 是前台常驻进程，不要用 && 串成一行）：
   终端 1: cargo run -p visp-daemon -- --config-dir $dir 2>&1 | tee $dir/daemon.log
-  终端 2: cargo run -p visp-tui        # 工作目录必须是 $ROOT
+  终端 2: VISP_CONFIG_DIR=$dir cargo run -p visp-tui   # 工作目录必须是 $ROOT
+
+  TUI 省略 --addr 时读 $dir/daemon.toml 的 [daemon].listen_addr（本配置为 $port 端口），
+  所以终端 2 必须带 VISP_CONFIG_DIR，否则会连到 50051 上的另一个 daemon。
+  端口被占用时 daemon 会直接以非零码退出（日志里有 "grpc server error"）。
+  排查：lsof -nP -iTCP:$port -sTCP:LISTEN
 
 跑完后断言：
   scripts/acceptance-compaction.sh verify $profile $dir/daemon.log

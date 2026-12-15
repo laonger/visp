@@ -3,6 +3,8 @@ name = "visp-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# 本包有 src/main.rs 与 src/bin/otel_poc.rs 两个 bin，默认跑 daemon 本体
+default-run = "visp-daemon"
 
 [dependencies]
 visp-core = { path = "../visp-core" }

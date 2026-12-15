@@ -18,8 +18,10 @@ use visp_proto::visp::LlmConfig as ProtoLlmConfig;
 #[derive(Parser)]
 #[command(name = "visp", about = "visp CLI — AI coding assistant")]
 struct Cli {
-    #[arg(short = 'a', long, default_value = "[::1]:50051")]
-    addr: String,
+    /// daemon 地址。省略时取 daemon.toml 的 `[daemon].listen_addr`
+    /// （受 `VISP_CONFIG_DIR` 影响），配置也读不到时才回退 `[::1]:50051`。
+    #[arg(short = 'a', long)]
+    addr: Option<String>,
 
     #[arg(short = 'p', long, default_value = ".")]
     project: String,
@@ -52,6 +54,7 @@ async fn main() {
             visp_config::DaemonConfig::default()
         }
     };
+    let addr = resolve_addr(cli.addr.clone(), &config);
     let notification = config.notification;
     // 协议 override 目前只影响 selected_protocol() 的可观测值；BEL 编码与协议无关。
     let protocol_override = match notification.protocol {
@@ -73,11 +76,14 @@ async fn main() {
         notify_engine.selected_protocol()
     );
 
-    let mut client = match VispClient::connect(&cli.addr).await {
+    let mut client = match VispClient::connect(&addr).await {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Failed to connect to daemon at {}: {}", cli.addr, e);
+            eprintln!("Failed to connect to daemon at {}: {}", addr, e);
             eprintln!("Start daemon with: visp-daemon");
+            eprintln!(
+                "提示：daemon 与 TUI 必须指向同一地址；自定义配置目录时两边都要设 VISP_CONFIG_DIR。"
+            );
             std::process::exit(1);
         }
     };
@@ -85,7 +91,7 @@ async fn main() {
     match client.health_check().await {
         Ok(true) => {}
         _ => {
-            eprintln!("Daemon is not healthy at {}", cli.addr);
+            eprintln!("Daemon is not healthy at {}", addr);
             std::process::exit(1);
         }
     }
@@ -227,7 +233,7 @@ async fn main() {
         model.clone(),
         model_key,
         client,
-        cli.addr.clone(),
+        addr.clone(),
         session.project_path.as_str(),
         session.available_models.clone(),
         session.model_keys.clone(),
@@ -239,4 +245,32 @@ async fn main() {
     }
 
     eprintln!("Session closed: {}", sid_for_display);
+}
+
+/// 解析 daemon 地址：`--addr` 优先；否则用配置里的 `[daemon].listen_addr`；
+/// 配置加载失败时 `load_config` 已回退默认配置，因此这里总能拿到值。
+fn resolve_addr(cli_addr: Option<String>, config: &visp_config::DaemonConfig) -> String {
+    cli_addr.unwrap_or_else(|| config.daemon.listen_addr.clone())
+}
+
+#[cfg(test)]
+mod addr_tests {
+    use super::*;
+
+    #[test]
+    fn addr_falls_back_to_config_listen_addr() {
+        let mut config = visp_config::DaemonConfig::default();
+        config.daemon.listen_addr = "127.0.0.1:51051".into();
+        assert_eq!(resolve_addr(None, &config), "127.0.0.1:51051");
+    }
+
+    #[test]
+    fn explicit_addr_wins_over_config() {
+        let mut config = visp_config::DaemonConfig::default();
+        config.daemon.listen_addr = "127.0.0.1:51051".into();
+        assert_eq!(
+            resolve_addr(Some("[::1]:9999".into()), &config),
+            "[::1]:9999"
+        );
+    }
 }

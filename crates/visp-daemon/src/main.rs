@@ -719,10 +719,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
 
     // 10. Start gRPC server
+    //
+    // 绑定失败（端口被占用、地址非法）时必须让进程退出，而不是留在
+    // "进程在、服务不在"的状态：错误只打日志的话 main 会继续等关停信号，
+    // 外部看起来 daemon 已启动，实际连不上。这里用 notify_one 唤醒关停路径
+    // （带 permit，即使 main 还没开始等也不会丢），并以非零码退出。
     let addr = config.daemon.listen_addr.clone();
+    let server_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_failed_in_task = server_failed.clone();
+    let server_notify = shutdown_notify.clone();
+    let server_addr = addr.clone();
     let server_handle = tokio::spawn(async move {
-        if let Err(e) = server::start_server(&addr, service).await {
-            tracing::error!("grpc server error: {e}");
+        if let Err(e) = server::start_server(&server_addr, service).await {
+            tracing::error!(addr = %server_addr, "grpc server error: {e}");
+            server_failed_in_task.store(true, std::sync::atomic::Ordering::SeqCst);
+            server_notify.notify_one();
         }
     });
 
@@ -733,6 +744,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 12. 进程级清理：停 watcher → 关 MCP → abort server（三入口共用）。
     crate::shutdown::run_shutdown_cleanup(file_watcher, mcp_shutdown, &server_handle).await;
+
+    if server_failed.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(format!("grpc server on {addr} exited unexpectedly (address in use?)").into());
+    }
 
     Ok(())
 }
