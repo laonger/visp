@@ -5472,7 +5472,6 @@ dependencies = [
  "visp-hooks",
  "visp-llm",
  "visp-observability",
- "visp-tools",
 ]
 
 [[package]]
@@ -5489,7 +5488,6 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
- "visp-core",
  "visp-fs",
  "walkdir",
 ]
@@ -5499,7 +5497,6 @@ name = "visp-command"
 version = "0.5.6"
 dependencies = [
  "visp-config",
- "visp-core",
 ]
 
 [[package]]
@@ -5507,7 +5504,6 @@ name = "visp-config"
 version = "0.5.6"
 dependencies = [
  "async-trait",
- "chrono",
  "serde",
  "serde_json",
  "serial_test",

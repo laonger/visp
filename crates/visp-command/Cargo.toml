@@ -5,5 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-visp-core = { path = "../visp-core" }
 visp-config = { path = "../visp-config" }

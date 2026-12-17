@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-visp-core = { path = "../visp-core" }
 visp-fs = { path = "../visp-fs" }
 tokio.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
