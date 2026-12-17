@@ -97,6 +97,38 @@ fn test_delta_mode_accumulates_each_chunk() {
     assert_eq!(totals.output_tokens, 3);
 }
 
+// --- 3b. opencode 快照形态：prompt 恒定、completion 流内累计 ---
+// 网关实测形态：每帧 usage 的 prompt_tokens 恒定（46），completion_tokens
+// 流内累计（1→12→…→2251）。Cumulative 差分收敛于末帧；Delta 逐帧累加
+// 会把 input 膨胀 chunk 数倍（曾导致单请求虚报 3388 万 token）。
+#[test]
+fn test_snapshot_shape_cumulative_converges_delta_inflates() {
+    let frames = [(46u64, 1u64), (46, 12), (46, 120), (46, 2251)];
+    let raws: Vec<RawUsage> = frames.iter().map(|(i, o)| raw(*i, *o)).collect();
+
+    let mut acc = UsageAccumulator::new(UsageSemantics::Cumulative);
+    for r in &raws {
+        acc.push(r);
+    }
+    let totals = acc.totals();
+    assert_eq!(totals.input_tokens, 46, "快照形态下 input 应收敛于末帧值");
+    assert_eq!(
+        totals.output_tokens, 2251,
+        "快照形态下 output 应收敛于末帧值"
+    );
+
+    let mut acc = UsageAccumulator::new(UsageSemantics::Delta);
+    for r in &raws {
+        acc.push(r);
+    }
+    let inflated = acc.totals();
+    assert_eq!(
+        inflated.input_tokens, 184,
+        "Delta 语义下 input 被逐帧累加膨胀"
+    );
+    assert!(inflated.input_tokens > totals.input_tokens);
+}
+
 // --- 4. cost 单值：取最后一次非 None 覆盖 ---
 
 #[test]

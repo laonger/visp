@@ -220,7 +220,7 @@ visp-llm/
 | `openai_official` | 无差异（默认行为即它） |
 | `ark` | `usage_request_options = ChunkIncludeUsage`（固定逐块累计模式，D9）；其余同默认 |
 | `dashscope` | 兼容模式同默认；原生协议（文生图）不走本基类，留在 aliyun.rs |
-| `opencode` | `usage_request_options = None`；`usage_semantics = Delta`；重写 `extract_cost`（帧顶层 `cost`；`opencode.allowance` 头为后续扩展）；`reasoning_echo = FillMissing`；extra headers |
+| `opencode` | `usage_request_options = None`；`usage_semantics = Cumulative`（网关 usage 形态不稳定：仅末帧单值 / 每帧快照，差分收敛）：重写 `extract_cost`（帧顶层 `cost`；`opencode.allowance` 头为后续扩展）；`reasoning_echo = FillMissing`；extra headers |
 | `deepseek` | 同默认（形态 B 已被默认 extract 兼容）；缓存映射加 `prompt_cache_hit_tokens` |
 | `bigmodel` | `usage_request_options = None`（无需也不携带 stream_options）；temperature clamp [0,1]（吸收现 bigmodel.rs） |
 | `kimi` | 同默认；缓存映射加 `cache_write_tokens` → cache_creation |

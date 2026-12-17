@@ -107,7 +107,7 @@ fn test_provider_uses_fill_missing_reasoning_policy() {
 fn test_profile_declares_opencode_usage_and_reasoning_differences() {
     let profile = OpencodeProfile::for_protocol("opencode");
     assert_eq!(profile.usage_request_options(), UsageRequestOptions::None);
-    assert_eq!(profile.usage_semantics(), UsageSemantics::Delta);
+    assert_eq!(profile.usage_semantics(), UsageSemantics::Cumulative);
     assert_eq!(
         profile.reasoning_echo_policy(),
         ReasoningEchoPolicy::FillMissing
@@ -184,7 +184,7 @@ fn test_go_profile_reuses_opencode_behavior() {
     // D4：两个 protocol 合并到同一 Profile，行为完全一致。
     let profile = OpencodeProfile::for_protocol("opencode-go");
     assert_eq!(profile.usage_request_options(), UsageRequestOptions::None);
-    assert_eq!(profile.usage_semantics(), UsageSemantics::Delta);
+    assert_eq!(profile.usage_semantics(), UsageSemantics::Cumulative);
     assert_eq!(
         profile.reasoning_echo_policy(),
         ReasoningEchoPolicy::FillMissing

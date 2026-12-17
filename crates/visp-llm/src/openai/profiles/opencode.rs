@@ -6,7 +6,8 @@
 //! [`OpencodeProfile`] 声明：
 //!
 //! - 请求不携带 usage 参数（`usage_request_options = None`，避免严格网关 400）；
-//! - 每个流式 chunk 携带自身增量 usage（`usage_semantics = Delta`，直接累加）；
+//! - 流式 usage 形态不稳定，声明 Cumulative 差分语义以兼容两种形态
+//!   （仅末帧单值 / 每帧快照，差分收敛于末帧）；
 //! - reasoning 回传 `FillMissing`（thinking 模式下历史 reasoning_content 须一致）；
 //! - cost 位于帧顶层（数字或字符串），流末尾单值；
 //! - 每请求注入 `x-opencode-session` 头（来自 per-session `LlmConfig.session_id`）；
@@ -21,8 +22,10 @@
 //! 按 D4 两个 protocol 合并到同一个 [`OpencodeProfile`]："opencode-go" 只是
 //! 默认 base_url 不同的协议字符串。
 //!
-//! 已知差异：网关在每个流式 chunk 都附带增量 usage 对象（违反 OpenAI 官方
-//! 约定），`openai.rs` 的解析层已兼容该行为，Profile 只声明累加语义。
+//! 已知差异：网关 usage 形态不稳定——有时仅末帧携带单值（符合 OpenAI 规范）；
+//! 有时每帧附带快照式 usage（`prompt_tokens` 恒定、`completion_tokens` 流内
+//! 累计）。Profile 声明 `Cumulative` 差分语义，对两种形态都收敛正确；若声明
+//! `Delta`，遇快照形态会逐帧累加导致总量膨胀 chunk 数倍。
 //!
 //! Provider 由工厂直接构造 [`crate::openai::OpenAiProvider`] + 本 Profile，
 //! 不再保留薄包装文件。
@@ -77,9 +80,11 @@ impl OpenAiCompatProfile for OpencodeProfile {
         UsageRequestOptions::None
     }
 
-    /// 每个 chunk 的 usage 是该 chunk 自身的增量，直接累加。
+    /// 网关 usage 形态不稳定，实测观察到两种形态：仅末帧单值（OpenAI 标准）
+    /// 与每帧快照（prompt 恒定、completion 流内累计）。Cumulative 差分语义对
+    /// 两者都收敛正确；Delta 遇快照形态会逐帧累加导致总量膨胀 chunk 数倍。
     fn usage_semantics(&self) -> UsageSemantics {
-        UsageSemantics::Delta
+        UsageSemantics::Cumulative
     }
 
     /// opencode zen 在 thinking 模式下要求历史 assistant 消息的
