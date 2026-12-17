@@ -2397,7 +2397,9 @@ pub async fn run_agent_loop(
                     Ok(s) => s,
                     Err(LlmError::Cancelled) => {
                         // retry 阶段被 cancel：还没拿到 stream，
-                        // 必须在此显式发 Cancelled 事件 + finish_loop（collect_stream_events 不会被调用）
+                        // 必须在此显式发 Cancelled 事件 + finish_loop（collect_stream_events 不会被调用）。
+                        // 账本保持不动：请求未发出，anchor 仍覆盖已发送历史，
+                        // pending 为其后追加量的估算，口径自洽，无需退回视图估算。
                         tracing::info!(
                             target: "visp.agent.cancelled",
                             session_id = %sid,
@@ -2442,6 +2444,19 @@ pub async fn run_agent_loop(
             {
                 Some(o) => o,
                 None => {
+                    // 用户取消：本请求的 usage 永远不会到达，账本（旧锚点 + 估算
+                    // pending）失去校准来源。退回「无锚点」口径——占用按折叠视图
+                    // 整段估算、pending 清零——下次流成功结束时重新校准真值。
+                    // 非 cancel 的 None（LLM 错误/断流）不动账本，由错误路径处理。
+                    if ctx.cancel_token.is_cancelled() {
+                        ctx.reset_usage_anchor();
+                        tracing::info!(
+                            target: "visp.agent.usage_ledger",
+                            session_id = %sid,
+                            iteration,
+                            "usage ledger reset after cancel: occupied falls back to view estimation"
+                        );
+                    }
                     tracing::warn!(
                         session_id = %sid,
                         iteration,
@@ -2458,12 +2473,15 @@ pub async fn run_agent_loop(
                     output.input_tokens,
                     output.cache_read_input_tokens,
                     output.cache_creation_input_tokens,
+                    ctx.config.max_context_tokens,
                 );
             }
 
             // e2. mid-stream 断流处理：续传（"continue, please"）或报错退出
             if let Some(err) = output.stream_error.as_ref() {
                 if ctx.cancel_token.is_cancelled() {
+                    // 同上：取消轮的 usage 不可得，账本退回视图估算口径。
+                    ctx.reset_usage_anchor();
                     let _ = send_event(
                         &tx,
                         &sm,

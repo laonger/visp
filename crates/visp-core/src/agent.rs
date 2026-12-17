@@ -525,8 +525,16 @@ impl AgentLoopContext {
     /// 锚点口径 = `input + cache_read + cache_creation`（cache 同样是实际发送的
     /// 上下文）；三者全为 0 视为 provider 未上报有效 usage，保持旧锚点与计数器
     /// 不动（避免锚点被错误地塌缩到 ~0，导致剪裁永不触发）。
-    pub fn record_usage_anchor(&mut self, input: u32, cache_read: u32, cache_creation: u32) {
-        let total = input as u64 + cache_read as u64 + cache_creation as u64;
+    /// `cap` 为 `max_context_tokens`：usage 异常虚报时（如网关快照形态 bug）
+    /// 锚点夹顶到上下文上限，防止占用账本被单次异常撑爆；传 `u32::MAX` 表示不夹顶。
+    pub fn record_usage_anchor(
+        &mut self,
+        input: u32,
+        cache_read: u32,
+        cache_creation: u32,
+        cap: u32,
+    ) {
+        let total = (input as u64 + cache_read as u64 + cache_creation as u64).min(u64::from(cap));
         if total > 0 {
             self.anchor_prompt_tokens = Some(total);
             self.pending_append_tokens = 0;

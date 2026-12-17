@@ -1886,6 +1886,150 @@ async fn test_agent_run_emits_cancelled_event_on_cancel() {
     );
 }
 
+/// chat_stream 被调用时立刻取消 token：模拟用户在流式输出中途手动取消。
+/// collect_stream_events 的 biased select 先命中 cancel 分支并返回 None。
+struct CancelInStreamProvider {
+    token: tokio_util::sync::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for CancelInStreamProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        self.token.cancel();
+        let s: Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>> =
+            Box::pin(stream::iter(Vec::new()));
+        Ok(s)
+    }
+}
+
+/// chat_stream 直接返回 Auth 错误（不可重试、非取消）。
+struct AuthErrorProvider;
+
+#[async_trait::async_trait]
+impl LlmProvider for AuthErrorProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _config: &LlmConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError> {
+        Err(LlmError::Auth("bad key".into()))
+    }
+}
+
+/// 流式输出中途被取消：本请求 usage 永远不可得，账本（旧锚点 + 估算 pending）
+/// 失去校准来源，必须退回「无锚点」口径（anchor 清空 + pending 清零），
+/// 占用回退为折叠视图整段估算，下次流成功结束时再校准真值。
+#[serial]
+#[tokio::test]
+async fn test_cancel_during_stream_resets_usage_ledger() {
+    let (spans, events) = setup_tracing();
+    let _guard = make_guard(&spans, &events);
+
+    use crate::rules::RuleEngine;
+    use crate::session::InMemorySessionStore;
+    use crate::tool_registry::ToolRegistry;
+    use std::path::Path;
+
+    let session_mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = session_mgr
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let mut ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    // 模拟上一轮成功流留下的真实锚点 + 其后追加消息的估算 pending。
+    ctx.record_usage_anchor(4000, 0, 0, u32::MAX);
+    ctx.pending_append_tokens = 1234;
+    assert_eq!(ctx.anchor_prompt_tokens, Some(4000));
+
+    let token = ctx.cancel_token.clone();
+    let provider: StdArc<dyn LlmProvider> = StdArc::new(CancelInStreamProvider { token });
+    let rule_engine = StdArc::new(RuleEngine::new(Path::new("/tmp")).unwrap());
+    let (tx, _rx) = mpsc::channel::<AgentEvent>(64);
+
+    run_agent_loop(
+        provider,
+        StdArc::new(ToolRegistry::new()),
+        rule_engine,
+        session_mgr.clone(),
+        ctx,
+        &AgentConfig::default(),
+        Message::user("hello"),
+        tx,
+    )
+    .await;
+
+    let captured_events = events.lock().unwrap();
+    assert!(
+        captured_events
+            .iter()
+            .any(|e| e == "visp.agent.usage_ledger"),
+        "expected usage-ledger reset event after cancel, got: {:?}",
+        *captured_events
+    );
+}
+
+/// 非 cancel 的流失败（LLM 错误）不得重置账本：旧锚点 + pending 的口径仍自洽，
+/// 重置只属于「取消导致 usage 永久不可得」这一种情形。
+#[serial]
+#[tokio::test]
+async fn test_llm_error_without_cancel_keeps_usage_ledger() {
+    let (spans, events) = setup_tracing();
+    let _guard = make_guard(&spans, &events);
+
+    use crate::rules::RuleEngine;
+    use crate::session::InMemorySessionStore;
+    use crate::tool_registry::ToolRegistry;
+    use std::path::Path;
+
+    let session_mgr = StdArc::new(SessionManager::new(InMemorySessionStore::new()));
+    let session = session_mgr
+        .create(Path::new("/tmp"), LlmConfig::default())
+        .unwrap();
+    let sid = session.id.clone();
+    let trimmer: StdArc<dyn crate::context::ContextTrimmer + Send + Sync> =
+        StdArc::new(Phase2MockTrimmer);
+    let mut ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
+
+    ctx.record_usage_anchor(4000, 0, 0, u32::MAX);
+    ctx.pending_append_tokens = 1234;
+
+    let provider: StdArc<dyn LlmProvider> = StdArc::new(AuthErrorProvider);
+    let rule_engine = StdArc::new(RuleEngine::new(Path::new("/tmp")).unwrap());
+    let (tx, _rx) = mpsc::channel::<AgentEvent>(64);
+
+    run_agent_loop(
+        provider,
+        StdArc::new(ToolRegistry::new()),
+        rule_engine,
+        session_mgr.clone(),
+        ctx,
+        &AgentConfig::default(),
+        Message::user("hello"),
+        tx,
+    )
+    .await;
+
+    let captured_events = events.lock().unwrap();
+    assert!(
+        !captured_events
+            .iter()
+            .any(|e| e == "visp.agent.usage_ledger"),
+        "usage ledger must NOT be reset on non-cancel LLM error, got: {:?}",
+        *captured_events
+    );
+}
+
 #[serial]
 #[tokio::test]
 async fn test_agent_run_emits_cancelled_event_during_user_query() {
@@ -6380,7 +6524,7 @@ async fn usage_anchor_updates_and_resets_pending() {
     assert_eq!(ctx.pending_append_tokens, 0);
 
     ctx.pending_append_tokens = 123;
-    ctx.record_usage_anchor(1000, 200, 50);
+    ctx.record_usage_anchor(1000, 200, 50, u32::MAX);
     assert_eq!(
         ctx.anchor_prompt_tokens,
         Some(1250),
@@ -6396,7 +6540,7 @@ async fn zero_usage_keeps_anchor_and_pending() {
     ctx.anchor_prompt_tokens = Some(500);
     ctx.pending_append_tokens = 77;
 
-    ctx.record_usage_anchor(0, 0, 0);
+    ctx.record_usage_anchor(0, 0, 0, u32::MAX);
 
     assert_eq!(ctx.anchor_prompt_tokens, Some(500));
     assert_eq!(ctx.pending_append_tokens, 77);
@@ -7058,7 +7202,7 @@ async fn system_tokens_override_none_uses_estimate() {
 #[tokio::test]
 async fn reset_usage_anchor_clears() {
     let (_session_mgr, _sid, mut ctx) = make_loop_env();
-    ctx.record_usage_anchor(1200, 100, 50);
+    ctx.record_usage_anchor(1200, 100, 50, u32::MAX);
     ctx.pending_append_tokens = 42;
     assert_eq!(ctx.anchor_prompt_tokens, Some(1350));
 
