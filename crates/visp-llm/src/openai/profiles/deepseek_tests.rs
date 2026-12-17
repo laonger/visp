@@ -3,12 +3,15 @@ use serde_json::json;
 use super::*;
 use crate::openai::profile::UsageRequestOptions;
 use crate::openai::usage::UsageSemantics;
+use visp_core::provider::CacheSemantics;
 
 #[test]
 fn test_deepseek_profile_defaults() {
     let p = super::DeepSeekProfile::new();
     // 形态 B（usage 挂在尾内容 chunk）由默认 extract 兼容；语义仍为 Cumulative。
     assert_eq!(p.usage_semantics(), UsageSemantics::Cumulative);
+    // OpenAI 兼容口径：prompt_tokens 已含缓存命中，锚点只取 input。
+    assert_eq!(p.cache_semantics(), CacheSemantics::IncludedInInput);
     assert_eq!(
         p.usage_request_options(),
         UsageRequestOptions::StreamOptions

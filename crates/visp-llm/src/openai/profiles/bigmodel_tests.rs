@@ -6,6 +6,7 @@ use super::{BigModelProfile, DEFAULT_BASE_URL, clamp_temperature};
 use crate::openai::OpenAiProvider;
 use crate::openai::build_openai_request_with_profile;
 use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
+use visp_core::provider::CacheSemantics;
 
 fn provider(api_key: &str, base_url: Option<String>) -> OpenAiProvider {
     let base = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
@@ -83,6 +84,8 @@ fn test_profile_usage_request_options_none() {
     // GLM 流式 usage 无需 opt-in 必定上报；请求不携带 stream_options。
     let p = BigModelProfile::new();
     assert_eq!(p.usage_request_options(), UsageRequestOptions::None);
+    // OpenAI 系口径：prompt_tokens 已含 cached_tokens 子集。
+    assert_eq!(p.cache_semantics(), CacheSemantics::IncludedInInput);
 }
 
 fn build_request(temperature: f64) -> serde_json::Value {

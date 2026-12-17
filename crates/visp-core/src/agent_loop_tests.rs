@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::AgentKind;
 use crate::context::NoopTrimmer;
 use crate::message::{MessageType, Role};
+use crate::provider::CacheSemantics;
 use crate::provider::LlmConfig;
 use futures::stream;
 use serial_test::serial;
@@ -1948,7 +1949,7 @@ async fn test_cancel_during_stream_resets_usage_ledger() {
     let mut ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
 
     // 模拟上一轮成功流留下的真实锚点 + 其后追加消息的估算 pending。
-    ctx.record_usage_anchor(4000, 0, 0, u32::MAX);
+    ctx.record_usage_anchor(4000, 0, 0, u32::MAX, CacheSemantics::Separate);
     ctx.pending_append_tokens = 1234;
     assert_eq!(ctx.anchor_prompt_tokens, Some(4000));
 
@@ -2001,7 +2002,7 @@ async fn test_llm_error_without_cancel_keeps_usage_ledger() {
         StdArc::new(Phase2MockTrimmer);
     let mut ctx = session_mgr.start_loop(&sid, &trimmer, None, None).unwrap();
 
-    ctx.record_usage_anchor(4000, 0, 0, u32::MAX);
+    ctx.record_usage_anchor(4000, 0, 0, u32::MAX, CacheSemantics::Separate);
     ctx.pending_append_tokens = 1234;
 
     let provider: StdArc<dyn LlmProvider> = StdArc::new(AuthErrorProvider);
@@ -6524,13 +6525,55 @@ async fn usage_anchor_updates_and_resets_pending() {
     assert_eq!(ctx.pending_append_tokens, 0);
 
     ctx.pending_append_tokens = 123;
-    ctx.record_usage_anchor(1000, 200, 50, u32::MAX);
+    ctx.record_usage_anchor(1000, 200, 50, u32::MAX, CacheSemantics::Separate);
     assert_eq!(
         ctx.anchor_prompt_tokens,
         Some(1250),
-        "锚点口径应为 input + cache_read + cache_creation"
+        "Separate 锚点口径应为 input + cache_read + cache_creation"
     );
     assert_eq!(ctx.pending_append_tokens, 0, "锚点更新后计数器应归零");
+}
+
+/// IncludedInInput（OpenAI 系）→ 锚点仅取 input，cache 子集字段不重复相加。
+#[tokio::test]
+async fn usage_anchor_included_in_input_uses_input_only() {
+    let (_sm, _sid, mut ctx, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    ctx.pending_append_tokens = 123;
+
+    ctx.record_usage_anchor(1000, 800, 100, u32::MAX, CacheSemantics::IncludedInInput);
+
+    assert_eq!(
+        ctx.anchor_prompt_tokens,
+        Some(1000),
+        "IncludedInInput 锚点口径应为 input（prompt_tokens 已含缓存）"
+    );
+    assert_eq!(ctx.pending_append_tokens, 0, "锚点更新后计数器应归零");
+}
+
+/// 同一组 usage 在两种语义下取值不同：Separate=1900，IncludedInInput=1000。
+#[tokio::test]
+async fn usage_anchor_semantics_branching() {
+    let (_sm, _sid, mut ctx_sep, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let (_sm2, _sid2, mut ctx_inc, _tx2, _rx2) = entry_harness(InMemorySessionStore::new());
+
+    ctx_sep.record_usage_anchor(1000, 800, 100, 100_000, CacheSemantics::Separate);
+    ctx_inc.record_usage_anchor(1000, 800, 100, 100_000, CacheSemantics::IncludedInInput);
+
+    assert_eq!(ctx_sep.anchor_prompt_tokens, Some(1900));
+    assert_eq!(ctx_inc.anchor_prompt_tokens, Some(1000));
+}
+
+/// cap 兜底对两种语义都生效：IncludedInInput 虚高时同样夹顶到上下文上限。
+#[tokio::test]
+async fn usage_anchor_cap_clamps_both_semantics() {
+    let (_sm, _sid, mut ctx_sep, _tx, _rx) = entry_harness(InMemorySessionStore::new());
+    let (_sm2, _sid2, mut ctx_inc, _tx2, _rx2) = entry_harness(InMemorySessionStore::new());
+
+    ctx_sep.record_usage_anchor(1000, 800, 100, 500, CacheSemantics::Separate);
+    ctx_inc.record_usage_anchor(1000, 800, 100, 500, CacheSemantics::IncludedInInput);
+
+    assert_eq!(ctx_sep.anchor_prompt_tokens, Some(500));
+    assert_eq!(ctx_inc.anchor_prompt_tokens, Some(500));
 }
 
 /// usage 全 0（provider 未上报）→ 锚点与计数器保持不动。
@@ -6540,7 +6583,7 @@ async fn zero_usage_keeps_anchor_and_pending() {
     ctx.anchor_prompt_tokens = Some(500);
     ctx.pending_append_tokens = 77;
 
-    ctx.record_usage_anchor(0, 0, 0, u32::MAX);
+    ctx.record_usage_anchor(0, 0, 0, u32::MAX, CacheSemantics::Separate);
 
     assert_eq!(ctx.anchor_prompt_tokens, Some(500));
     assert_eq!(ctx.pending_append_tokens, 77);
@@ -7202,7 +7245,7 @@ async fn system_tokens_override_none_uses_estimate() {
 #[tokio::test]
 async fn reset_usage_anchor_clears() {
     let (_session_mgr, _sid, mut ctx) = make_loop_env();
-    ctx.record_usage_anchor(1200, 100, 50, u32::MAX);
+    ctx.record_usage_anchor(1200, 100, 50, u32::MAX, CacheSemantics::Separate);
     ctx.pending_append_tokens = 42;
     assert_eq!(ctx.anchor_prompt_tokens, Some(1350));
 

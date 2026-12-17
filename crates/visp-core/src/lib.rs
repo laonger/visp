@@ -34,7 +34,7 @@ pub use compaction::{
 };
 pub use error::{CoreError, LlmError, SessionError};
 pub use message::{Message, MessageType, Role, ToolCallRequest, ToolDefinition, UserQueryInfo};
-pub use provider::{ChatEvent, LlmConfig, LlmProvider};
+pub use provider::{CacheSemantics, ChatEvent, LlmConfig, LlmProvider};
 pub use provider_metadata::ProviderMetadata;
 pub use tool::{Tool, ToolContext, ToolResult};
 pub use trace_context::{TraceContext, TraceContextError};

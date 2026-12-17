@@ -9,6 +9,7 @@ use crate::openai::ReasoningEchoPolicy;
 use crate::openai::profile::{OpenAiCompatProfile, UsageRequestOptions};
 use crate::openai::usage::UsageSemantics;
 use serde_json::json;
+use visp_core::provider::CacheSemantics;
 
 fn profile() -> DashScopeProfile {
     DashScopeProfile::new()
@@ -18,6 +19,8 @@ fn profile() -> DashScopeProfile {
 fn test_dashscope_profile_defaults() {
     let p = profile();
     assert_eq!(p.usage_semantics(), UsageSemantics::Cumulative);
+    // 兼容模式同 OpenAI 默认：prompt_tokens 已含 cached_tokens 子集。
+    assert_eq!(p.cache_semantics(), CacheSemantics::IncludedInInput);
 }
 
 #[test]

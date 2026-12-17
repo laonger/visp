@@ -18,6 +18,13 @@ fn test_provider_default_url() {
     assert_eq!(provider.api_url, "https://api.anthropic.com");
 }
 
+#[test]
+fn test_provider_cache_semantics_separate() {
+    // Anthropic 原生口径：input_tokens 不含缓存，锚点需加 cache_read/cache_creation。
+    let provider = AnthropicProvider::new("test-key".into(), Box::new(OfficialProfile::new()));
+    assert_eq!(provider.cache_semantics(), CacheSemantics::Separate);
+}
+
 // --- parse_anthropic_event 测试 ---
 
 #[test]

@@ -7,7 +7,7 @@ use tracing::field;
 use visp_config::LlmConfig;
 use visp_core::error::LlmError;
 use visp_core::message::{Message, Role, ToolDefinition};
-use visp_core::provider::{ChatEvent, LlmProvider};
+use visp_core::provider::{CacheSemantics, ChatEvent, LlmProvider};
 use visp_observability::{LangfuseSpanConfig, init_span};
 
 use crate::anthropic::profile::{AnthropicCompatProfile, CacheMarkerStrategy};
@@ -704,6 +704,12 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl LlmProvider for AnthropicProvider {
+    /// Anthropic 原生口径：`input_tokens` 不含缓存（缓存读写单独计），
+    /// 锚点需把 cache_read / cache_creation 相加。
+    fn cache_semantics(&self) -> CacheSemantics {
+        CacheSemantics::Separate
+    }
+
     async fn chat_stream(
         &self,
         messages: &[Message],

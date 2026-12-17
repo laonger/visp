@@ -61,6 +61,14 @@ fn test_chat_delegate_uses_dashscope_profile_defaults() {
     assert_eq!(p.chat_reasoning_policy(), ReasoningEchoPolicy::Passthrough);
 }
 
+#[test]
+fn test_chat_delegate_cache_semantics_included_in_input() {
+    // chat 走 OpenAI 兼容口径（prompt_tokens 已含缓存命中）→ 锚点只取 input。
+    use visp_core::provider::{CacheSemantics, LlmProvider};
+    let p = test_provider();
+    assert_eq!(p.cache_semantics(), CacheSemantics::IncludedInInput);
+}
+
 // ---------- 文生图：原生端点（不回归） ----------
 
 #[test]

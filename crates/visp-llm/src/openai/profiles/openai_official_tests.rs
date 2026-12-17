@@ -13,6 +13,10 @@ fn official_profile_uses_all_defaults() {
     );
     assert_eq!(profile.usage_semantics(), UsageSemantics::Cumulative);
     assert_eq!(
+        profile.cache_semantics(),
+        visp_core::provider::CacheSemantics::IncludedInInput
+    );
+    assert_eq!(
         profile.reasoning_echo_policy(),
         ReasoningEchoPolicy::Passthrough
     );

@@ -2474,6 +2474,7 @@ pub async fn run_agent_loop(
                     output.cache_read_input_tokens,
                     output.cache_creation_input_tokens,
                     ctx.config.max_context_tokens,
+                    provider.cache_semantics(),
                 );
             }
 

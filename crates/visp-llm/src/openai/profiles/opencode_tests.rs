@@ -104,10 +104,19 @@ fn test_provider_uses_fill_missing_reasoning_policy() {
 }
 
 #[test]
+fn test_provider_forwards_profile_cache_semantics() {
+    use visp_core::provider::{CacheSemantics, LlmProvider};
+    let p = provider("opencode", None);
+    assert_eq!(p.cache_semantics(), CacheSemantics::IncludedInInput);
+}
+
+#[test]
 fn test_profile_declares_opencode_usage_and_reasoning_differences() {
+    use visp_core::provider::CacheSemantics;
     let profile = OpencodeProfile::for_protocol("opencode");
     assert_eq!(profile.usage_request_options(), UsageRequestOptions::None);
     assert_eq!(profile.usage_semantics(), UsageSemantics::Cumulative);
+    assert_eq!(profile.cache_semantics(), CacheSemantics::IncludedInInput);
     assert_eq!(
         profile.reasoning_echo_policy(),
         ReasoningEchoPolicy::FillMissing

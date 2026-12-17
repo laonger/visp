@@ -15,6 +15,7 @@ use crate::message::Role;
 use crate::message::ToolCallRequest;
 use crate::message::estimate_message_tokens;
 use crate::prompt::PromptBuilder;
+use crate::provider::CacheSemantics;
 use crate::provider::ChatEvent;
 use crate::provider::LlmConfig;
 use crate::provider::LlmProvider;
@@ -522,9 +523,14 @@ impl AgentLoopContext {
 
     /// 用一次正常结束响应的 usage 更新占用账本锚点。
     ///
-    /// 锚点口径 = `input + cache_read + cache_creation`（cache 同样是实际发送的
-    /// 上下文）；三者全为 0 视为 provider 未上报有效 usage，保持旧锚点与计数器
-    /// 不动（避免锚点被错误地塌缩到 ~0，导致剪裁永不触发）。
+    /// 锚点口径由 `semantics` 决定（见 [`CacheSemantics`]）：
+    /// - [`CacheSemantics::Separate`]（Anthropic 原生）：`input + cache_read + cache_creation`
+    ///   ——cache 同为实际发送的上下文；
+    /// - [`CacheSemantics::IncludedInInput`]（OpenAI 系）：仅 `input`
+    ///   ——`input_tokens` 已含全部缓存（读+写），cache 字段仅作统计，不可重复相加。
+    ///
+    /// 两者全为 0 视为 provider 未上报有效 usage，保持旧锚点与计数器不动
+    /// （避免锚点被错误地塌缩到 ~0，导致剪裁永不触发）。
     /// `cap` 为 `max_context_tokens`：usage 异常虚报时（如网关快照形态 bug）
     /// 锚点夹顶到上下文上限，防止占用账本被单次异常撑爆；传 `u32::MAX` 表示不夹顶。
     pub fn record_usage_anchor(
@@ -533,8 +539,13 @@ impl AgentLoopContext {
         cache_read: u32,
         cache_creation: u32,
         cap: u32,
+        semantics: CacheSemantics,
     ) {
-        let total = (input as u64 + cache_read as u64 + cache_creation as u64).min(u64::from(cap));
+        let raw_total = match semantics {
+            CacheSemantics::Separate => input as u64 + cache_read as u64 + cache_creation as u64,
+            CacheSemantics::IncludedInInput => input as u64,
+        };
+        let total = raw_total.min(u64::from(cap));
         if total > 0 {
             self.anchor_prompt_tokens = Some(total);
             self.pending_append_tokens = 0;

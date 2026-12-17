@@ -8,7 +8,7 @@ use tracing::field;
 use visp_config::LlmConfig;
 use visp_core::error::LlmError;
 use visp_core::message::{Message, MessageType, Role, ToolDefinition};
-use visp_core::provider::{ChatEvent, LlmProvider};
+use visp_core::provider::{CacheSemantics, ChatEvent, LlmProvider};
 use visp_observability::{LangfuseSpanConfig, init_span};
 
 use crate::error::classify_api_error;
@@ -1566,6 +1566,12 @@ impl OpenAiProvider {
 
 #[async_trait]
 impl LlmProvider for OpenAiProvider {
+    /// 转发 Profile 的缓存口径（OpenAI 系 `prompt_tokens` 已含缓存，
+    /// 默认 [`CacheSemantics::IncludedInInput`]）。
+    fn cache_semantics(&self) -> CacheSemantics {
+        self.profile.cache_semantics()
+    }
+
     async fn chat_stream(
         &self,
         messages: &[Message],

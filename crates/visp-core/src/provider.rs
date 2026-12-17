@@ -11,6 +11,27 @@ pub use visp_config::{LlmConfig, ModelInfo};
 #[path = "provider_tests.rs"]
 mod tests;
 
+/// usage 各字段的口径语义（决定占用账本锚点如何从 usage 字段计算）。
+///
+/// 用于修正核心层对「锚点 = 实际发送上下文」的换算：不同 wire 下
+/// `input_tokens` 与 cache 字段是否重叠不同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheSemantics {
+    /// input_tokens 已含全部缓存（读+写）。
+    ///
+    /// OpenAI 系 wire 依据：`prompt_tokens` 已含缓存命中
+    /// （`prompt_tokens_details.cached_tokens` 是其子集字段）；Kimi 口径
+    /// `prompt_tokens` = 缓读 + 缓写 + 未缓存（三者互斥且之和等于它）。
+    /// → 锚点 = input，cache 字段仅作统计。
+    IncludedInInput,
+    /// input_tokens 不含缓存（Anthropic 原生）。
+    ///
+    /// Anthropic wire 依据：`input_tokens` 只计未缓存输入，缓存读写
+    /// 分别落在 `cache_read_input_tokens` / `cache_creation_input_tokens`。
+    /// → 锚点 = input + cache_read + cache_creation。
+    Separate,
+}
+
 /// LLM 流式响应中的事件
 #[derive(Debug, Clone)]
 pub enum ChatEvent {
@@ -89,4 +110,13 @@ pub trait LlmProvider: Send + Sync + std::any::Any {
         config: &LlmConfig,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatEvent, LlmError>> + Send>>, LlmError>;
+
+    /// 本 provider 的 usage 字段口径语义（决定占用账本锚点的换算公式）。
+    ///
+    /// 默认 [`CacheSemantics::Separate`]（保守：未审计的实现行为不变，
+    /// 锚点仍按三字段相加计算）。OpenAI 系 provider 应覆盖为
+    /// [`CacheSemantics::IncludedInInput`]，避免缓存被重复计入锚点。
+    fn cache_semantics(&self) -> CacheSemantics {
+        CacheSemantics::Separate
+    }
 }

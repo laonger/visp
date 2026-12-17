@@ -110,6 +110,11 @@ fn defaults_match_openai_official_behaviour() {
         UsageRequestOptions::StreamOptions
     );
     assert_eq!(profile.usage_semantics(), UsageSemantics::Cumulative);
+    // OpenAI 系口径：prompt_tokens 已含缓存，锚点只取 input。
+    assert_eq!(
+        profile.cache_semantics(),
+        visp_core::provider::CacheSemantics::IncludedInInput
+    );
     assert_eq!(
         profile.reasoning_echo_policy(),
         ReasoningEchoPolicy::Passthrough

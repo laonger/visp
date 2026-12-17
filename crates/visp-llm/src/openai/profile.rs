@@ -17,6 +17,7 @@
 
 use serde_json::Value;
 use visp_config::LlmConfig;
+use visp_core::provider::CacheSemantics;
 
 use super::usage::{RawUsage, UsageSemantics};
 use crate::openai::ReasoningEchoPolicy;
@@ -93,6 +94,16 @@ pub trait OpenAiCompatProfile: Send + Sync {
     /// usage 累加语义（扩展点 3）。默认 `Cumulative`（逐块差分）。
     fn usage_semantics(&self) -> UsageSemantics {
         UsageSemantics::Cumulative
+    }
+
+    /// usage 字段的缓存口径语义，供 core 层的占用账本锚点换算使用。
+    ///
+    /// 默认 [`CacheSemantics::IncludedInInput`]：OpenAI 兼容 wire 中
+    /// `prompt_tokens` 已含缓存命中（`prompt_tokens_details.cached_tokens`
+    /// 是其子集字段，实测恒有 cache_read ⊆ input）；锚点只取 `input`，
+    /// cache 字段仅作统计，避免重复计数。
+    fn cache_semantics(&self) -> CacheSemantics {
+        CacheSemantics::IncludedInInput
     }
 
     /// 从 `raw_usage` 映射 cache 字段（扩展点 4，D7 单一来源）。

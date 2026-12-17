@@ -230,6 +230,13 @@ fn parse_dashscope_image_url(resp_json: &serde_json::Value) -> Result<String, Ll
 
 #[async_trait]
 impl LlmProvider for AliyunProvider {
+    /// chat 委托给 OpenAI 兼容 provider（DashScopeProfile 取默认 = OpenAI 官方
+    /// 行为）：`prompt_tokens` 总量已含 `cached_tokens` 子集字段，
+    /// 故沿用 [`visp_core::provider::CacheSemantics::IncludedInInput`]。
+    fn cache_semantics(&self) -> visp_core::provider::CacheSemantics {
+        self.openai.cache_semantics()
+    }
+
     async fn chat_stream(
         &self,
         messages: &[Message],

@@ -8,6 +8,8 @@
 //! - 解释阶段（本模块 [`UsageAccumulator`]）按 [`UsageSemantics`] 差分或直加；
 //! - cache 两字段在提取阶段恒为 0，由扩展点 4 统一填写（D7），
 //!   `input_tokens` 始终保持厂商原始总量，不叠加 cache（B1）。
+//!   占用账本锚点如何从 usage 字段换算（是否把 cache 与 input 相加）由
+//!   [`visp_core::provider::CacheSemantics`] 在 core 侧分支处理，不改变原始口径。
 
 use serde_json::Value;
 
