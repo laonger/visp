@@ -104,17 +104,24 @@ pub(crate) trait MountBackend {
     fn watch(&mut self, path: &Path, kind: MountKind) -> Result<(), notify::Error>;
     /// 卸载；`watch_not_found` 由调用方按细则 1 忽略。
     fn unwatch(&mut self, path: &Path, kind: MountKind) -> Result<(), notify::Error>;
-    /// 是否需要 per-file 重挂恢复（细则 1/2a/3 的「先卸后挂」）。
+    /// 是否需要 per-file 监听与重挂恢复（细则 1/2a/3 的「先卸后挂」）。
     ///
     /// - kqueue：inode 制监听，inode 替换后旧 vnode 失效、目录 diff 不补发 Create，
     ///   必须重挂 ⇒ `true`（默认，维持既有行为）。
     /// - macOS fsevent：路径制监听，目录挂载天然覆盖新文件与 inode 替换；且 notify
-    ///   的 fsevent 实现对每次 watch/unwatch 都「停整个流再重启」，重挂窗口内
-    ///   **所有其他路径的在途事件会永久丢失**（并发负载下事件分批投递时必现）。
-    ///   故 fsevent 下应返回 `false`，跳过运行期 per-file 重挂。
+    ///   的 fsevent 实现对每次 watch/unwatch 都「停整个流再重启」，重启窗口内
+    ///   **所有其他路径的在途事件会永久丢失**。故 fsevent 下应返回 `false`，跳过
+    ///   运行期 per-file 重挂**以及** reconcile 的 per-file 挂载收敛（目录监听已
+    ///   覆盖直接子文件事件，见 notify fsevent 回调过滤：非递归 watch 上报直接子项）。
     fn needs_per_file_remount(&self) -> bool {
         true
     }
+}
+
+/// 当前编译出的 notify 后端是否支持文件级监听（与 [`MountBackend::needs_per_file_remount`]
+/// 的生产实现同源）：未启用 `kqueue-backend` feature 的 macOS 走 fsevent ⇒ `false`。
+pub(crate) fn per_file_mounts_supported() -> bool {
+    !(cfg!(target_os = "macos") && !cfg!(feature = "kqueue-backend"))
 }
 
 /// 事件路径别名：将后端报告的 canonical 路径还原为调用方使用的原始拼写。
@@ -245,7 +252,7 @@ impl MountBackend for NotifyBackend {
     /// 与工作区后端决策联动（根 Cargo.toml 注释）：未启用 `kqueue-backend`
     /// feature ⇒ 运行 fsevent ⇒ 跳过运行期 per-file 重挂（见 trait 文档）。
     fn needs_per_file_remount(&self) -> bool {
-        !(cfg!(target_os = "macos") && !cfg!(feature = "kqueue-backend"))
+        per_file_mounts_supported()
     }
 
     fn watch(&mut self, path: &Path, kind: MountKind) -> Result<(), notify::Error> {
@@ -497,29 +504,36 @@ impl<B: MountBackend, E: Fn(&Path) -> bool> Core<B, E> {
         }
 
         // 直接子级目标下的文件级监听收敛。
-        let desired_files = self.desired_files();
-        let stale_files: Vec<PathBuf> = self
-            .files
-            .iter()
-            .filter(|path| !desired_files.contains(*path))
-            .cloned()
-            .collect();
-        for path in stale_files {
-            let _ = self.backend.unwatch(&path, MountKind::File);
-            self.files.remove(&path);
-        }
-        let mut new_files: Vec<PathBuf> = desired_files
-            .into_iter()
-            .filter(|path| !self.files.contains(path))
-            .collect();
-        new_files.sort();
-        for path in new_files {
-            match self.backend.watch(&path, MountKind::File) {
-                Ok(()) => {
-                    self.files.insert(path);
-                }
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "文件级监听挂载失败，忽略");
+        //
+        // 仅在需要 per-file 重挂的后端（kqueue）上执行：fsevent 的目录监听天然覆盖
+        // 直接子文件，而 notify 的 fsevent 实现每次 watch/unwatch 都要停流重启，
+        // 重启期间整个流的事件丢失。若运行期随文件增删反复挂载 per-file 监听，
+        // 会持续制造丢事件窗口（并发负载下尤其明显）。
+        if self.backend.needs_per_file_remount() {
+            let desired_files = self.desired_files();
+            let stale_files: Vec<PathBuf> = self
+                .files
+                .iter()
+                .filter(|path| !desired_files.contains(*path))
+                .cloned()
+                .collect();
+            for path in stale_files {
+                let _ = self.backend.unwatch(&path, MountKind::File);
+                self.files.remove(&path);
+            }
+            let mut new_files: Vec<PathBuf> = desired_files
+                .into_iter()
+                .filter(|path| !self.files.contains(path))
+                .collect();
+            new_files.sort();
+            for path in new_files {
+                match self.backend.watch(&path, MountKind::File) {
+                    Ok(()) => {
+                        self.files.insert(path);
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "文件级监听挂载失败，忽略");
+                    }
                 }
             }
         }

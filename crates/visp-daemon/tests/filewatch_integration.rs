@@ -18,6 +18,9 @@ use visp_daemon::watch::{FileWatcher, ReloadExecutor, WatchPlan};
 /// 测试注入的较短 debounce 窗口。
 const TEST_DEBOUNCE: Duration = Duration::from_millis(50);
 
+/// 收敛等待上限：本机 fsevent 后端每次挂载/卸载要停流重启，耗时可达秒级。
+const CONVERGE_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// 记录调用领域的假执行器。
 #[derive(Default)]
 struct FakeExecutor {
@@ -67,7 +70,7 @@ async fn start(project: &Path, global: Option<&Path>, executor: &Arc<FakeExecuto
 
 /// 给 kqueue 挂载留出注册时间。
 async fn settle_backend() {
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
 }
 
 #[tokio::test]
@@ -80,7 +83,7 @@ async fn writing_agents_md_triggers_rules_reload() {
     fs::write(project.path().join("AGENTS.md"), "hello").unwrap();
 
     assert!(
-        wait_until(|| executor.call_count() >= 1, Duration::from_secs(5)).await,
+        wait_until(|| executor.call_count() >= 1, CONVERGE_TIMEOUT).await,
         "写 AGENTS.md 应触发领域重载：{:?}",
         executor.calls()
     );
@@ -111,7 +114,7 @@ async fn rapid_writes_are_debounced_into_one_reload() {
     }
 
     assert!(
-        wait_until(|| executor.call_count() >= 1, Duration::from_secs(5)).await,
+        wait_until(|| executor.call_count() >= 1, CONVERGE_TIMEOUT).await,
         "应至少触发一次重载"
     );
     // 静默期后仍应只有一次（窗口内多次写入被合并）。
@@ -148,7 +151,7 @@ async fn in_place_overwrite_of_preexisting_file_produces_event() {
                 .calls()
                 .iter()
                 .any(|domains| domains.contains(&ReloadDomain::Rules)),
-            Duration::from_secs(5)
+            CONVERGE_TIMEOUT
         )
         .await,
         "启动前已存在文件的原地覆写应触发 rules 重载：{:?}",
@@ -175,7 +178,7 @@ async fn atomic_write_converges_to_rules_reload() {
                 .calls()
                 .iter()
                 .any(|domains| domains.contains(&ReloadDomain::Rules)),
-            Duration::from_secs(5)
+            CONVERGE_TIMEOUT
         )
         .await,
         "原子写应最终收敛到 rules 重载：{:?}",
@@ -204,7 +207,7 @@ async fn cross_domain_events_are_aggregated() {
             || executor.calls().iter().any(|domains| {
                 domains.contains(&ReloadDomain::Rules) && domains.contains(&ReloadDomain::Agents)
             }),
-            Duration::from_secs(5)
+            CONVERGE_TIMEOUT
         )
         .await,
         "同一窗口的跨领域事件应聚合为一次调用：{:?}",
@@ -265,7 +268,7 @@ async fn missing_dir_is_remounted_and_rescanned() {
                 .calls()
                 .iter()
                 .any(|domains| domains.contains(&ReloadDomain::Agents)),
-            Duration::from_secs(5)
+            CONVERGE_TIMEOUT
         )
         .await,
         "缺目录补挂后应重扫拾取窗口内写入：{:?}",
@@ -303,7 +306,7 @@ async fn repeated_mount_storm_does_not_break_watching() {
                 .calls()
                 .iter()
                 .any(|domains| domains.contains(&ReloadDomain::Agents)),
-            Duration::from_secs(5)
+            CONVERGE_TIMEOUT
         )
         .await,
         "去重后监听仍应正常工作：{:?}",

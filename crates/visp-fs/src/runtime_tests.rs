@@ -682,7 +682,7 @@ async fn wait_status<F>(watcher: &FsWatcher, pred: F) -> bool
 where
     F: Fn(&WatcherStatus) -> bool,
 {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if pred(&watcher.status()) {
             return true;
@@ -717,9 +717,19 @@ async fn stop_halts_delivery_and_releases_watches() {
     let target = direct(dir.path(), vec![Include::Extension("md".into())], &[]);
     let (watcher, mut rx) = start(vec![target]).await.unwrap();
 
+    let expect_file_mount = per_file_mounts_supported();
     assert!(
-        wait_status(&watcher, |status| status.files.contains(&file)).await,
-        "启动后应已挂载既有文件"
+        wait_status(&watcher, |status| {
+            status.dirs.len() == 1
+                && if expect_file_mount {
+                    status.files.contains(&file)
+                } else {
+                    status.files.is_empty()
+                }
+        })
+        .await,
+        "启动后应挂载目录（kqueue 另挂既有文件）：{:?}",
+        watcher.status()
     );
 
     watcher.stop();
@@ -746,7 +756,7 @@ async fn create_delete_storm_converges_without_leak() {
     let file = dir.path().join("data.md");
     std::fs::write(&file, "seed").unwrap();
     let target = direct(dir.path(), vec![Include::Extension("md".into())], &[]);
-    let (watcher, _rx) = start(vec![target]).await.unwrap();
+    let (watcher, mut rx) = start(vec![target]).await.unwrap();
 
     for _ in 0..25 {
         std::fs::write(&file, "x").unwrap();
@@ -754,13 +764,28 @@ async fn create_delete_storm_converges_without_leak() {
     }
     std::fs::write(&file, "final").unwrap();
 
+    // fsevent 后端不挂 per-file 监听（目录监听已覆盖直接子文件），kqueue 需要。
+    let expect_file_mount = per_file_mounts_supported();
     assert!(
-        wait_status(&watcher, |status| status.dirs.len() == 1
-            && status.files.len() == 1
-            && status.files.contains(&file))
+        wait_status(&watcher, |status| {
+            status.dirs.len() == 1
+                && status.file_mounts <= 1
+                && if expect_file_mount {
+                    status.files.len() == 1 && status.files.contains(&file)
+                } else {
+                    status.files.is_empty()
+                }
+        })
         .await,
-        "风暴后监听集合应收敛为「1 目录 + 1 文件」：{:?}",
+        "风暴后监听集合应收敛为 1 目录（kqueue 另加 1 文件）：{:?}",
         watcher.status()
+    );
+    assert!(
+        wait_event(&mut rx, Duration::from_secs(15), |m| {
+            matches!(m, WatchMessage::Event(FileEvent { path, .. }) if path == &file)
+        })
+        .await,
+        "风暴后写入仍应投递事件"
     );
     watcher.stop();
 }
@@ -792,9 +817,16 @@ async fn directory_remount_only_on_directory_events() {
     let target = direct(dir.path(), vec![Include::Extension("md".into())], &[]);
     let (watcher, mut rx) = start(vec![target]).await.unwrap();
 
+    let expect_file_mount = per_file_mounts_supported();
     assert!(
-        wait_status(&watcher, |status| status.dirs.len() == 1
-            && status.files.len() == 1)
+        wait_status(&watcher, |status| {
+            status.dirs.len() == 1
+                && if expect_file_mount {
+                    status.files.len() == 1
+                } else {
+                    status.files.is_empty()
+                }
+        })
         .await
     );
     let before = watcher.status();
