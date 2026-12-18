@@ -1172,9 +1172,7 @@ fn render_image_block(
     // Render address lines below the image
     if !addr_lines.is_empty() {
         for (i, line) in addr_lines.iter().enumerate() {
-            let addr_y = y
-                .saturating_add(image_h)
-                .saturating_add(i as u16);
+            let addr_y = y.saturating_add(image_h).saturating_add(i as u16);
             if addr_y < area.bottom() {
                 f.render_widget(line.clone(), Rect::new(area.x + 1, addr_y, render_w, 1));
             }

@@ -1227,10 +1227,8 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                 && !app.show_help =>
         {
             // 屏幕坐标 -> 内容坐标（加 scroll 偏移）
-            app.text_selection.end = Some((
-                m.column,
-                (m.row as u32).saturating_add(app.scroll_state.y),
-            ));
+            app.text_selection.end =
+                Some((m.column, (m.row as u32).saturating_add(app.scroll_state.y)));
             app.needs_render = true;
             return false;
         }
@@ -1262,8 +1260,8 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                 && m.row < cy + ch;
 
             if in_chat && !app.show_help {
-                let virtual_row = (m.row.saturating_sub(cy) as u32)
-                    .saturating_add(app.scroll_state.y);
+                let virtual_row =
+                    (m.row.saturating_sub(cy) as u32).saturating_add(app.scroll_state.y);
 
                 // 确保缓存是最新的（渲染可能被流节流跳过，导致缓存过时）。
                 // 若自上次渲染以来布局发生变化（新消息、缓存重建、宽度变化），

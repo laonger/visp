@@ -1095,10 +1095,7 @@ fn test_extract_selected_text_skips_scrollbar_and_blank_rows() {
     let sy = app.scroll_state.y;
     let sel = crate::selection::TextSelection {
         start: Some((cx, (cy as u32).saturating_add(sy))),
-        end: Some((
-            cx + cw - 1,
-            (cy as u32 + ch as u32 - 1).saturating_add(sy),
-        )),
+        end: Some((cx + cw - 1, (cy as u32 + ch as u32 - 1).saturating_add(sy))),
     };
     let text = crate::selection::extract_selected_text(
         terminal.backend().buffer(),
@@ -1217,24 +1214,24 @@ fn test_total_height_beyond_u16_max_does_not_wrap() {
     assert!(h > u16::MAX as u32, "total_height 不应回绕到 u16: {h}");
     assert_eq!(
         h,
-        70_000
-            + style.top_margin as u32
-            + style.margin_vertical as u32
-            + style.bottom_pad as u32
+        70_000 + style.top_margin as u32 + style.margin_vertical as u32 + style.bottom_pad as u32
     );
 }
 
 #[test]
 fn test_viewport_intersect_beyond_u16_max() {
     // 内容坐标偏移 70_000 超过 u16::MAX：应正确返回相对可见行
-    assert_eq!(viewport_intersect(70_000, 10, 69_995, 24, 100), Some((5, 10)));
-    assert_eq!(viewport_intersect(70_000, 10, 70_000, 24, 100), Some((0, 10)));
+    assert_eq!(
+        viewport_intersect(70_000, 10, 69_995, 24, 100),
+        Some((5, 10))
+    );
+    assert_eq!(
+        viewport_intersect(70_000, 10, 70_000, 24, 100),
+        Some((0, 10))
+    );
     // 与视窗边界恰相邻：完全在视窗上方/下方均不可见
     assert_eq!(viewport_intersect(69_980, 10, 69_995, 24, 100), None);
     assert_eq!(viewport_intersect(70_020, 10, 69_995, 24, 100), None);
     // 极端 scroll 不得因 scroll + visible 溢出而回绕
-    assert_eq!(
-        viewport_intersect(u32::MAX, 10, u32::MAX, 24, 100),
-        None
-    );
+    assert_eq!(viewport_intersect(u32::MAX, 10, u32::MAX, 24, 100), None);
 }

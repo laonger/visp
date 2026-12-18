@@ -3883,11 +3883,7 @@ fn test_scrollbar_geometry_beyond_u16_max() {
     assert!(max_scroll > u16::MAX as u32);
 
     let (start_max, len_max) = scrollbar_thumb_geometry(total, visible, max_scroll, track);
-    assert_eq!(
-        start_max + len_max,
-        track,
-        "滚到底时滑块应贴住轨道底部"
-    );
+    assert_eq!(start_max + len_max, track, "滚到底时滑块应贴住轨道底部");
     assert_eq!(
         scrollbar_scroll_from_thumb(start_max, track, visible, max_scroll),
         max_scroll,
@@ -3898,8 +3894,5 @@ fn test_scrollbar_geometry_beyond_u16_max() {
     let scroll = 66_000u32;
     let (start_mid, _) = scrollbar_thumb_geometry(total, visible, scroll, track);
     let back = scrollbar_scroll_from_thumb(start_mid, track, visible, max_scroll);
-    assert!(
-        back > u16::MAX as u32,
-        "中段滚动偏移不应截断到 u16: {back}"
-    );
+    assert!(back > u16::MAX as u32, "中段滚动偏移不应截断到 u16: {back}");
 }

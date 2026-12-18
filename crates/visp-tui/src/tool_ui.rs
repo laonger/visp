@@ -605,9 +605,7 @@ pub(crate) fn tool_block_hit_test(
                     )
                 {
                     // 仅 header 区域可点击切换展开/折叠
-                    let start = y
-                        + style.top_margin as u32
-                        + style.margin_vertical as u32;
+                    let start = y + style.top_margin as u32 + style.margin_vertical as u32;
                     let rows = clickable_header_rows(msg, width, h);
                     if virtual_row >= start && virtual_row < start.saturating_add(rows) {
                         return Some(call_id.clone());
@@ -733,8 +731,7 @@ pub(crate) fn agent_open_tab_hit_test(
                 // Must be an AgentCall on the header line
                 // header 行 = y + top_margin + margin_vertical（与 render_block 一致）
                 if matches!(msg.line_type, LineType::AgentCall { .. })
-                    && virtual_row
-                        == y + style.top_margin as u32 + style.margin_vertical as u32
+                    && virtual_row == y + style.top_margin as u32 + style.margin_vertical as u32
                     && let Some(ref sub_sid) = msg.sub_session_id
                 {
                     // 按钮位置：margin_horizontal(1) + content_width - right_gap - button_len
@@ -1421,9 +1418,8 @@ mod tests {
         let agent_style = crate::theme::style_for(LineType::AgentCall {
             name: "explorer".into(),
         });
-        let header_row = user_h
-            + agent_style.top_margin as u32
-            + agent_style.margin_vertical as u32;
+        let header_row =
+            user_h + agent_style.top_margin as u32 + agent_style.margin_vertical as u32;
         let messages = vec![user_msg, agent_msg];
 
         assert_eq!(
