@@ -580,16 +580,16 @@ pub fn parse_image_refs(text: &str, project_path: &str) -> String {
 pub(crate) fn image_address_hit_test(
     messages: &[ChatLine],
     caches: &[crate::app::MessageCache],
-    virtual_row: u16,
+    virtual_row: u32,
     width: u16,
 ) -> Option<String> {
     use crate::app::wrap_text;
-    let mut y: u16 = 0;
+    let mut y: u32 = 0;
     for msg in messages {
         let style = theme::style_for(msg.line_type.clone());
         if let Some(cache) = caches.iter().find(|c| c.msg_id == msg.id) {
             let h = style.total_height(cache.line_count);
-            if virtual_row >= y && virtual_row < y + h {
+            if virtual_row >= y && virtual_row < y.saturating_add(h) {
                 // Clicked on this message - check if it's an image
                 if let LineType::Image {
                     ref path,
@@ -611,11 +611,12 @@ pub(crate) fn image_address_hit_test(
                             addr_entries.push(path.clone());
                         }
                     }
-                    let addr_count = addr_entries.len() as u16;
+                    let addr_count = addr_entries.len() as u32;
                     // Address lines are at the bottom: y + h - addr_count .. y + h
                     if addr_count > 0 {
-                        let addr_start = y + h - addr_count;
-                        if virtual_row >= addr_start && virtual_row < y + h {
+                        let block_end = y.saturating_add(h);
+                        let addr_start = block_end.saturating_sub(addr_count);
+                        if virtual_row >= addr_start && virtual_row < block_end {
                             let idx = (virtual_row - addr_start) as usize;
                             return Some(addr_entries[idx].clone());
                         }
@@ -623,7 +624,7 @@ pub(crate) fn image_address_hit_test(
                 }
                 return None;
             }
-            y += h;
+            y = y.saturating_add(h);
         }
     }
     None

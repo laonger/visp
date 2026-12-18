@@ -516,7 +516,7 @@ pub fn render(app: &mut AppState, f: &mut Frame) {
 fn apply_selection_highlight(
     f: &mut Frame,
     selection: &crate::selection::TextSelection,
-    scroll_y: u16,
+    scroll_y: u32,
     block_rows: &crate::app::BlockRows,
 ) {
     if !selection.is_active() {
@@ -553,13 +553,14 @@ fn apply_selection_highlight(
 /// - `rel_y`：相对于视窗顶部的偏移（0 表示视窗第一行）
 /// - `visible_h`：在视窗内可见的高度
 fn viewport_intersect(
-    y: u16,
-    h: u16,
-    scroll: u16,
+    y: u32,
+    h: u32,
+    scroll: u32,
     visible: u16,
     _area_bottom: u16,
 ) -> Option<(u16, u16)> {
-    if y + h <= scroll || y >= scroll + visible {
+    let visible = visible as u32;
+    if y.saturating_add(h) <= scroll || y >= scroll.saturating_add(visible) {
         return None;
     }
     let rel_y = y.saturating_sub(scroll);
@@ -567,7 +568,8 @@ fn viewport_intersect(
     if max_h == 0 {
         None
     } else {
-        Some((rel_y, max_h))
+        // rel_y < visible ≤ u16::MAX，max_h ≤ visible，转换安全
+        Some((rel_y as u16, max_h as u16))
     }
 }
 
@@ -590,14 +592,17 @@ fn render_block(
     let content_w = area.width.saturating_sub(1);
 
     // 顶部 top_margin 行保持空气（不被 bg_fill 覆盖）
-    let block_y = rel_y + style.top_margin;
+    let block_y = rel_y.saturating_add(style.top_margin);
     let mut shadow_y = block_y;
     // 2) 底色填充
     if let Some(bg) = style.bg_fill {
         let buf = f.buffer_mut();
         let end_x = (area.x + content_w).min(buf.area().right());
-        let fill_end = (block_y + style.margin_vertical + line_count + style.margin_vertical)
-            .min(buf.area().bottom());
+        let fill_end = (block_y as u32
+            + style.margin_vertical as u32
+            + line_count as u32
+            + style.margin_vertical as u32)
+            .min(buf.area().bottom() as u32) as u16;
         for row in (block_y)..fill_end {
             for x in area.x..end_x {
                 buf[(x, row)].set_bg(bg);
@@ -607,8 +612,8 @@ fn render_block(
     }
 
     // 3) 内容 Paragraph
-    let content_x = area.x + style.margin_horizontal;
-    let content_y = block_y + style.margin_vertical;
+    let content_x = area.x.saturating_add(style.margin_horizontal);
+    let content_y = block_y.saturating_add(style.margin_vertical);
     let content_w_adj = content_w.saturating_sub(style.margin_horizontal * 2);
     let actual_lines = line_count.min(area.bottom().saturating_sub(content_y));
     if actual_lines > 0 {
@@ -647,9 +652,9 @@ fn render_block(
     // 5) 记录本 block 的屏幕行归属（拖拽选择高亮用）：
     //    内容行 → 内容列范围；留白行（边距/内边距/阴影行）→ 整行跳过高亮。
     //    列范围与第 3 步 Paragraph 的实际渲染区域一致。
-    let content_x = area.x + style.margin_horizontal;
+    let content_x = area.x.saturating_add(style.margin_horizontal);
     let content_w_adj = content_w.saturating_sub(style.margin_horizontal * 2);
-    let content_y = block_y + style.margin_vertical;
+    let content_y = block_y.saturating_add(style.margin_vertical);
     for row in block_y..content_y {
         rows.blank.insert(row);
     }
@@ -658,8 +663,11 @@ fn render_block(
             .insert(row, (content_x, content_x + content_w_adj));
     }
     if style.bg_fill.is_some() {
-        let fill_end = (block_y + style.margin_vertical + line_count + style.margin_vertical)
-            .min(f.area().bottom());
+        let fill_end = (block_y as u32
+            + style.margin_vertical as u32
+            + line_count as u32
+            + style.margin_vertical as u32)
+            .min(f.area().bottom() as u32) as u16;
         for row in content_y.saturating_add(actual_lines)..fill_end {
             rows.blank.insert(row);
         }
@@ -803,7 +811,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
     const CHAT_PAD: u16 = 0;
 
     // ── 计算总高度 + 滚动 ────────────────────────────────
-    let total: u16 = app
+    let total: u32 = app
         .messages()
         .iter()
         .map(|m| {
@@ -813,13 +821,13 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                 .find(|c| c.msg_id == m.id)
                 .map_or(0, |c| style.total_height(c.line_count))
         })
-        .sum::<u16>();
+        .sum::<u32>();
 
     let stream_text = app.active_tab().streaming_display_text();
     let stream_lines = if stream_text.is_empty() {
         0
     } else {
-        theme::ASSISTANT_STYLE.total_height(stream_text.lines().count() as u16)
+        theme::ASSISTANT_STYLE.total_height(stream_text.lines().count() as u32)
     };
 
     // 一行 transient 状态（如 `/compact` 的结果）：不进入 messages 的历史，
@@ -837,17 +845,17 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
     let transient_h = if transient_lines.is_empty() {
         0
     } else {
-        theme::TOOL_STYLE.total_height(transient_lines.len() as u16)
+        theme::TOOL_STYLE.total_height(transient_lines.len() as u32)
     };
 
     // task_prompt 的渲染高度（子 tab 第一行）
-    let prompt_lines: u16 = app
+    let prompt_lines: u32 = app
         .active_tab()
         .task_prompt
         .as_ref()
         .map(|p| {
             let text = format!("📋 {}", p);
-            crate::app::wrap_text(&text, render_w).len() as u16
+            crate::app::wrap_text(&text, render_w).len() as u32
         })
         .unwrap_or(0);
     let prompt_h = if prompt_lines > 0 {
@@ -858,7 +866,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
 
     let total_lines = total + stream_lines + prompt_h + transient_h;
     let visible = area.height;
-    let max_scroll = total_lines.saturating_sub(visible);
+    let max_scroll = total_lines.saturating_sub(visible as u32);
 
     if app.scroll_following {
         app.scroll_state.y = max_scroll;
@@ -876,7 +884,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
         Rect::new(area.x, area.y, content_w, CHAT_PAD),
     );
 
-    let mut y: u16 = CHAT_PAD;
+    let mut y: u32 = CHAT_PAD as u32;
 
     // 子 tab 的 task prompt（渲染为第一条，不依赖 message_caches）
     // clone 出来避免与 &mut app.block_rows 的借用冲突
@@ -894,13 +902,13 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                 )
             })
             .collect();
-        let line_count = lines.len() as u16;
+        let line_count = lines.len() as u32;
         let h = style.total_height(line_count);
         if let Some((rel_y, visible_h)) = viewport_intersect(y, h, scroll_y, visible, area.bottom())
         {
             let hidden_top = scroll_y.saturating_sub(y);
             let remain = line_count.saturating_sub(hidden_top);
-            let visible_lines = remain.min(visible_h);
+            let visible_lines = remain.min(visible_h as u32) as u16;
             if visible_lines > 0 {
                 let start = hidden_top as usize;
                 let end = (start + visible_lines as usize).min(lines.len());
@@ -910,7 +918,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                     style,
                     &lines[start..end],
                     visible_lines,
-                    area.y + rel_y,
+                    area.y.saturating_add(rel_y),
                     &mut app.block_rows,
                 );
             }
@@ -927,7 +935,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
             {
                 let hidden_top = scroll_y.saturating_sub(y);
                 let remain = cache.line_count.saturating_sub(hidden_top);
-                let visible_lines = remain.min(visible_h);
+                let visible_lines = remain.min(visible_h as u32) as u16;
                 if visible_lines > 0 {
                     // Image messages: render via StatefulImage widget
                     if let LineType::Image {
@@ -954,9 +962,9 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                             cache_key,
                             alt_text,
                             remote_url.as_deref(),
-                            cache.line_count,
                             visible_lines,
-                            area.y + rel_y,
+                            visible_lines,
+                            area.y.saturating_add(rel_y),
                             render_w,
                             &mut app.block_rows,
                         );
@@ -969,7 +977,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                             style,
                             &cache.lines[start..end],
                             visible_lines,
-                            area.y + rel_y,
+                            area.y.saturating_add(rel_y),
                             &mut app.block_rows,
                         );
                     }
@@ -982,13 +990,13 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
     // 流式文本
     if !stream_text.is_empty() {
         let lines: Vec<String> = stream_text.lines().map(|s| s.to_string()).collect();
-        let line_count = lines.len() as u16;
+        let line_count = lines.len() as u32;
         let h = theme::ASSISTANT_STYLE.total_height(line_count);
         if let Some((rel_y, visible_h)) = viewport_intersect(y, h, scroll_y, visible, area.bottom())
         {
             let hidden_top = scroll_y.saturating_sub(y);
             let remain = line_count.saturating_sub(hidden_top);
-            let visible_lines = remain.min(visible_h);
+            let visible_lines = remain.min(visible_h as u32) as u16;
             if visible_lines > 0 {
                 let bs = theme::ASSISTANT_STYLE;
                 let content_w_adj = content_w.saturating_sub(bs.margin_horizontal * 2);
@@ -1009,7 +1017,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                     bs,
                     &text_lines,
                     visible_lines,
-                    area.y + rel_y,
+                    area.y.saturating_add(rel_y),
                     &mut app.block_rows,
                 );
             }
@@ -1019,14 +1027,14 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
     // transient 状态行（如 `/compact` 结果）：只在对话区末尾渲染一行，
     // 不写入 messages，因此不参与历史回放。
     if !transient_lines.is_empty() {
-        let line_count = transient_lines.len() as u16;
+        let line_count = transient_lines.len() as u32;
         let bs = theme::TOOL_STYLE;
         let h = bs.total_height(line_count);
         if let Some((rel_y, visible_h)) = viewport_intersect(y, h, scroll_y, visible, area.bottom())
         {
             let hidden_top = scroll_y.saturating_sub(y);
             let remain = line_count.saturating_sub(hidden_top);
-            let visible_lines = remain.min(visible_h);
+            let visible_lines = remain.min(visible_h as u32) as u16;
             if visible_lines > 0 {
                 let content_w_adj = content_w.saturating_sub(bs.margin_horizontal * 2);
                 let text_style = Style::default().fg(theme::STATUS_FG);
@@ -1041,7 +1049,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
                     bs,
                     &lines,
                     visible_lines,
-                    area.y + rel_y,
+                    area.y.saturating_add(rel_y),
                     &mut app.block_rows,
                 );
             }
@@ -1069,7 +1077,7 @@ fn render_chat_area(app: &mut AppState, f: &mut Frame, area: Rect) {
             thumb_len,
             max_scroll,
         });
-        let mut scrollbar_state = ScrollbarState::new(max_scroll as usize + 1)
+        let mut scrollbar_state = ScrollbarState::new((max_scroll as usize).saturating_add(1))
             .position(scroll_y as usize)
             .viewport_content_length(visible as usize);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
@@ -1111,7 +1119,6 @@ fn render_image_block(
     rows: &mut crate::app::BlockRows,
 ) {
     let img_h = visible_lines.min(line_count);
-
     // Address lines to show below the image (or placeholder)
     let mut addr_lines: Vec<Line<'static>> = Vec::new();
     if let Some(url) = remote_url.filter(|u| !u.is_empty()) {
@@ -1165,7 +1172,9 @@ fn render_image_block(
     // Render address lines below the image
     if !addr_lines.is_empty() {
         for (i, line) in addr_lines.iter().enumerate() {
-            let addr_y = y + image_h + i as u16;
+            let addr_y = y
+                .saturating_add(image_h)
+                .saturating_add(i as u16);
             if addr_y < area.bottom() {
                 f.render_widget(line.clone(), Rect::new(area.x + 1, addr_y, render_w, 1));
             }
@@ -1180,7 +1189,7 @@ fn render_image_block(
         rows.content.insert(row, (content_x, content_end));
     }
     for i in 0..addr_count {
-        let addr_y = y + image_h + i;
+        let addr_y = y.saturating_add(image_h).saturating_add(i);
         if addr_y < area.bottom() {
             rows.content.insert(addr_y, (content_x, content_end));
         }

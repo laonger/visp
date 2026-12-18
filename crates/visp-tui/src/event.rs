@@ -1227,7 +1227,10 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                 && !app.show_help =>
         {
             // 屏幕坐标 -> 内容坐标（加 scroll 偏移）
-            app.text_selection.end = Some((m.column, m.row + app.scroll_state.y));
+            app.text_selection.end = Some((
+                m.column,
+                (m.row as u32).saturating_add(app.scroll_state.y),
+            ));
             app.needs_render = true;
             return false;
         }
@@ -1259,7 +1262,8 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                 && m.row < cy + ch;
 
             if in_chat && !app.show_help {
-                let virtual_row = m.row.saturating_sub(cy) + app.scroll_state.y;
+                let virtual_row = (m.row.saturating_sub(cy) as u32)
+                    .saturating_add(app.scroll_state.y);
 
                 // 确保缓存是最新的（渲染可能被流节流跳过，导致缓存过时）。
                 // 若自上次渲染以来布局发生变化（新消息、缓存重建、宽度变化），
@@ -1274,13 +1278,13 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
 
                 // 子 tab 的 task_prompt 占据渲染最顶部的若干行，
                 // hit test 需要扣除这部分高度偏移
-                let prompt_h: u16 = app
+                let prompt_h: u32 = app
                     .active_tab()
                     .task_prompt
                     .as_ref()
                     .map(|p| {
                         let text = format!("📋 {}", p);
-                        let lc = crate::app::wrap_text(&text, content_w).len() as u16;
+                        let lc = crate::app::wrap_text(&text, content_w).len() as u32;
                         crate::theme::USER_STYLE.total_height(lc)
                     })
                     .unwrap_or(0);
@@ -1355,7 +1359,7 @@ fn handle_key_event(event: Event, app: &mut AppState, chat_handle: &mut ChatHand
                 }
 
                 // 没有点击在工具调用头部：记录起点（内容坐标），清除旧选择
-                let content_row = m.row + app.scroll_state.y;
+                let content_row = (m.row as u32).saturating_add(app.scroll_state.y);
                 app.text_selection.clear();
                 app.text_selection.start = Some((m.column, content_row));
                 app.text_selection.end = Some((m.column, content_row));

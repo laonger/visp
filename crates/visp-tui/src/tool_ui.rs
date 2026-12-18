@@ -588,15 +588,15 @@ pub(crate) fn render_tool_error(msg: &ChatLine, width: u16) -> Vec<Line<'static>
 pub(crate) fn tool_block_hit_test(
     messages: &[ChatLine],
     caches: &[crate::app::MessageCache],
-    virtual_row: u16,
+    virtual_row: u32,
     width: u16,
 ) -> Option<String> {
-    let mut y: u16 = 0;
+    let mut y: u32 = 0;
     for msg in messages {
         let style = theme::style_for(msg.line_type.clone());
         if let Some(cache) = caches.iter().find(|c| c.msg_id == msg.id) {
             let h = style.total_height(cache.line_count);
-            if virtual_row >= y && virtual_row < y + h {
+            if virtual_row >= y && virtual_row < y.saturating_add(h) {
                 // Clicked on this message
                 if let Some(ref call_id) = msg.call_id
                     && matches!(
@@ -605,7 +605,9 @@ pub(crate) fn tool_block_hit_test(
                     )
                 {
                     // 仅 header 区域可点击切换展开/折叠
-                    let start = y + style.top_margin + style.margin_vertical;
+                    let start = y
+                        + style.top_margin as u32
+                        + style.margin_vertical as u32;
                     let rows = clickable_header_rows(msg, width, h);
                     if virtual_row >= start && virtual_row < start.saturating_add(rows) {
                         return Some(call_id.clone());
@@ -613,7 +615,7 @@ pub(crate) fn tool_block_hit_test(
                 }
                 break;
             }
-            y += h;
+            y = y.saturating_add(h);
         }
     }
     None
@@ -628,13 +630,13 @@ pub(crate) fn tool_block_hit_test(
 /// 完整 args、tool results 等区域留给文本选择，点击不再触发折叠。
 ///
 /// `block_h` 为整个 block 的渲染高度，用于兜底防止越界。
-fn clickable_header_rows(msg: &ChatLine, width: u16, block_h: u16) -> u16 {
+fn clickable_header_rows(msg: &ChatLine, width: u16, block_h: u32) -> u32 {
     let rows = match &msg.line_type {
         LineType::ToolCall { name } => {
             let icon = tool_icon(name);
             let args_summary = format_tool_args_summary(name, &msg.content);
             let header = format!("{} {} {}", icon, name, args_summary);
-            wrap_text(&header, width).len() as u16
+            wrap_text(&header, width).len() as u32
         }
         LineType::AgentCall { .. } => 2, // header 行 + prompt 第一行
         _ => return 0,
@@ -678,20 +680,20 @@ pub(crate) fn assistant_mode_button_span(content_width: u16, raw_mode: bool) -> 
 pub(crate) fn assistant_mode_button_hit_test(
     messages: &[ChatLine],
     caches: &[crate::app::MessageCache],
-    virtual_row: u16,
+    virtual_row: u32,
     column: u16,
     content_width: u16,
 ) -> Option<u64> {
-    let mut y: u16 = 0;
+    let mut y: u32 = 0;
     for msg in messages {
         let style = theme::style_for(msg.line_type.clone());
         if let Some(cache) = caches.iter().find(|c| c.msg_id == msg.id) {
             let h = style.total_height(cache.line_count);
-            if virtual_row >= y && virtual_row < y + h {
+            if virtual_row >= y && virtual_row < y.saturating_add(h) {
                 // 按钮行 = block 起点 + top_margin + margin_vertical + 最后一条内容行
                 let button_row = y
-                    + style.top_margin
-                    + style.margin_vertical
+                    + style.top_margin as u32
+                    + style.margin_vertical as u32
                     + cache.line_count.saturating_sub(1);
                 if matches!(msg.line_type, LineType::Assistant)
                     && crate::app::split_assistant_footer(&msg.content).1.is_some()
@@ -704,7 +706,7 @@ pub(crate) fn assistant_mode_button_hit_test(
                 }
                 break;
             }
-            y += h;
+            y = y.saturating_add(h);
         }
     }
     None
@@ -718,20 +720,21 @@ pub(crate) fn assistant_mode_button_hit_test(
 pub(crate) fn agent_open_tab_hit_test(
     messages: &[ChatLine],
     caches: &[crate::app::MessageCache],
-    virtual_row: u16,
+    virtual_row: u32,
     column: u16,
     content_width: u16,
 ) -> Option<String> {
-    let mut y: u16 = 0;
+    let mut y: u32 = 0;
     for msg in messages {
         let style = theme::style_for(msg.line_type.clone());
         if let Some(cache) = caches.iter().find(|c| c.msg_id == msg.id) {
             let h = style.total_height(cache.line_count);
-            if virtual_row >= y && virtual_row < y + h {
+            if virtual_row >= y && virtual_row < y.saturating_add(h) {
                 // Must be an AgentCall on the header line
                 // header 行 = y + top_margin + margin_vertical（与 render_block 一致）
                 if matches!(msg.line_type, LineType::AgentCall { .. })
-                    && virtual_row == y + style.top_margin + style.margin_vertical
+                    && virtual_row
+                        == y + style.top_margin as u32 + style.margin_vertical as u32
                     && let Some(ref sub_sid) = msg.sub_session_id
                 {
                     // 按钮位置：margin_horizontal(1) + content_width - right_gap - button_len
@@ -746,7 +749,7 @@ pub(crate) fn agent_open_tab_hit_test(
                 }
                 break;
             }
-            y += h;
+            y = y.saturating_add(h);
         }
     }
     None
@@ -1209,7 +1212,7 @@ mod tests {
         let messages = vec![msg];
         let caches = vec![cache];
 
-        let start = style.top_margin + style.margin_vertical;
+        let start = style.top_margin as u32 + style.margin_vertical as u32;
         // header 行（agent_name）与 prompt 第一行可点击
         for row in [start, start + 1] {
             assert!(row < h, "row {} should be inside block (h={})", row, h);
@@ -1259,7 +1262,7 @@ mod tests {
         let messages = vec![msg];
         let caches = vec![cache];
 
-        let start = style.top_margin + style.margin_vertical;
+        let start = style.top_margin as u32 + style.margin_vertical as u32;
         // 折叠态：仅 header 摘要行（tool_name + tool args）可点击
         let result = tool_block_hit_test(&messages, &caches, start, 60);
         assert_eq!(result.as_deref(), Some("call-1"), "header row should hit");
@@ -1287,7 +1290,7 @@ mod tests {
             ),
             60,
         )
-        .len() as u16;
+        .len() as u32;
         let clickable_rows = header_rows.min(2);
         for row in start..(start + clickable_rows) {
             let result = tool_block_hit_test(&messages, &caches, row, 60);
@@ -1351,7 +1354,8 @@ mod tests {
             agent_style.total_height(caches.iter().find(|c| c.msg_id == 1).unwrap().line_count);
 
         // Click on header row of AgentCall (first content line = y + top_margin + margin_vertical)
-        let header_row = user_h + agent_style.top_margin + agent_style.margin_vertical;
+        let header_row =
+            user_h + agent_style.top_margin as u32 + agent_style.margin_vertical as u32;
         assert_eq!(
             tool_block_hit_test(&messages, &caches, header_row, 60).as_deref(),
             Some("call-1"),
@@ -1376,6 +1380,60 @@ mod tests {
         assert!(
             agent_open_tab_hit_test(&messages, &caches, prompt_row, 55, 60).is_none(),
             "agent_open_tab_hit_test should return None for prompt row"
+        );
+    }
+
+    #[test]
+    fn test_tool_block_hit_test_beyond_u16_max() {
+        use crate::app::MessageCache;
+        let user_msg = ChatLine {
+            id: 0,
+            version: 0,
+            line_type: LineType::User,
+            content: "hello".into(),
+            call_id: None,
+            tool_result: None,
+            tool_error: false,
+            sub_session_id: None,
+        };
+        let agent_msg = ChatLine {
+            id: 1,
+            version: 0,
+            line_type: LineType::AgentCall {
+                name: "explorer".into(),
+            },
+            content: r#"{"prompt":"Find all TODOs"}"#.into(),
+            call_id: Some("call-2".into()),
+            tool_result: None,
+            tool_error: false,
+            sub_session_id: Some("sub-sess-123".into()),
+        };
+        let mut caches = vec![
+            MessageCache::from_message(&user_msg, 60, false, None),
+            MessageCache::from_message(&agent_msg, 60, false, None),
+        ];
+        caches[0].line_count = 70_000;
+
+        let user_style = crate::theme::style_for(LineType::User);
+        let user_h = user_style.total_height(caches[0].line_count);
+        assert!(user_h > u16::MAX as u32, "前置 block 高度应超过 u16::MAX");
+
+        let agent_style = crate::theme::style_for(LineType::AgentCall {
+            name: "explorer".into(),
+        });
+        let header_row = user_h
+            + agent_style.top_margin as u32
+            + agent_style.margin_vertical as u32;
+        let messages = vec![user_msg, agent_msg];
+
+        assert_eq!(
+            tool_block_hit_test(&messages, &caches, header_row, 60).as_deref(),
+            Some("call-2"),
+            "超过 u16::MAX 的 y 偏移后 header 仍应命中"
+        );
+        assert!(
+            tool_block_hit_test(&messages, &caches, header_row + 2, 60).is_none(),
+            "header 之后的内容行不应命中"
         );
     }
 }

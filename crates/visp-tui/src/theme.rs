@@ -172,9 +172,12 @@ pub struct BlockStyle {
 }
 
 impl BlockStyle {
-    /// 计算该 block 占用的总行数
-    pub const fn total_height(self, line_count: u16) -> u16 {
-        self.top_margin + self.margin_vertical + line_count + self.bottom_pad
+    /// 计算该 block 占用的总行数（逻辑高度，允许超过 u16::MAX）
+    pub const fn total_height(self, line_count: u32) -> u32 {
+        self.top_margin as u32
+            + self.margin_vertical as u32
+            + line_count
+            + self.bottom_pad as u32
     }
 }
 

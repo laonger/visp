@@ -211,3 +211,49 @@ fn test_extract_selected_text_chinese() {
     // 不应有空格在中文之间
     assert_eq!(text, "你好世界\nHello 你好");
 }
+
+#[test]
+fn test_selection_contains_scroll_beyond_u16_max() {
+    // 内容行 70_000 > u16::MAX：带该滚动偏移时 contains 不应回绕
+    let sel = TextSelection {
+        start: Some((5, 70_000)),
+        end: Some((10, 70_005)),
+    };
+    // 屏幕 row 0..=5 对应内容 row 70_000..=70_005
+    assert!(sel.contains(7, 0, 70_000));
+    assert!(!sel.contains(4, 0, 70_000));
+    assert!(sel.contains(10, 5, 70_000));
+    assert!(!sel.contains(5, 6, 70_000));
+    // 滚动偏移差 1 时应完整移出选择范围
+    assert!(!sel.contains(7, 0, 69_999));
+    assert!(!sel.contains(7, 0, 70_006));
+}
+
+#[test]
+fn test_extract_selected_text_scroll_beyond_u16_max() {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
+    for (i, ch) in "High".chars().enumerate() {
+        buf[(i as u16, 1)].set_symbol(ch.to_string().as_str());
+    }
+    let block_rows = crate::app::BlockRows::default();
+    let chat_area = Rect::new(0, 0, 10, 3);
+
+    // 内容行 70_001 在 scroll_y=70_000 时应映射到屏幕 row 1
+    let sel = TextSelection {
+        start: Some((0, 70_001)),
+        end: Some((3, 70_001)),
+    };
+    let text = extract_selected_text(&buf, &sel, 70_000, &block_rows, chat_area);
+    assert_eq!(text, "High");
+
+    // 选区完全在视窗下方（屏幕行 10 > chat_area 底部）应返回空，
+    // 不能因转 u16 截断后误命中视窗内的行
+    let below = TextSelection {
+        start: Some((0, 70_010)),
+        end: Some((3, 70_010)),
+    };
+    let text = extract_selected_text(&buf, &below, 70_000, &block_rows, chat_area);
+    assert!(text.is_empty(), "视窗外的选区不应提取到内容: {text:?}");
+}

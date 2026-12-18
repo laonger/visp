@@ -25,7 +25,7 @@ fn test_render_sets_cache_width_for_hit_test() {
 
     // 用渲染产出的 cache_width 做按钮命中检测：header 行在 block 内
     // 第 3 行（top_margin=1 + margin_vertical=1），列取按钮区域中部
-    let virtual_row = 2u16;
+    let virtual_row = 2u32;
     let content_w = app.cache_width;
     let button_start = 1u16 + content_w - (2 + 18);
     let hit = crate::tool_ui::agent_open_tab_hit_test(
@@ -745,10 +745,10 @@ fn test_assistant_mode_button_hit_test_and_toggle() {
     let cache = &app.message_caches[0];
     assert!(!cache.raw_mode);
     // 命中行为 block 最后一条内容行（页脚行）
-    let button_row = style.top_margin + style.margin_vertical + cache.line_count - 1;
+    let button_row = (style.top_margin + style.margin_vertical) as u32 + cache.line_count - 1;
     let (start, end) = crate::tool_ui::assistant_mode_button_span(content_w, false);
 
-    let hit = |row: u16, col: u16| {
+    let hit = |row: u32, col: u16| {
         crate::tool_ui::assistant_mode_button_hit_test(
             app.messages(),
             &app.message_caches,
@@ -768,7 +768,7 @@ fn test_assistant_mode_button_hit_test_and_toggle() {
     let _ = render_lines(&mut app, 80, 24);
     let cache = &app.message_caches[0];
     assert!(cache.raw_mode);
-    let button_row = style.top_margin + style.margin_vertical + cache.line_count - 1;
+    let button_row = (style.top_margin + style.margin_vertical) as u32 + cache.line_count - 1;
     let (start_raw, _) = crate::tool_ui::assistant_mode_button_span(content_w, true);
     assert_eq!(
         crate::tool_ui::assistant_mode_button_hit_test(
@@ -797,7 +797,8 @@ fn test_assistant_mode_button_absent_without_footer() {
     let content_w = app.cache_width;
     let style = crate::theme::ASSISTANT_STYLE;
     let cache = &app.message_caches[0];
-    let last_row = style.top_margin + style.margin_vertical + cache.line_count.saturating_sub(1);
+    let last_row =
+        (style.top_margin + style.margin_vertical) as u32 + cache.line_count.saturating_sub(1);
     let (start, _) = crate::tool_ui::assistant_mode_button_span(content_w, false);
     assert_eq!(
         crate::tool_ui::assistant_mode_button_hit_test(
@@ -1054,7 +1055,7 @@ fn test_tool_call_clickable_only_first_two_rows() {
     terminal.draw(|f| crate::ui::render(&mut app, f)).unwrap();
 
     let content_w = app.cache_width;
-    let hit = |row: u16| {
+    let hit = |row: u32| {
         crate::tool_ui::tool_block_hit_test(app.messages(), &app.message_caches, row, content_w)
     };
 
@@ -1093,8 +1094,11 @@ fn test_extract_selected_text_skips_scrollbar_and_blank_rows() {
     // 选择坐标为内容坐标（屏幕行 + scroll_y）
     let sy = app.scroll_state.y;
     let sel = crate::selection::TextSelection {
-        start: Some((cx, cy + sy)),
-        end: Some((cx + cw - 1, cy + ch - 1 + sy)),
+        start: Some((cx, (cy as u32).saturating_add(sy))),
+        end: Some((
+            cx + cw - 1,
+            (cy as u32 + ch as u32 - 1).saturating_add(sy),
+        )),
     };
     let text = crate::selection::extract_selected_text(
         terminal.backend().buffer(),
@@ -1202,4 +1206,35 @@ fn test_sub_tab_render_does_not_reuse_main_tab_cache() {
     assert!(text.contains("SUB TAB ONLY MESSAGE"));
     // 渲染后缓存应全部归属 sub tab
     assert!(app.message_caches.iter().all(|c| c.tab_id == "sub-1"));
+}
+
+// ── 逻辑高度超过 u16::MAX 的溢出回归 ─────────────────────────
+
+#[test]
+fn test_total_height_beyond_u16_max_does_not_wrap() {
+    let style = crate::theme::USER_STYLE;
+    let h = style.total_height(70_000);
+    assert!(h > u16::MAX as u32, "total_height 不应回绕到 u16: {h}");
+    assert_eq!(
+        h,
+        70_000
+            + style.top_margin as u32
+            + style.margin_vertical as u32
+            + style.bottom_pad as u32
+    );
+}
+
+#[test]
+fn test_viewport_intersect_beyond_u16_max() {
+    // 内容坐标偏移 70_000 超过 u16::MAX：应正确返回相对可见行
+    assert_eq!(viewport_intersect(70_000, 10, 69_995, 24, 100), Some((5, 10)));
+    assert_eq!(viewport_intersect(70_000, 10, 70_000, 24, 100), Some((0, 10)));
+    // 与视窗边界恰相邻：完全在视窗上方/下方均不可见
+    assert_eq!(viewport_intersect(69_980, 10, 69_995, 24, 100), None);
+    assert_eq!(viewport_intersect(70_020, 10, 69_995, 24, 100), None);
+    // 极端 scroll 不得因 scroll + visible 溢出而回绕
+    assert_eq!(
+        viewport_intersect(u32::MAX, 10, u32::MAX, 24, 100),
+        None
+    );
 }

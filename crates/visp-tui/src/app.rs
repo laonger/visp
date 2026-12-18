@@ -37,7 +37,8 @@ fn detect_diff(content: &str) -> Option<()> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScrollState {
     pub x: u16,
-    pub y: u16,
+    /// 逻辑滚动偏移（内容行坐标，允许超过 u16::MAX）
+    pub y: u32,
 }
 
 impl ScrollState {
@@ -58,8 +59,8 @@ pub struct ScrollbarGeo {
     pub thumb_start: u16,
     /// 滑块长度
     pub thumb_len: u16,
-    /// 最大滚动偏移（total_lines - visible）
-    pub max_scroll: u16,
+    /// 最大滚动偏移（total_lines - visible，逻辑行坐标）
+    pub max_scroll: u32,
 }
 
 /// 计算滑块几何，与 ratatui `Scrollbar` 组件内部公式一致（rounding_divide
@@ -67,20 +68,20 @@ pub struct ScrollbarGeo {
 /// 保证滚到底时滑块贴住轨道底部。
 /// 返回 (thumb_start, thumb_len)。
 pub(crate) fn scrollbar_thumb_geometry(
-    total_lines: u16,
+    total_lines: u32,
     visible: u16,
-    scroll_y: u16,
+    scroll_y: u32,
     track: u16,
 ) -> (u16, u16) {
-    let max_scroll = total_lines.saturating_sub(visible);
-    let (track, visible, scroll) = (track as u32, visible as u32, scroll_y as u32);
-    let max_vp = max_scroll as u32 + visible; // max_position + viewport_length
+    let max_scroll = total_lines.saturating_sub(visible as u32) as u64;
+    let (track, visible, scroll) = (track as u64, visible as u64, scroll_y as u64);
+    let max_vp = max_scroll + visible; // max_position + viewport_length
     if track == 0 || max_vp == 0 {
         return (0, track as u16);
     }
-    let rd = |n: u32, d: u32| (n + d / 2) / d;
+    let rd = |n: u64, d: u64| (n + d / 2) / d;
     let thumb_len = rd(visible * track, max_vp).clamp(1, track);
-    let thumb_start = rd(scroll * track, max_vp).clamp(0, track - thumb_len);
+    let thumb_start = rd(scroll.min(max_scroll) * track, max_vp).clamp(0, track - thumb_len);
     (thumb_start as u16, thumb_len as u16)
 }
 
@@ -93,8 +94,8 @@ pub(crate) fn scrollbar_scroll_from_thumb(
     thumb_start: u16,
     track: u16,
     visible: u16,
-    max_scroll: u16,
-) -> u16 {
+    max_scroll: u32,
+) -> u32 {
     let (track, visible) = (track as u64, visible as u64);
     let max_scroll_u = max_scroll as u64;
     if track == 0 || max_scroll_u == 0 {
@@ -111,7 +112,7 @@ pub(crate) fn scrollbar_scroll_from_thumb(
     // 按可拖动区间线性缩放，四舍五入；thumb_start 到达 draggable 时正好得到 max_scroll
     let start = (thumb_start as u64).min(draggable);
     let scroll = rd(start * max_scroll_u, draggable);
-    (scroll as u16).min(max_scroll)
+    scroll.min(max_scroll_u) as u32
 }
 
 /// 用 syntect 高亮代码块，返回 ratatui 行
@@ -1258,7 +1259,7 @@ pub struct MessageCache {
     /// assistant 消息是否进入 code mode（显示原始文本，不渲染 markdown）
     pub raw_mode: bool,
     pub lines: Vec<Line<'static>>,
-    pub line_count: u16,
+    pub line_count: u32,
     pub image_state: Option<ImageState>, // None for non-image messages
 }
 
@@ -1406,7 +1407,7 @@ impl MessageCache {
                             .image_cache
                             .query_height(cache_key, width, metrics.max_rows)
                         {
-                            ImageHeightInfo::Ready(h) => (h, Some(ImageState::Ready)),
+                            ImageHeightInfo::Ready(h) => (h as u32, Some(ImageState::Ready)),
                             ImageHeightInfo::Placeholder => {
                                 // Check if it's Loading or Error
                                 let state = metrics.image_cache.image_state(cache_key);
@@ -1423,10 +1424,10 @@ impl MessageCache {
                 };
                 // Add address line count (wrapped at `width`), matching render_image_block
                 if let Some(url) = remote_url.as_ref().filter(|u| !u.is_empty()) {
-                    line_count += wrap_text(&format!("🔗 {}", url), width).len() as u16;
+                    line_count += wrap_text(&format!("🔗 {}", url), width).len() as u32;
                 }
                 if !path.is_empty() {
-                    line_count += wrap_text(&format!("📁 {}", path), width).len() as u16;
+                    line_count += wrap_text(&format!("📁 {}", path), width).len() as u32;
                 }
                 // For image lines, lines vec is empty (rendered separately by render_image_block)
                 return Self {
@@ -1443,7 +1444,7 @@ impl MessageCache {
             }
             LineType::ToolCall { .. } => {
                 let lines = crate::tool_ui::render_tool_call(msg, width, expanded);
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1458,7 +1459,7 @@ impl MessageCache {
             }
             LineType::AgentCall { .. } => {
                 let lines = crate::tool_ui::render_agent_call(msg, width, expanded);
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1473,7 +1474,7 @@ impl MessageCache {
             }
             LineType::ToolResult { .. } => {
                 let lines = crate::tool_ui::render_tool_result(msg, width);
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1488,7 +1489,7 @@ impl MessageCache {
             }
             LineType::ToolError { .. } => {
                 let lines = crate::tool_ui::render_tool_error(msg, width);
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1523,7 +1524,7 @@ impl MessageCache {
                     };
                     lines.push(Line::styled(content, style));
                 }
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1550,7 +1551,7 @@ impl MessageCache {
                     };
                     lines.push(Line::styled(content, style));
                 }
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1574,7 +1575,7 @@ impl MessageCache {
                     };
                     lines.push(Line::styled(content, base_style));
                 }
-                let line_count = lines.len() as u16;
+                let line_count = lines.len() as u32;
                 return Self {
                     msg_id: msg.id,
                     msg_version: msg.version,
@@ -1589,7 +1590,7 @@ impl MessageCache {
             }
         };
 
-        let line_count = lines.len() as u16;
+        let line_count = lines.len() as u32;
         Self {
             msg_id: msg.id,
             msg_version: msg.version,

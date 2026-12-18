@@ -3128,13 +3128,13 @@ fn test_assistant_code_block_wraps_to_width() {
 
 #[test]
 fn test_scrollbar_thumb_geometry_top_and_bottom() {
-    let (total, visible, track) = (200u16, 30u16, 30u16);
+    let (total, visible, track) = (200u32, 30u16, 30u16);
     // 顶部：滑块在轨道顶端，长度 > 0 且成比例
     let (start, len) = scrollbar_thumb_geometry(total, visible, 0, track);
     assert_eq!(start, 0);
     assert!(len > 0 && len < track);
     // 底部：滑块贴住轨道底部（start + len == track）
-    let max_scroll = total - visible;
+    let max_scroll = total - visible as u32;
     let (start_b, len_b) = scrollbar_thumb_geometry(total, visible, max_scroll, track);
     assert_eq!(start_b + len_b, track, "滚到底时滑块应贴住轨道底部");
     assert_eq!(len, len_b);
@@ -3143,16 +3143,16 @@ fn test_scrollbar_thumb_geometry_top_and_bottom() {
 #[test]
 fn test_scrollbar_thumb_geometry_proportional() {
     // 滑块长度 ≈ visible * track / (max_scroll + visible) = visible²/total
-    let (total, visible, track) = (1000u16, 40u16, 40u16);
+    let (total, visible, track) = (1000u32, 40u16, 40u16);
     let (_, len) = scrollbar_thumb_geometry(total, visible, 0, track);
-    let expect = (visible as u32 * track as u32) / ((total - visible) as u32 + visible as u32);
+    let expect = (visible as u32 * track as u32) / ((total - visible as u32) + visible as u32);
     assert!((len as i32 - expect as i32).abs() <= 1);
 }
 
 #[test]
 fn test_scrollbar_drag_round_trip_boundaries() {
-    let (total, visible, track) = (500u16, 25u16, 25u16);
-    let max_scroll = total - visible;
+    let (total, visible, track) = (500u32, 25u16, 25u16);
+    let max_scroll = total - visible as u32;
     // 边界精确还原
     assert_eq!(
         scrollbar_scroll_from_thumb(0, track, visible, max_scroll),
@@ -3165,7 +3165,7 @@ fn test_scrollbar_drag_round_trip_boundaries() {
         max_scroll
     );
     // 往返误差不超过滑块量化粒度（每个滑块行 ≈ max_scroll/(track-len) 个滚动行）
-    let quant = max_scroll / (track - len) + 1;
+    let quant = max_scroll / (track - len) as u32 + 1;
     for s in (0..=max_scroll).step_by(7) {
         let (start, _) = scrollbar_thumb_geometry(total, visible, s, track);
         let back = scrollbar_scroll_from_thumb(start, track, visible, max_scroll);
@@ -3178,12 +3178,12 @@ fn test_scrollbar_drag_round_trip_boundaries() {
 
 #[test]
 fn test_scrollbar_drag_preserves_grab_offset() {
-    let (total, visible, track) = (500u16, 25u16, 25u16);
-    let max_scroll = total - visible;
+    let (total, visible, track) = (500u32, 25u16, 25u16);
+    let max_scroll = total - visible as u32;
     let (start0, len) = scrollbar_thumb_geometry(total, visible, 0, track);
     let offset = len / 2;
     // 从滑块中点抓住，向下逐行拖动：滚动单调不减，拖到底达到最大滚动
-    let mut prev = 0u16;
+    let mut prev = 0u32;
     for row in (start0 + offset)..=(track - len + offset) {
         let target = (row - offset).min(track - len);
         let s = scrollbar_scroll_from_thumb(target, track, visible, max_scroll);
@@ -3198,11 +3198,11 @@ fn test_scrollbar_drag_bottom_reaches_max_scroll() {
     // 会触发反向映射低估的参数组合：thumb_len 经四舍五入/最小 1 钳制后，
     // 可拖动区间 (track - thumb_len) 明显短于整条轨道。
     for (total, visible, track) in [
-        (500u16, 25u16, 25u16),
-        (1000u16, 24u16, 24u16),
-        (1996u16, 10u16, 10u16),
+        (500u32, 25u16, 25u16),
+        (1000u32, 24u16, 24u16),
+        (1996u32, 10u16, 10u16),
     ] {
-        let max_scroll = total - visible;
+        let max_scroll = total - visible as u32;
         let (start_max, len) = scrollbar_thumb_geometry(total, visible, max_scroll, track);
         assert_eq!(start_max + len, track, "滚到底时滑块应贴住轨道底部");
         assert_eq!(
@@ -3217,8 +3217,8 @@ fn test_scrollbar_drag_bottom_reaches_max_scroll() {
 fn test_scrollbar_round_trip_from_geo() {
     // 滑块行分辨率高于滚动行分辨率（max_scroll 远小于 track）时，
     // 正向 → 反向往返误差应 ≤ 1 行；两端必须精确。
-    let (total, visible, track) = (100u16, 90u16, 90u16);
-    let max_scroll = total - visible;
+    let (total, visible, track) = (100u32, 90u16, 90u16);
+    let max_scroll = total - visible as u32;
     let (start0, len) = scrollbar_thumb_geometry(total, visible, 0, track);
     assert_eq!(start0, 0);
     assert_eq!(
@@ -3244,9 +3244,9 @@ fn test_scrollbar_round_trip_from_geo() {
 
 #[test]
 fn test_scrollbar_drag_monotonic_and_bounded() {
-    let (total, visible, track) = (300u16, 20u16, 20u16);
-    let max_scroll = total - visible;
-    let mut prev = 0u16;
+    let (total, visible, track) = (300u32, 20u16, 20u16);
+    let max_scroll = total - visible as u32;
+    let mut prev = 0u32;
     for t in 0..track {
         let s = scrollbar_scroll_from_thumb(t, track, visible, max_scroll);
         assert!(s >= prev, "拖拽映射应单调不减");
@@ -3866,5 +3866,40 @@ fn test_reconnect_cleanup_emits_subagent_closed_notice() {
                     .contains("子 agent 标签页已关闭（其历史不可恢复）")
         }),
         "应提示子 agent 标签页已关闭"
+    );
+}
+
+// ════════════════════════════════════════════════════════════
+// 大内容（逻辑高度 > u16::MAX）回归测试
+// ════════════════════════════════════════════════════════════
+
+#[test]
+fn test_scrollbar_geometry_beyond_u16_max() {
+    // 逻辑内容高度 70_000 超过 u16::MAX(65_535)：滚动条几何与拖拽映射
+    // 不得截断或回绕，滚到底必须精确得到 max_scroll。
+    let total = 70_000u32;
+    let (visible, track) = (24u16, 24u16);
+    let max_scroll = total - visible as u32;
+    assert!(max_scroll > u16::MAX as u32);
+
+    let (start_max, len_max) = scrollbar_thumb_geometry(total, visible, max_scroll, track);
+    assert_eq!(
+        start_max + len_max,
+        track,
+        "滚到底时滑块应贴住轨道底部"
+    );
+    assert_eq!(
+        scrollbar_scroll_from_thumb(start_max, track, visible, max_scroll),
+        max_scroll,
+        "滑块拉到底应得到未截断的 max_scroll"
+    );
+
+    // 中段偏移映射也应保持 > u16::MAX，而非截断成低 16 位
+    let scroll = 66_000u32;
+    let (start_mid, _) = scrollbar_thumb_geometry(total, visible, scroll, track);
+    let back = scrollbar_scroll_from_thumb(start_mid, track, visible, max_scroll);
+    assert!(
+        back > u16::MAX as u32,
+        "中段滚动偏移不应截断到 u16: {back}"
     );
 }

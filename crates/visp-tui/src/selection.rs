@@ -11,8 +11,10 @@ use unicode_width::UnicodeWidthStr;
 /// 文本选择范围（内容坐标：row 包含 scroll 偏移，滚动时高亮跟随文字）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TextSelection {
-    pub start: Option<(u16, u16)>,
-    pub end: Option<(u16, u16)>,
+    /// 起始点（列 u16，内容行 u32；内容行允许超过 u16::MAX）
+    pub start: Option<(u16, u32)>,
+    /// 结束点（列 u16，内容行 u32）
+    pub end: Option<(u16, u32)>,
 }
 
 impl TextSelection {
@@ -36,7 +38,7 @@ impl TextSelection {
     /// - 注意：跨行选区不是矩形！首行的起始列取"位于首行的那个端点"的列，
     ///   末行的结束列取"位于末行的那个端点"的列。否则先在首行向右拖、
     ///   再到下一行向左拖时，首行会多涂一段（min/max 矩形语义的 bug）。
-    fn bounds(&self) -> Option<(u16, u16, u16, u16)> {
+    fn bounds(&self) -> Option<(u32, u16, u32, u16)> {
         let (sc, sr) = self.start?;
         let (ec, er) = self.end?;
         if (sr, sc) <= (er, ec) {
@@ -48,7 +50,7 @@ impl TextSelection {
 
     /// 判断某个**屏幕坐标**是否在选择范围内。
     /// `scroll_y` 为当前滚动偏移，用于将屏幕 row 转为内容 row。
-    pub fn contains(&self, col: u16, screen_row: u16, scroll_y: u16) -> bool {
+    pub fn contains(&self, col: u16, screen_row: u16, scroll_y: u32) -> bool {
         if !self.is_active() {
             return false;
         }
@@ -57,7 +59,7 @@ impl TextSelection {
             None => return false,
         };
         // 屏幕坐标 -> 内容坐标
-        let row = screen_row + scroll_y;
+        let row = (screen_row as u32).saturating_add(scroll_y);
         if row < fr || row > lr {
             return false;
         }
@@ -198,7 +200,7 @@ fn base64_encode(data: &[u8]) -> String {
 pub fn extract_selected_text(
     buf: &Buffer,
     selection: &TextSelection,
-    scroll_y: u16,
+    scroll_y: u32,
     block_rows: &crate::app::BlockRows,
     chat_area: ratatui::layout::Rect,
 ) -> String {
@@ -210,14 +212,22 @@ pub fn extract_selected_text(
         None => return String::new(),
     };
 
-    // 内容坐标 -> 屏幕坐标
+    // 内容坐标 -> 屏幕坐标（u32 计算，避免 > u16::MAX 截断/回绕）
     let min_r_screen = fr.saturating_sub(scroll_y);
     let max_r_screen = lr.saturating_sub(scroll_y);
 
     // 统一裁剪到聊天区：最右 1 列是滚动条轨道，永不复制
-    let min_r_screen = min_r_screen.max(chat_area.y);
-    let max_r_screen = max_r_screen.min(chat_area.bottom().saturating_sub(1));
+    let min_r_screen = min_r_screen.max(chat_area.y as u32);
+    let max_r_screen = max_r_screen.min(chat_area.bottom().saturating_sub(1) as u32);
     let scroll_col_hi = chat_area.right().saturating_sub(2);
+
+    // 裁剪后可能为空范围；必须在转 u16 之前判断，避免越界值截断成回绕值
+    if min_r_screen > max_r_screen {
+        return String::new();
+    }
+    // 两端均已裁剪到 chat_area 屏幕行范围内（≤ u16::MAX），转换安全
+    let min_r_screen = min_r_screen as u16;
+    let max_r_screen = max_r_screen as u16;
 
     let area = buf.area();
     let mut lines: Vec<String> = Vec::new();
